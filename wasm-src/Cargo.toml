@@ -1,0 +1,18 @@
+[package]
+name = "st_regex_shield"
+version = "1.0.0"
+edition = "2021"
+description = "Synchronous Rust fancy-regex WASM circuit-breaker engine for SillyTavern"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+fancy-regex = "0.14"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,129 @@
+/* Freesia Turbo · 加速侠 v1.2.7 — 原生扩展主样式（实色主题融合 · 零毛玻璃 · 字号≥12px） */
+
+#freesia-turbo-fab {
+  position: fixed;
+  right: 18px;
+  bottom: 186px;
+  z-index: 1800;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(127, 127, 127, .45));
+  background: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
+  color: var(--SmartThemeBodyColor, #f4f4f5);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .28);
+  cursor: pointer;
+  font-family: var(--mainFontFamily, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif);
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+}
+
+#freesia-turbo-fab:hover {
+  border-color: var(--SmartThemeQuoteColor, #4a76a8);
+}
+
+#freesia-turbo-batch-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 4105;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--SmartThemeQuoteColor, #4a76a8);
+  background: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
+  color: var(--SmartThemeBodyColor, #f4f4f5);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .42);
+  font-family: var(--mainFontFamily, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif);
+  font-size: 12.5px;
+}
+
+#freesia-turbo-batch-bar .ft-batch-btn {
+  border: none;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  background: rgba(127, 127, 127, .25);
+  color: inherit;
+  font-weight: 600;
+}
+
+#freesia-turbo-batch-bar .ft-batch-btn.primary {
+  background: var(--SmartThemeQuoteColor, #4a76a8);
+  color: #fff;
+}
+
+.regex-script-label.ft-regex-pending {
+  outline: 1px dashed var(--SmartThemeQuoteColor, #4a76a8);
+  border-radius: 6px;
+}
+
+/* 正则列表渲染隔离（勾选后自动开启） */
+html.ft-regex-list-opt #saved_regex_scripts,
+html.ft-regex-list-opt #saved_scoped_scripts,
+html.ft-regex-list-opt #saved_preset_scripts {
+  contain: layout style;
+  overflow-anchor: none;
+}
+
+html.ft-regex-list-opt #saved_regex_scripts > .regex-script-label,
+html.ft-regex-list-opt #saved_scoped_scripts > .regex-script-label,
+html.ft-regex-list-opt #saved_preset_scripts > .regex-script-label {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34px;
+  contain: layout style;
+}
+
+html.ft-regex-list-opt #saved_regex_scripts > .regex-script-label.ui-sortable-helper,
+html.ft-regex-list-opt #saved_scoped_scripts > .regex-script-label.ui-sortable-helper,
+html.ft-regex-list-opt #saved_preset_scripts > .regex-script-label.ui-sortable-helper {
+  content-visibility: visible !important;
+  contain: none !important;
+}
+
+/* 扩展栏内嵌设置抽屉样式 */
+#freesia_turbo_drawer .ft-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 6px 2px;
+  font-size: 12.5px;
+}
+
+#freesia_turbo_drawer .ft-drawer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#freesia_turbo_drawer .ft-drawer-status {
+  font-size: 12px;
+  opacity: .84;
+  line-height: 1.45;
+}
+
+/* 界面与切聊加速：背景墙、角色列表与人设抽屉渲染隔离（零毛玻璃） */
+html.ft-ui-panel-opt #bg_menu_content,
+html.ft-ui-panel-opt #rm_print_characters_block,
+html.ft-ui-panel-opt #user_avatar_block {
+  contain: layout style;
+  overflow-anchor: none;
+}
+
+html.ft-ui-panel-opt #bg_menu_content .bg_example,
+html.ft-ui-panel-opt #rm_print_characters_block .character_select,
+html.ft-ui-panel-opt #rm_print_characters_block .group_select,
+html.ft-ui-panel-opt #user_avatar_block .avatar_container {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 84px;
+  contain: layout style;
+}

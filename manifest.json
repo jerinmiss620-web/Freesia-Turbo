@@ -1,0 +1,12 @@
+{
+  "display_name": "Freesia Turbo · 加速侠",
+  "loading_order": 1,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Freesia",
+  "version": "1.2.7",
+  "homePage": "https://github.com/jerinmiss620-web/Freesia-Turbo",
+  "auto_update": true
+}
