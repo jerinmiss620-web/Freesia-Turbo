@@ -1,6 +1,8 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.3.16)
+// Freesia Turbo · modules/turbo-suite.js (v1.3.17)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
+import { createTleDiagnostics } from "./tle-diagnostics.js";
+import { health as tleHealth } from "./tle-report.js";
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar } from "./blackhole-radar.js";
@@ -28,7 +30,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.3.16";
+  const VERSION = "1.3.17";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -6394,7 +6396,8 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       .sort()
       .join(",");
 
-    const canonical = [bootKey, coreKey, rtKey, manKey, packKey].join("|");
+    const statusKey = (snapshot.liveContract?.packages || []).map(p => p.id+"="+p.status).sort().join(",");
+    const canonical = [bootKey, coreKey, rtKey, manKey, packKey, statusKey, tleHealth(snapshot.liveContract)].join("|");
     snapshot.detected = Boolean(
       snapshot.bootstraps.length > 0 ||
       snapshot.core ||
@@ -6688,16 +6691,21 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
 
     const fpA = envA?.fingerprint || "NO-TLE";
     const fpB = envB?.fingerprint || "NO-TLE";
-    const same = fpA === fpB && changes.filter((c) => c.field !== "TLE CHAT_CHANGED 监听").length === 0;
+    const healthA = tleHealth(envA?.liveContract);
+    const healthB = tleHealth(envB?.liveContract);
+    const unverified = healthA !== "ready" || healthB !== "ready";
+    if (unverified) changes.push({ field: "Core 与功能包就绪检查", a: healthA, b: healthB });
+    const same = !unverified && fpA === fpB && changes.length === 0;
 
     return {
       status: same ? "same" : "diff",
       same,
       fpA,
       fpB,
-      verdict: same
-        ? `✅ 两次是同一套 TLE 环境（指纹 ${fpA} 一致，可放心做性能归因）`
-        : `⚠️ 两次不是同一套 TLE 环境！（${fpA} → ${fpB}，存在版本或功能包差异）`,
+      verdict: unverified ? "⚠️ 运行状态异常或无法验证，请检查 Core 与功能包后再比较。"
+        : same
+        ? `✅ TLE 版本、激活状态与监听数量一致（${fpA}），请另核对测试条件。`
+        : `⚠️ TLE 运行环境或监听数量存在差异（${fpA} → ${fpB}）。`,
       changes,
     };
   }
@@ -8205,7 +8213,8 @@ button.lt-btn.danger {
   }
   function captureLiveTleContract() {
     const core = WIN.__TAVERN_LAYOUT_ENGINE_V02__;
-    const loader = WIN.__TLE_REMOTE_LOADER_TEST_V1__;
+    const loader = [WIN.__TLE_REMOTE_LOADER_TEST_V1__, WIN.__TLE_REMOTE_LOADER_STABLE_V1__]
+      .find(item => item && item.diagnostics?.destroyed !== true);
     const diagnostics = WIN.__TLE_REMOTE_LOADER_DIAGNOSTICS__;
     const out = {core:null,loader:null,packages:[],manifestVersion:null,manifestEvidence:"not-exposed"};
     try { if (core && typeof core.version === "string" && typeof core.getStatus === "function" && core.state?.destroyed !== true) {
@@ -8213,7 +8222,7 @@ button.lt-btn.danger {
       const rows=core.getStatus();
       if (Array.isArray(rows)) out.packages=rows.slice(0,100).map(x=>({id:x.id,version:x.version,status:x.status,enabled:x.enabled}));
     }} catch (_) {}
-    try { if (loader && loader.diagnostics?.destroyed !== true) out.loader={version:loader.version,channel:loader.channel,activeVersion:loader.diagnostics?.activeVersion??null,global:"__TLE_REMOTE_LOADER_TEST_V1__"};
+    try { if (loader && loader.diagnostics?.destroyed !== true) out.loader={version:loader.version,channel:loader.channel,activeVersion:loader.diagnostics?.activeVersion??null,global:loader === WIN.__TLE_REMOTE_LOADER_TEST_V1__ ? "__TLE_REMOTE_LOADER_TEST_V1__" : "__TLE_REMOTE_LOADER_STABLE_V1__"};
       else if (diagnostics && diagnostics.destroyed !== true) out.loader={version:diagnostics.version,channel:diagnostics.channel,activeVersion:diagnostics.activeVersion??null,global:"__TLE_REMOTE_LOADER_DIAGNOSTICS__"}; } catch (_) {}
     return out;
   }
@@ -13894,6 +13903,10 @@ button.lt-btn.danger {
   function setRunning(active, options = {}) {
     const next = Boolean(active);
     const autoMinimize = options.autoMinimize !== false;
+    if (next && tleLab.active()) {
+      setStatus("请先停止 TLE 专项采样。", "warn");
+      return;
+    }
 
     if (next) {
       state.running = true;
@@ -14059,6 +14072,39 @@ button.lt-btn.danger {
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
+  function getSummaryState() {
+    return {
+      avatar: state.avatarCacheEnabled,
+      wi: state.wiCacheEnabled,
+      vlist: state.vListEnabled,
+      preset: state.presetBoostEnabled,
+      blackbox: state.blackboxEnabled,
+      regex: Boolean(regexShield?.prefs?.enabled),
+      uiBoost: Boolean(uiBoost?.prefs?.enabled),
+      editorPerf: Boolean(editorPerf?.prefs?.enabled),
+      charPanelBoost: Boolean(libraryBoost?.prefs?.charPanelBoost),
+      wiPanelBoost: Boolean(libraryBoost?.prefs?.wiPanelBoost),
+      avatarTemplateHints: Boolean(frontendBoosts?.prefs?.avatarTemplateHints),
+      saveQueue: Boolean(frontendBoosts?.prefs?.saveQueue),
+      parallelBackgrounds: Boolean(frontendBoosts?.prefs?.parallelBackgrounds),
+      mvuPreload: Boolean(frontendBoosts?.prefs?.mvuPreload),
+      sortableLeakCleanup: Boolean(frontendBoosts?.prefs?.sortableLeakCleanup),
+      records: state.records.length,
+    };
+  }
+
+  const tleLab = createTleDiagnostics({
+    win: WIN, version: VERSION, context: getSTContext, live: captureLiveTleContract,
+    own: isOwnUiEvent, busy: () => state.running || state.measuring,
+    minimize: () => setMinimized(true), changed: updateMinPill,
+    settings: () => {
+      const {records, ...flags} = getSummaryState();
+      return { ...flags, shieldRules: state.shieldRules.length, deep: forensic.deep,
+        avatarTTL: state.avatarCacheTtlSec, wiTTL: state.wiCacheTtlSec,
+        overscan: state.vListOverscan };
+    },
+  });
+
   function updateMinPill() {
     const pill = DOC.getElementById(MIN_PILL_ID);
     if (!pill) return;
@@ -14067,6 +14113,12 @@ button.lt-btn.danger {
     const text = pill.querySelector(".lt-pill-text");
     const toggle = pill.querySelector(".lt-pill-toggle");
 
+    if (tleLab.active()) {
+      if (dot) dot.className = "lt-pill-dot measuring";
+      if (toggle) { toggle.classList.remove("primary"); toggle.classList.add("danger"); toggle.textContent = "停止"; }
+      if (text) text.textContent = tleLab.label();
+      return;
+    }
     if (dot) {
       dot.className = "lt-pill-dot";
       if (state.measuring) dot.classList.add("measuring");
@@ -14180,6 +14232,7 @@ button.lt-btn.danger {
 
     pill.querySelector(".lt-pill-toggle")?.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (tleLab.active()) { tleLab.stop(); setMinimized(false); return; }
       setRunning(!state.running);
     });
 
@@ -14597,6 +14650,7 @@ button.lt-btn.danger {
 
           <!-- ═══ 标签页 3：TLE 专属 ═══ -->
           <div class="lt-tab-pane" data-pane="tle">
+            <div class="lt-box lt-lab"></div>
             <div class="lt-info-tip">
               每次测速会自动绑定当前 TLE 环境指纹与功能包版本，在「测速归因」的 A/B 差异对比中自动校验环境一致性。
             </div>
@@ -14653,6 +14707,7 @@ button.lt-btn.danger {
       });
     });
 
+    tleLab.mount(root.querySelector(".lt-lab"));
     const noteInput = root.querySelector(".lt-run-note");
     const floorSelect = root.querySelector(".lt-floor-select");
     const avatarChk = root.querySelector(".lt-avatar-chk");
@@ -15413,6 +15468,7 @@ button.lt-btn.danger {
   function cleanup() {
     if (state.cleaned) return;
     state.cleaned = true;
+    tleLab.destroy();
     state.running = false;
     state.avatarCacheEnabled = false;
     state.wiCacheEnabled = false;
@@ -15434,6 +15490,7 @@ button.lt-btn.danger {
   }
 
   function boot() {
+    tleLab.boot();
     ensureStyle();
     syncFetchDispatcher();
     if (!installEventRegTracker("boot")) {
@@ -15608,24 +15665,7 @@ button.lt-btn.danger {
       getLastGenHealth: () => state.lastGenHealth,
       getShieldRules: () => state.shieldRules.slice(),
     },
-    getSummaryState: () => ({
-      avatar: state.avatarCacheEnabled,
-      wi: state.wiCacheEnabled,
-      vlist: state.vListEnabled,
-      preset: state.presetBoostEnabled,
-      blackbox: state.blackboxEnabled,
-      regex: Boolean(regexShield?.prefs?.enabled),
-      uiBoost: Boolean(uiBoost?.prefs?.enabled),
-      editorPerf: Boolean(editorPerf?.prefs?.enabled),
-      charPanelBoost: Boolean(libraryBoost?.prefs?.charPanelBoost),
-      wiPanelBoost: Boolean(libraryBoost?.prefs?.wiPanelBoost),
-      avatarTemplateHints: Boolean(frontendBoosts?.prefs?.avatarTemplateHints),
-      saveQueue: Boolean(frontendBoosts?.prefs?.saveQueue),
-      parallelBackgrounds: Boolean(frontendBoosts?.prefs?.parallelBackgrounds),
-      mvuPreload: Boolean(frontendBoosts?.prefs?.mvuPreload),
-      sortableLeakCleanup: Boolean(frontendBoosts?.prefs?.sortableLeakCleanup),
-      records: state.records.length,
-    }),
+    getSummaryState,
   };
 }
 
