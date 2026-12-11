@@ -1,5 +1,6 @@
 import { SCENES, round, versionSnapshot, startupReport, runtimeReport, summarize, compareGroups } from "./tle-report.js";
 import { startProbe } from "./tle-probe.js";
+import { generationConsistency, quality } from "./tle-metrics.js";
 
 const ARM = "freesia.tle.next.v1", HISTORY = "freesia.tle.history.v1";
 const CORE = "__TAVERN_LAYOUT_ENGINE_V02__";
@@ -39,7 +40,7 @@ function sceneChecks(scene,events) {
   if (scene==="chat") return c.CHAT_CHANGED ? [] : ["no-signal"];
   if (scene==="generation") {
     if (!c.GENERATION_STARTED && !c.STREAM_TOKEN_RECEIVED) return ["no-signal"];
-    if (!c.GENERATION_STARTED || (c.GENERATION_ENDED||0)+(c.GENERATION_STOPPED||0)<c.GENERATION_STARTED) return ["incomplete-generation"];
+    if (!events.generation || events.generation.incomplete || !events.generation.started) return ["incomplete-generation"];
     return [];
   }
   const seen=actions.filter(a=>a.kind===scene);
@@ -83,7 +84,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   }
   function bundle() {
     const records=history(), summaries=records.map(r=>r.summary);
-    return {format:"Freesia Turbo / TLE",schemaVersion:1,turboVersion:version,
+    return {format:"Freesia Turbo / TLE",schemaVersion:2,turboVersion:version,
       generatedAt:new Date().toISOString(), summaries, groups:compareGroups(summaries),
       reports:records.map(r=>r.detail).filter(Boolean),
       notes:[
@@ -193,6 +194,11 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         coreObservedMs:s.observedMs??null, samplerStartedAt:s.startedAt??null,
         loaderStartEpochMs:Number.isFinite(s.loaderEpoch) ? s.loaderEpoch : null,
       };
+      run.schemaVersion=2;
+      run.generationConsistency=generationConsistency(events.counts,runtime?.generation);
+      if (run.generationConsistency.status==="mismatch") issues.push("generation-mismatch");
+      if (events.generation?.dropped || page.interaction?.overflowEvents) issues.push("detail-overflow");
+      run.quality=quality(run);
       const summary=summarize(run);
       history().push({summary,detail:run});
       rows=rows.slice(-30);

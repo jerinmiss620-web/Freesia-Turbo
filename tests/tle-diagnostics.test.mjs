@@ -169,7 +169,8 @@ test("missing capabilities are null, retained details are bounded",()=>{
   h.load();h.start();h.observers[0].queue=Array.from({length:100},()=>({startTime:600,duration:51}));
   h.tick(15000);h.clean();
   assert.equal(h.last().page.longFrame,null);
-  assert.equal(h.last().page.longtask.dropped,36);
+  assert.ok(h.last().page.longtask.details.length<=64);
+  assert.equal(h.last().page.longtask.dropped,100-h.last().page.longtask.details.length);
   assert.equal(h.last().page.longtask.totalMs,5100);
 });
 test("module evidence is allow-listed; parallel phases do not inflate readiness",()=>{
@@ -264,3 +265,22 @@ test("quota failure preserves export and provides a warning",async()=>{
   assert.equal(out.reports[0].events.scrollEvents,1);
   assert.equal(out.groups.length,1);h.clean();
 });
+
+ test("completed generations survive an unfinished later run and manual stop",()=>{
+  const h=host(),lab=h.load();h.start("generation");
+  h.ctx.eventSource.emit("gen");h.tick(10);h.ctx.eventSource.emit("stream");h.tick(10);h.ctx.eventSource.emit("end");
+  h.tick(10);h.ctx.eventSource.emit("gen");h.tick(10);lab.stop();h.clean();
+  const r=h.last();assert.equal(r.events.generation.completed,1);
+  assert.equal(r.events.generation.sessions[1].status,"sample-ended");
+  assert.equal(r.quality.status,"partial");assert.equal(r.quality.generation.completed,1);
+ });
+ test("late slow details and grouped interactions are retained without secrets",()=>{
+  const h=host();h.load();h.start();
+  h.observers[0].queue=Array.from({length:3000},(_,i)=>({startTime:400+i,duration:i===2998?999:51}));
+  h.observers[2].queue=["pointerup","mouseup","click"].map(name=>({name,interactionId:23,startTime:500,duration:120,processingStart:520,processingEnd:550,target:{id:"secret-message",tagName:"BUTTON"}}));
+  h.tick(15000);h.clean();const r=h.last();
+  assert.equal(r.page.longtask.count,3000);assert.ok(r.page.longtask.details.some(x=>x.durationMs===999));
+  assert.equal(r.page.interaction.count,1);assert.equal(r.page.interaction.eventCount,3);
+  assert.equal(r.page.interaction.details[0].presentationMs,70);
+  assert.ok(!JSON.stringify(r).includes("secret-message"));
+ });
