@@ -36,7 +36,14 @@ export function startProbe({win, context, own, start, daily}) {
   const clean = [], observers = [];
   const page = {longtask:null, longFrame:null, interaction:null, maxFrameGapMs:null,
     frameGapsOver50:0, frames:0, hidden:doc.hidden, samplingMs:0};
-  const events = {counts:{}, subscriptions:[], firstMs:{}, lastMs:{}, actions:[], dropped:0, scrollEvents:0, inputs:0};
+  const events = {
+    counts:{}, subscriptions:[], firstMs:{}, lastMs:{}, actions:[], dropped:0, scrollEvents:0, inputs:0,
+    generation:{
+      rawStartedCount:0, ignoredStartedCount:0, startedCount:0, completedCount:0,
+      endedCount:0, stoppedCount:0, interruptedCount:0, active:false,
+      streamEventCount:0, streamEventsOutsideGenerationCount:0,
+    },
+  };
   let closed = false, end = Infinity, lastFrame = null, frame = 0, pending = null;
   const on = (obj, name, fn) => {
     obj.addEventListener(name,fn,{capture:true,passive:true});
@@ -166,12 +173,35 @@ export function startProbe({win, context, own, start, daily}) {
     for (const key of signals) {
       const name = types?.[key];
       if (!name) continue;
-      const handler = () => {
+      const handler = (...args) => {
         if (closed) return;
         const t=round(now()-start);
         events.counts[key]=(events.counts[key]||0)+1;
         events.firstMs[key] ??= t;
         events.lastMs[key]=t;
+        if (key==="GENERATION_STARTED") {
+          // Match the Core sampler: dry runs and quiet/impersonation requests are not user generations.
+          const [type,_details,dryRun] = args;
+          const kind=String(type||"unknown").toLowerCase();
+          events.generation.rawStartedCount += 1;
+          if (dryRun === true || kind === "quiet" || kind === "impersonate") {
+            events.generation.ignoredStartedCount += 1;
+            return;
+          }
+          if (events.generation.active) events.generation.interruptedCount += 1;
+          events.generation.startedCount += 1;
+          events.generation.active = true;
+        } else if (key==="GENERATION_ENDED" || key==="GENERATION_STOPPED") {
+          if (events.generation.active) {
+            events.generation.active = false;
+            events.generation.completedCount += 1;
+            if (key==="GENERATION_ENDED") events.generation.endedCount += 1;
+            else events.generation.stoppedCount += 1;
+          }
+        } else if (key==="STREAM_TOKEN_RECEIVED") {
+          events.generation.streamEventCount += 1;
+          if (!events.generation.active) events.generation.streamEventsOutsideGenerationCount += 1;
+        }
         if (key==="CHAT_CHANGED") mark("chat");
       };
       try {
