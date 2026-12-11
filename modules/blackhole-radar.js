@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/blackhole-radar.js (v1.3.13)
+// Freesia Turbo · modules/blackhole-radar.js (v1.3.15)
 // 脚本与正则性能黑洞雷达（Blackhole Radar）：
 //   - 纯只读静态扫描 + 源码 SHA-256 已核验记录匹配 + 正则盾运行期熔断记录联动，绝不自动禁用或修改第三方脚本
 //   - 严格区分「性能风险 / 兼容性风险 / 安全及行为风险 / 外部资源依赖」，互不污染性能 HIGH 结论
@@ -626,7 +626,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
 
     return {
       scannedAt: new Date().toISOString(),
-      radarVersion: "1.3.13",
+      radarVersion: "1.3.15",
       totalScriptsScanned: scriptReports.length,
       activeScriptsScanned: scriptReports.filter((r) => r.enabled).length,
       flaggedCount: flaggedScripts.length,

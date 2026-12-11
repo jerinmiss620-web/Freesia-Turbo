@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.3.13) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.3.15) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -6,7 +6,7 @@ import { createLibraryPanelBoost } from "./modules/library-panel-boost.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
 
 const EXT_KEY = "freesia_turbo";
-const VERSION = "1.3.13";
+const VERSION = "1.3.15";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -168,7 +168,7 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label"><input type="checkbox" class="ft-d-preset"><span>🎛️ 大预设 Sortable 合批与渲染隔离</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死与加速盾（含开关合并）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊加速（人设懒加载 · 近聊缓存 · 背景延迟）</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-editor"><span>📝 大文本编辑器防卡顿（≥16KB 禁折行/拼检）</span></label>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-editor"><span>📝 大文本与底栏粘贴防卡顿（4千字保换行 · ≥32KB极速防冻）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-lib-char"><span>🃏 角色卡管理面板加速（大型资源库懒加载 · 渲染隔离）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-lib-wi"><span>📖 世界书管理面板加速（折叠隔离 · 大库快速筛选）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-blackbox"><span>🛫 流式崩溃监测（极轻量 · 仅抓凶手）</span></label>

@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.3.13)
+// Freesia Turbo · modules/turbo-suite.js (v1.3.15)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -28,7 +28,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.3.13";
+  const VERSION = "1.3.15";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -3719,9 +3719,13 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       badge.className = `lt-badge-pill lt-editor-badge${on ? " on" : ""}`;
     }
     if (status) {
+      const pasteNote = st.lastChatPaste
+        ? ` · 上次底栏大粘贴 ${st.lastChatPaste.chars.toLocaleString()} 字落帧 ${st.lastChatPaste.paintMs}ms${st.lastChatPaste.nowrap ? "(极速不折行)" : ""}`
+        : "";
+      const shieldNote = st.shieldedEventsTotal > 0 ? ` · 拦截冗余光标/全选扫描 ${st.shieldedEventsTotal} 次` : "";
       status.textContent = on
-        ? `防护中 · 当前受保护大文本框 ${st.editors} 个（累计触发 ${st.protectedTotal} 次 · 阈值 16 KB）`
-        : "关闭状态（开启后编辑超大正则/脚本/弹窗文本不卡顿，关闭即还原原生属性）";
+        ? `防护中 · 受保护 ${st.editors} 个（底栏 ${st.chatEditors || 0}）· 4千字保换行 / ≥32KB自动极速不折行${shieldNote}${pasteNote}`
+        : "关闭状态（底栏 4千~32K字保留换行+锁高+隔离光标扫描；≥32KB超大文本如JSON报告自动极速不折行，支持一键切换与清空）";
     }
   }
 
@@ -14425,13 +14429,17 @@ button.lt-btn.danger {
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
-                <label class="lt-switch-label" title="针对正则替换框、脚本编辑器及大弹窗文本框(>=16KB)：关闭自动折行、拼写检查与自动伸缩，保留原生输入、撤销与 Vue 双向绑定">
+                <label class="lt-switch-label" title="1) 聊天底栏(#send_textarea)与楼层编辑框(.edit_textarea) ≥4,000字：保留自动换行，关闭拼检并锁死高度防回流，发完即还原；2) 正则/脚本/大弹窗代码框 ≥16KB：禁折行/拼检/自动伸缩">
                   <input type="checkbox" class="lt-editor-chk">
-                  <span>📝 大文本编辑器防卡顿（≥16KB 禁折行/拼检）</span>
+                  <span>📝 大文本与底栏粘贴防卡顿（4千字保换行 · ≥32KB极速防冻）</span>
                 </label>
                 <span class="lt-badge-pill lt-editor-badge">未开启</span>
               </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn lt-editor-inspect-btn" style="padding:2px 8px;font-size:12px;" title="只读检查当前挂载在聊天底栏 #send_textarea 上的 jQuery input/paste 监听器，排查粘贴卡顿是否来自第三方输入监听">查底栏粘贴监听</button>
+              </div>
               <div class="lt-sub-status lt-editor-status">关闭状态</div>
+              <div class="lt-editor-inspect-out" style="display:none;margin-top:4px;"></div>
             </div>
 
             <div class="lt-box lt-boost-box">
@@ -14574,6 +14582,28 @@ button.lt-btn.danger {
     if (editorPerf) {
       root.querySelector(".lt-editor-chk")?.addEventListener("change", (e) => {
         editorPerf.setEnabled(e.currentTarget.checked);
+      });
+      root.querySelector(".lt-editor-inspect-btn")?.addEventListener("click", () => {
+        const out = root.querySelector(".lt-editor-inspect-out");
+        if (!out || typeof editorPerf.inspectChatInputListeners !== "function") return;
+        const rep = editorPerf.inspectChatInputListeners();
+        out.style.display = "block";
+        if (!rep.found) {
+          out.innerHTML = `<div class="lt-info-tip">${esc(rep.note)}</div>`;
+          return;
+        }
+        const pasteInfo = rep.lastChatPaste
+          ? ` · 上次大粘贴 ${rep.lastChatPaste.chars} 字落帧 <b>${rep.lastChatPaste.paintMs}ms</b>`
+          : "";
+        const rows = rep.listeners.length
+          ? rep.listeners.slice(0, 12).map((l) =>
+              `<div class="lt-diag-item" style="font-size:12px;">
+                <span><b>[${esc(l.eventType)}]</b> ${esc(l.guess)} <span class="lt-pill-info">${esc(l.scope)}</span><br>
+                <span class="lt-code-snip">${esc(l.snippet)}</span></span>
+              </div>`
+            ).join("")
+          : `<div style="font-size:12px;opacity:.78;">未检测到挂载在 #send_textarea 上的 jQuery 输入监听。</div>`;
+        out.innerHTML = `<div class="lt-info-tip">当前底栏 ${rep.currentChars} 字（保护${rep.isProtectedNow ? "生效中" : "待命"}）· 检出 ${rep.total} 条 jQuery 监听${pasteInfo}<br><span style="opacity:.82;">若开启防卡顿后贴大段文字仍卡 1 秒以上，通常是下方某个第三方实时监听在同步扫全文。</span></div>${rows}`;
       });
     }
 
