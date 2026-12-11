@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.3.17) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.3.18) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -7,7 +7,7 @@ import { createFrontendBoosts } from "./modules/frontend-boosts.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
 
 const EXT_KEY = "freesia_turbo";
-const VERSION = "1.3.17";
+const VERSION = "1.3.18";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
