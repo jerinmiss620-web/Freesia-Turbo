@@ -67,7 +67,7 @@ function host() {
   install();
   function load(){
     const lab=createTleDiagnostics({win,context:()=>ctx,live:()=>({...contract,health:tleHealth(contract)}),
-      own:()=>false,settings:()=>({}),version:"1.3.17",busy:()=>false,minimize(){},changed(){}});
+      own:()=>false,settings:()=>({}),version:"1.3.18",busy:()=>false,minimize(){},changed(){}});
     lab.boot();
     lab.mount(root);
     controls.scene.value="daily";
@@ -263,4 +263,59 @@ test("quota failure preserves export and provides a warning",async()=>{
   const out=await h.exported();
   assert.equal(out.reports[0].events.scrollEvents,1);
   assert.equal(out.groups.length,1);h.clean();
+});
+
+test("generation scene ignores dry-run, quiet and impersonation starts",()=>{
+  const h=host();h.load();h.start("generation");
+  h.ctx.eventSource.emit("gen","normal",{},true);
+  h.ctx.eventSource.emit("gen","quiet",{},false);
+  h.ctx.eventSource.emit("gen","impersonate",{},false);
+  h.ctx.eventSource.emit("end");
+  h.tick(15000);h.clean();
+  const g=h.last().events.generation;
+  assert.ok(h.last().issues.includes("no-signal"));
+  assert.equal(g.rawStartedCount,3);
+  assert.equal(g.ignoredStartedCount,3);
+  assert.equal(g.startedCount,0);
+  assert.equal(g.endedCount,0);
+});
+
+test("orphan generation end cannot complete a later start",()=>{
+  const h=host();h.load();h.start("generation");
+  h.ctx.eventSource.emit("end");
+  h.ctx.eventSource.emit("gen","normal",{},false);
+  h.tick(15000);h.clean();
+  const g=h.last().events.generation;
+  assert.ok(h.last().issues.includes("incomplete-generation"));
+  assert.equal(g.startedCount,1);
+  assert.equal(g.completedCount,0);
+  assert.equal(g.active,true);
+});
+
+test("a completed generation remains valid after a later ignored start",()=>{
+  const h=host();h.load();h.start("generation");
+  h.ctx.eventSource.emit("gen","normal",{},false);
+  h.ctx.eventSource.emit("stream","secret-message");
+  h.ctx.eventSource.emit("end");
+  h.ctx.eventSource.emit("gen","quiet",{},false);
+  h.tick(15000);h.clean();
+  const g=h.last().events.generation;
+  assert.ok(!h.last().issues.includes("incomplete-generation"));
+  assert.equal(g.startedCount,1);
+  assert.equal(g.completedCount,1);
+  assert.equal(g.active,false);
+  assert.equal(g.ignoredStartedCount,1);
+});
+
+test("superseded generation sessions remain accounted for without false completion",()=>{
+  const h=host();h.load();h.start("generation");
+  h.ctx.eventSource.emit("gen","normal",{},false);
+  h.ctx.eventSource.emit("gen","swipe",{},false);
+  h.ctx.eventSource.emit("end");
+  h.tick(15000);h.clean();
+  const g=h.last().events.generation;
+  assert.ok(!h.last().issues.includes("incomplete-generation"));
+  assert.equal(g.startedCount,2);
+  assert.equal(g.interruptedCount,1);
+  assert.equal(g.completedCount,1);
 });
