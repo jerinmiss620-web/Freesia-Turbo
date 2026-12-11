@@ -1,6 +1,7 @@
 import { SCENES, round, versionSnapshot, startupReport, runtimeReport, summarize, compareGroups } from "./tle-report.js";
 import { startProbe } from "./tle-probe.js";
 import { generationConsistency, quality } from "./tle-metrics.js";
+import { buildTimeline, reportSections } from "./tle-analysis.js";
 
 const ARM = "freesia.tle.next.v1", HISTORY = "freesia.tle.history.v1";
 const CORE = "__TAVERN_LAYOUT_ENGINE_V02__";
@@ -130,7 +131,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     if (!sampler?.start || !sampler.stop || !sampler.snapshot) return;
     try {
       if (sampler.snapshot()?.active!==false) { s.issues.push("external-sampler"); return; }
+      const beforeStart=now();
       const started=sampler.start();
+      s.coreClock={offsetMs:beforeStart-s.start,uncertaintyMs:now()-beforeStart};
       if (started?.active && started.startedAt) {
         s.sampler=sampler;
         s.startedAt=started.startedAt;
@@ -191,7 +194,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         before:s.before, after, endFloors:envAfter.floors,endMounted:envAfter.mounted,
         page, events, startup:trace, runtime, issues,
         browserStartEpochMs:round(win.performance.timeOrigin+s.start),
-        coreObservedMs:s.observedMs??null, samplerStartedAt:s.startedAt??null,
+        coreObservedMs:s.observedMs??null, samplerStartedAt:s.startedAt??null,coreClock:s.coreClock??null,
         loaderStartEpochMs:Number.isFinite(s.loaderEpoch) ? s.loaderEpoch : null,
       };
       run.schemaVersion=2;
@@ -199,6 +202,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       if (run.generationConsistency.status==="mismatch") issues.push("generation-mismatch");
       if (events.generation?.dropped || page.interaction?.overflowEvents) issues.push("detail-overflow");
       run.quality=quality(run);
+      run.timeline=buildTimeline(run);
+      run.sections=reportSections(run);
       const summary=summarize(run);
       history().push({summary,detail:run});
       rows=rows.slice(-30);

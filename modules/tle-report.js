@@ -1,10 +1,12 @@
+import { attributionReport, activityReport } from "./tle-analysis.js";
+import { TopK } from "./tle-metrics.js";
 // Only project numeric counters and machine identifiers. Do not spread host reports:
 // a full diagnostics snapshot may contain DOM descriptions and private device data.
 export const SCENES = {
   daily: "日常综合", idle: "静置", scroll: "长聊天滚动", chat: "打开 / 切换聊天",
   generation: "生成 / 流式输出", navigation: "导航栏", hub: "Engine Hub",
   session: "会话侠", floor: "楼层侠", organizer: "整理侠", search: "全局搜索",
-  info: "信息站 / 快切", reload: "刷新启动", enable: "重新启用",
+  info: "信息站", picker: "快捷选择器", characters: "角色卡资源管理", worldbooks: "世界书资源管理", longevity: "长时间运行", reload: "刷新启动", enable: "重新启用",
 };
 export const round = v => Number.isFinite(v) ? Math.round(v * 10) / 10 : null;
 export const code = v => typeof v === "string" && /^[\w.:-]{1,128}$/.test(v) ? v : null;
@@ -17,7 +19,7 @@ export function versionSnapshot(live) {
   return {
     version: code(live?.core?.version), api: round(live?.core?.apiVersion),
     ready: bool(live?.core?.ready), health: code(live?.health) || "no-core",
-    loader: code(live?.loader?.version), channel: code(live?.loader?.channel),
+    loader: code(live?.loader?.version), channel: code(live?.loader?.channel), bootstrap:code(live?.bootstrap?.version),
     packages: list(live?.packages).slice(0,100).map(p => ({
       ...ids(p, "id version status"), enabled: bool(p.enabled),
     })).sort((a,b) => String(a.id).localeCompare(String(b.id))),
@@ -51,13 +53,12 @@ export function startupReport(raw) {
 
 const counters = r => fields(r, "calls totalDurationMs maxDurationMs forcedStyleAndLayoutMs");
 function rank(rows) {
-  return list(rows).slice(0,100).map(r => ({
-    ...ids(r,"kind label"), ...counters(r), ...fields(r,"records addedNodes removedNodes"),
-  }));
+  return activityReport({rows},"rows").details;
 }
 export function runtimeReport(raw) {
   if (!raw || !Number.isFinite(raw.sampleDurationMs)) return null;
   const a = raw.attribution, g = raw.generation, t = raw.runtime;
+  const operations=activityReport(raw,"operations"), observers=activityReport(raw,"observers");
   return {
     coreVersion: code(raw.coreVersion), durationMs: round(raw.sampleDurationMs),
     timing: fields(t,"longTaskCount longTaskDurationMs longTaskMaxDurationMs longAnimationFrameCount longAnimationFrameDurationMs longAnimationFrameMaxDurationMs memoryDeltaBytes tleActivityDetailsDropped"),
@@ -65,27 +66,28 @@ export function runtimeReport(raw) {
       eventsObserved: bool(g?.eventsObserved), streamEventTrackingAvailable: bool(g?.streamEventTrackingAvailable),
       ...fields(g,"startedCount endedCount stoppedCount interruptedCount activeDurationMs streamEventCount firstStreamEventOffsetMs lastStreamEventOffsetMs longTasksDuringGeneration longTaskDurationDuringGenerationMs longAnimationFramesDuringGeneration longAnimationFrameDurationDuringGenerationMs"),
     },
-    observers: rank(raw.observers), operations: rank(raw.operations),
+    observers: observers.details, operations: operations.details,
+    capabilities:{operations,observers,scheduler:{status:"not-connected",details:null},
+      observerLifecycle:{status:"not-connected",details:null}},
     synchronous: rank(a?.tleSynchronousWork),
-    attribution: {
-      status: code(a?.status),
-      ...fields(a,"framesProcessed framesWithScriptEvidence forcedStyleAndLayoutMs blockingDurationMs renderPhaseMs styleAndLayoutPhaseMs sourceIdentityOverflowEntries longTaskObserverProcessingMs longFrameObserverProcessingMs"),
-      owners: list(a?.owners).slice(0,30).map(r => ({owner: code(r.owner), ...counters(r)})),
-      functions: list(a?.functions).slice(0,80).map(r => ({
-        ...ids(r,"sourceId owner evidence moduleId moduleVersion function"),
-        ...fields(r,"sourceCharPosition sourceLineNumber sourceColumnNumber"), ...counters(r),
-      })),
-      verifiedModules: list(a?.sources).filter(r => r.evidence === "verified-loader-registration" && r.moduleId)
-        .slice(0,100).map(r => ({...ids(r,"moduleId moduleVersion"), ...counters(r)})),
-    },
+    attribution: attributionReport({...a,frames:[...list(raw.longAnimationFrames),...list(a?.worstLongFrames)]}),
     // IDs only have meaning within one sample. Never join anonymous blobs across runs.
-    longTasks: list(raw.longTasks).slice(0,60).map(t => ({
+    longTasks: retainTasks([...list(raw.longTasks),...list(a?.worstLongTasks)]).map(t => ({
       ...fields(t,"offsetMs durationMs"), duringGeneration: bool(t.duringGeneration),
       activity: list(t.tleActivity).slice(0,6).map(a => ({
         ...ids(a,"kind label"), ...fields(a,"calls overlapDurationMs"),
       })),
     })),
   };
+}
+
+function retainTasks(rows) {
+  const top=new TopK(), seen=new Set();
+  for(const r of rows) {
+    const key=r.offsetMs+":"+r.durationMs;
+    if(seen.has(key)) continue;seen.add(key);top.add(r);
+  }
+  return top.snapshot().details;
 }
 
 export function median(values) {
@@ -105,7 +107,7 @@ export function summarize(run) {
     longFrameMsPerSec: rate(page.longFrame?.totalMs), maxLongFrameMs: page.longFrame?.maxMs ?? null,
     blockingMsPerSec: rate(page.longFrame?.blockingMs),
     maxFrameGapMs: page.maxFrameGapMs, maxInteractionMs: page.interaction?.maxMs ?? null,
-    observerCallsPerSec: r ? rate(r.observers.reduce((v,o)=>v+o.calls,0)) : null,
+    observerCallsPerSec: r?.capabilities?.observers?.status==="available" ? rate(r.capabilities.observers.calls) : null,
     panelMedianMs: median(opens.map(x=>x.transitionMs)),
     firstOpenInRunMs: opens[0]?.transitionMs ?? null,
     repeatOpenMedianMs: median(opens.slice(1).map(x=>x.transitionMs)),
