@@ -1,0 +1,739 @@
+// Freesia Turbo · modules/blackhole-radar.js (v1.3.13)
+// 脚本与正则性能黑洞雷达（Blackhole Radar）：
+//   - 纯只读静态扫描 + 源码 SHA-256 已核验记录匹配 + 正则盾运行期熔断记录联动，绝不自动禁用或修改第三方脚本
+//   - 严格区分「性能风险 / 兼容性风险 / 安全及行为风险 / 外部资源依赖」，互不污染性能 HIGH 结论
+//   - 严格区分七态执行状态（宿主已开启 / 子模块已声明 / 已加载 / 运行中 / 按需待命 / 未开启 / 状态未知）
+//   - 四维拆解 MutationObserver（监听范围 / 回调执行成本 / 调度方式 / 生命周期），保留全部真实高危检测能力
+//   - 输出六大报告分区：高危性能问题 / 兼容性与安全风险 / 运行中轻度留意 / 已核验正常 / 未开启静态预检 / 未知及待核验
+
+import {
+  EXECUTION_STATUS_MAP,
+  STEALTH_SUBMODULE_STATUS_NOTE,
+  UNVERIFIED_STATIC_CLUE_NOTE,
+  computeSha256Hex,
+  loadVerifiedAssessments,
+  matchVerifiedAssessment,
+  analyzeMutationObservers,
+  analyzeSetIntervals,
+  analyzeBackdropFilters,
+  analyzeExternalFonts,
+  verifyHotPathEvidence,
+  buildExecutionState,
+  classifyScriptRisks,
+} from "./blackhole-risk-classifier.js";
+
+export {
+  EXECUTION_STATUS_MAP,
+  STEALTH_SUBMODULE_STATUS_NOTE,
+  UNVERIFIED_STATIC_CLUE_NOTE,
+  computeSha256Hex,
+  loadVerifiedAssessments,
+  matchVerifiedAssessment,
+  analyzeMutationObservers,
+  analyzeSetIntervals,
+  analyzeBackdropFilters,
+  analyzeExternalFonts,
+  verifyHotPathEvidence,
+};
+
+export function createBlackholeRadar({ regexShield } = {}) {
+  const WIN = typeof window !== "undefined" ? window : globalThis;
+
+  function getSTContext() {
+    try {
+      return WIN.SillyTavern?.getContext?.() || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function decodeBase64ToUint8(b64) {
+    if (typeof WIN.atob === "function") {
+      const bin = WIN.atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    if (typeof Buffer === "function") {
+      return new Uint8Array(Buffer.from(b64, "base64"));
+    }
+    return null;
+  }
+
+  async function tryDecompressGzipBase64(b64) {
+    try {
+      const bytes = decodeBase64ToUint8(b64);
+      if (!bytes || bytes.length < 18 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) return null;
+      const DS = WIN.DecompressionStream || globalThis.DecompressionStream;
+      if (typeof DS !== "function") {
+        return { decompressedText: null, rawCompressedBytes: bytes.length, status: "decompression-api-unavailable" };
+      }
+      const stream = new DS("gzip");
+      const writer = stream.writable.getWriter();
+      writer.write(bytes);
+      writer.close();
+      const reader = stream.readable.getReader();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          total += value.byteLength;
+          if (total > 4 * 1024 * 1024) {
+            try { reader.cancel(); } catch (_) {}
+            return { decompressedText: null, rawCompressedBytes: bytes.length, status: "payload-too-large" };
+          }
+        }
+      }
+      const merged = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        merged.set(c, off);
+        off += c.byteLength;
+      }
+      const decoder = new (WIN.TextDecoder || globalThis.TextDecoder)("utf-8");
+      return {
+        decompressedText: decoder.decode(merged),
+        rawCompressedBytes: bytes.length,
+        unpackedBytes: total,
+        status: "ok",
+      };
+    } catch (_) {
+      return { decompressedText: null, rawCompressedBytes: 0, status: "decompress-error" };
+    }
+  }
+
+  function extractCallChainHints(normSrc) {
+    const s = String(normSrc || "");
+    if (!s) return [];
+    const calls = [];
+    const seen = new Set();
+    const skip = new Set([
+      "if", "for", "while", "switch", "catch", "function", "return", "await", "async",
+      "typeof", "Number", "String", "Boolean", "Array", "Object", "Promise",
+      "Set", "Map", "Error", "Date", "Math", "JSON", "console", "setTimeout",
+      "clearTimeout", "setInterval", "clearInterval", "parseInt", "parseFloat",
+      "getContext", "querySelector", "querySelectorAll", "getElementById",
+    ]);
+    const re = /\b([A-Za-z_$][\w$]{2,}(?:\.[A-Za-z_$][\w$]{2,})?)\s*\(/g;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const tok = m[1];
+      const base = tok.split(".")[0];
+      if (skip.has(tok) || skip.has(base) || seen.has(tok)) continue;
+      seen.add(tok);
+      calls.push(tok);
+      if (calls.length >= 8) break;
+    }
+    return calls;
+  }
+
+  function collectTavernHelperScriptTrees(explicitTrees = null) {
+    if (Array.isArray(explicitTrees)) return explicitTrees;
+    const ctx = getSTContext();
+    const buckets = [];
+    const pushList = (list, origin) => {
+      if (!Array.isArray(list) || list.length === 0) return;
+      buckets.push({ origin, list });
+    };
+    try {
+      const thPreset = ctx?.chatCompletionSettings?.extensions?.tavern_helper?.scripts;
+      pushList(thPreset, "当前预设配套脚本");
+    } catch (_) {}
+    try {
+      const thGlobal = ctx?.extensionSettings?.tavern_helper?.scripts;
+      pushList(thGlobal, "酒馆助手全局脚本");
+    } catch (_) {}
+    try {
+      const getTrees = WIN.TavernHelper?.getScriptTrees || WIN.getScriptTrees;
+      if (typeof getTrees === "function") {
+        const gTrees = getTrees({ type: "global" });
+        pushList(gTrees, "酒馆助手全局脚本树");
+        try {
+          const pTrees = getTrees({ type: "preset" });
+          pushList(pTrees, "当前预设脚本树");
+        } catch (_) {}
+      }
+    } catch (_) {}
+
+    const merged = [];
+    const seenIds = new Set();
+    for (const b of buckets) {
+      for (const item of b.list) {
+        if (!item || typeof item !== "object") continue;
+        const id = item.id || `${b.origin}:${item.name || merged.length}`;
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        merged.push({ ...item, _origin: b.origin });
+      }
+    }
+    return merged;
+  }
+
+  function flattenScriptTree(nodes, folderName = "", folderEnabled = true, origin = "") {
+    const out = [];
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (!node || typeof node !== "object") continue;
+      const curOrigin = node._origin || origin || "酒馆助手脚本";
+      if (node.type === "folder" || Array.isArray(node.scripts)) {
+        const fName = String(node.name || "未命名脚本包");
+        const fEnabled = node.enabled !== false && folderEnabled;
+        out.push(...flattenScriptTree(node.scripts || [], fName, fEnabled, curOrigin));
+      } else if (typeof node.content === "string") {
+        out.push({
+          id: String(node.id || ""),
+          name: String(node.name || "未命名脚本"),
+          folder: folderName || "(顶层独立脚本)",
+          origin: curOrigin,
+          enabled: Boolean(node.enabled !== false && folderEnabled),
+          rawEnabled: node.enabled !== false,
+          content: node.content,
+          info: String(node.info || ""),
+        });
+      }
+    }
+    return out;
+  }
+
+  function inspectBundledInternals(targetText) {
+    const s = String(targetText || "");
+    const chatChangedHooks = (s.match(/(?:eventOn|eventSource\.(?:on|once|makeFirst|makeLast)|subscribe)\s*\([^)\n]{0,80}CHAT_CHANGED/g) || []).length;
+    const messageHooks = (s.match(/(?:eventOn|eventSource\.(?:on|once|makeFirst|makeLast)|subscribe)\s*\([^)\n]{0,80}(?:MESSAGE_RECEIVED|MESSAGE_UPDATED|CHARACTER_MESSAGE_RENDERED|STREAM_TOKEN_RECEIVED)/g) || []).length;
+
+    const btnNames = new Set();
+    for (const bm of s.matchAll(/getButtonEvent\s*\(\s*['"]([^'"]{1,36})['"]\s*\)/g)) {
+      btnNames.add(bm[1].trim());
+    }
+    const buttonEventCount = btnNames.size;
+
+    const subLabels = [];
+    const seen = new Set();
+    const pushLabel = (raw) => {
+      const clean = String(raw || "").trim().slice(0, 42);
+      if (
+        clean.length >= 2 &&
+        !/^(?:const|let|var|function|return|if|for|while|class|import|export)\b/i.test(clean) &&
+        !/[{};]/.test(clean) &&
+        !seen.has(clean)
+      ) {
+        seen.add(clean);
+        subLabels.push(clean);
+      }
+    };
+
+    const explicitRe = /(?:\/\/|\/\*)[ \t]*(?:@(?:script|subscript|bp-mod)[ \t]*[:=]?[ \t]*|[【\[](?:子脚本|内置脚本)[】\]][ \t]*[:：]?[ \t]*)([^\n*]{2,40})/gi;
+    let m;
+    while ((m = explicitRe.exec(s)) !== null && subLabels.length < 12) {
+      pushLabel(m[1]);
+    }
+    let hasModTitlesLoader = false;
+    const modTitlesMatch = s.match(/MOD_TITLES\s*=\s*\{([\s\S]{0,600})\}/);
+    if (modTitlesMatch) {
+      hasModTitlesLoader = true;
+      for (const kv of modTitlesMatch[1].matchAll(/:\s*['"]([^'"]{2,36})['"]/g)) {
+        pushLabel(kv[1]);
+      }
+    }
+
+    const isMultiBundle = Boolean(
+      chatChangedHooks >= 2 ||
+      buttonEventCount >= 3 ||
+      hasModTitlesLoader ||
+      subLabels.length >= 2
+    );
+
+    return {
+      isMultiBundle,
+      chatChangedHooks,
+      messageHooks,
+      buttonEventCount,
+      subLabels: subLabels.slice(0, 10),
+    };
+  }
+
+  function findNearestSectionHint(rawText, matchPos) {
+    if (!rawText || matchPos < 0) return "";
+    const lookbackStart = Math.max(0, matchPos - 1200);
+    const slice = rawText.slice(lookbackStart, matchPos);
+    const headers = [...slice.matchAll(/(?:\/\/|\/\*)[ \t]*(?:@(?:script|subscript|bp-mod)[ \t]*[:=]?[ \t]*|[【\[](?:子脚本|内置脚本)[】\]][ \t]*[:：]?[ \t]*)([^\n*]{2,40})/gi)];
+    if (headers.length > 0) {
+      const candidate = headers[headers.length - 1][1].trim();
+      if (!/[{};]/.test(candidate)) return candidate;
+    }
+    return "";
+  }
+
+  async function inspectSingleScript(item, stealthLoadedMarks, verifiedRecords) {
+    const rawContent = String(item.content || "");
+    const apparentChars = rawContent.length;
+    const sourceSha256 = await computeSha256Hex(rawContent);
+    const verification = matchVerifiedAssessment(item.name, sourceSha256, verifiedRecords);
+
+    let targetText = rawContent;
+    let unpackedChars = apparentChars;
+    let blackboxInfo = null;
+
+    const gzMatch = rawContent.match(/atob\s*\(\s*["'](H4sI[A-Za-z0-9+/=]{120,})["']\s*\)/);
+    if (gzMatch) {
+      const decomp = await tryDecompressGzipBase64(gzMatch[1]);
+      if (decomp && typeof decomp.decompressedText === "string") {
+        targetText = decomp.decompressedText;
+        unpackedChars = targetText.length;
+        blackboxInfo = {
+          kind: "gzip-base64-blob",
+          apparentChars,
+          unpackedChars,
+          status: "unpacked",
+        };
+      } else {
+        blackboxInfo = {
+          kind: "gzip-base64-blob",
+          apparentChars,
+          unpackedChars: apparentChars,
+          status: decomp?.status || "opaque",
+        };
+      }
+    }
+
+    const bundleInfo = inspectBundledInternals(targetText);
+    const modMarkMatch = rawContent.match(/^\/\*@bp-mod:([a-zA-Z0-9_-]+)\*\//);
+    const isParentInvocableSubmodule = Boolean(
+      !item.enabled && modMarkMatch && stealthLoadedMarks.has(modMarkMatch[1])
+    );
+
+    const executionState = buildExecutionState({
+      hostEnabled: Boolean(item.enabled),
+      bundleInfo,
+      isParentInvocableSubmodule,
+      parentModMark: modMarkMatch ? modMarkMatch[1] : "",
+      runtimeConfirmed: false,
+    });
+
+    const hasSeparateParentDoc =
+      /\b(?:const|let|var)\s+(?:pd|parentDoc|hostDoc|topDoc|mainDoc|doc)\s*=\s*(?:WIN|host|hostWindow|window\.parent|window\.top|topWin)\.document\b/.test(
+        targetText
+      );
+
+    const hotPathEvidence = verifyHotPathEvidence(targetText, { hostEnabled: Boolean(item.enabled) });
+    const moAnalysis = analyzeMutationObservers(targetText, { hasSeparateParentDoc });
+    const intervalAnalysis = analyzeSetIntervals(targetText);
+    const backdropAnalysis = analyzeBackdropFilters(targetText);
+    const fontAnalysis = analyzeExternalFonts(targetText);
+
+    const isLikelyOnDemandTool = Boolean(
+      (!hotPathEvidence.onHotChatPath || hotPathEvidence.allSubscriptionsGatedOnDemand) &&
+      !blackboxInfo &&
+      /(?:createEditor|CodeMirror|togglePanel|openPanel|openSettings|getButtonEvent|extensionsMenu|regex_container|button)/i.test(targetText)
+    );
+
+    const riskResult = classifyScriptRisks({
+      rawContent,
+      targetText,
+      blackboxInfo,
+      bundleInfo,
+      executionState,
+      moAnalysis,
+      intervalAnalysis,
+      backdropAnalysis,
+      fontAnalysis,
+      hotPathEvidence,
+      verification,
+      isLikelyOnDemandTool,
+    });
+
+    return {
+      id: item.id,
+      name: item.name,
+      folder: item.folder,
+      origin: item.origin,
+      enabled: Boolean(item.enabled),
+      sourceSha256,
+      verification,
+      executionState,
+      // 保留兼容字段，但不再将「可被父脚本按需拉起」混同为「已确认正在运行」
+      isStealthActivated: isParentInvocableSubmodule,
+      isEffectivelyActive: Boolean(item.enabled),
+      onHotChatPath: hotPathEvidence.onHotChatPath,
+      isLikelyOnDemandTool,
+      apparentChars,
+      unpackedChars,
+      blackboxInfo,
+      bundleInfo,
+      moAnalysis,
+      intervalAnalysis,
+      backdropAnalysis,
+      fontAnalysis,
+      moCount: moAnalysis.declaredCount,
+      moObserveCallCount: moAnalysis.observeCallCount,
+      moPersistentCount: moAnalysis.persistentCount,
+      moRuntimeActiveCount: moAnalysis.runtimeActiveCount,
+      selfCleanupGuardCount: moAnalysis.selfCleanupGuardCount,
+      oneShotMountObserverCount: moAnalysis.oneShotMountCount,
+      intervalCount: intervalAnalysis.declaredTotal,
+      persistentShortIntervals: intervalAnalysis.persistentShortCount,
+      backdropCount: backdropAnalysis.declaredCount,
+      listensChatChanged: hotPathEvidence.listensChatChanged,
+      performanceRisk: riskResult.performanceRisk,
+      compatibilityRisk: riskResult.compatibilityRisk,
+      securityRisk: riskResult.securityRisk,
+      resourceDependencies: riskResult.resourceDependencies,
+      unknownReasons: riskResult.unknownReasons,
+      primarySection: riskResult.primarySection,
+      isVerifiedNormal: riskResult.isVerifiedNormal,
+      severity: riskResult.severity,
+      severityScore: riskResult.severityScore,
+      riskTags: riskResult.riskTags,
+      facts: riskResult.facts,
+      rawText: targetText,
+      normText: targetText.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ").replace(/\s+/g, " "),
+    };
+  }
+
+  function getRegexTrippedAlerts() {
+    const st = regexShield?.getState?.();
+    const list = Array.isArray(st?.trippedList) ? st.trippedList : [];
+    return list.map((tr) => ({
+      patternKey: tr.patternKey || "",
+      label: tr.label || tr.scriptName || tr.patternKey || "未知正则",
+      reason: tr.reason || "高危回溯熔断",
+      trips: Number(tr.trips) || 1,
+      detail: tr.detail || "",
+      isMarkedMandatory: /必开|必须|强制/i.test(String(tr.label || tr.scriptName || "")),
+      userNotice:
+        "该正则已实锤触发加速侠熔断保护（150ms Worker 强杀 / PikeVM 预算熔断 / WASM 步数熔断）。即使名称含「必开」也属于明确性能黑洞；加速侠不会私自删改它，是否禁用或保留由你决定。",
+    }));
+  }
+
+  function buildSyncScriptSearchIndex({ scriptTrees = null } = {}) {
+    const rawTrees = collectTavernHelperScriptTrees(scriptTrees);
+    const flat = flattenScriptTree(rawTrees);
+    return flat.map((item) => {
+      const raw = String(item.content || "");
+      return {
+        name: item.name,
+        folder: item.folder,
+        enabled: item.enabled,
+        blackbox: /atob\s*\(\s*["']H4sI/.test(raw),
+        rawText: raw,
+        normText: raw.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ").replace(/\s+/g, " "),
+      };
+    });
+  }
+
+  function attachRecentBenchmarkEvidence(scriptRep, recentRecords) {
+    if (!Array.isArray(recentRecords) || recentRecords.length === 0) return scriptRep;
+    const recent = recentRecords.slice(-5);
+    let maxMeasuredMs = null;
+    let matchedCount = 0;
+    for (const rec of recent) {
+      const runs = rec?.diag?.listenerRuns || [];
+      for (const lr of runs) {
+        const hay = `${lr.guess || ""} ${lr.sourcePath || ""} ${lr.subScriptHint || ""}`;
+        if (scriptRep.name && hay.includes(scriptRep.name)) {
+          matchedCount += 1;
+          const ms = Number(lr.totalMs) || 0;
+          if (maxMeasuredMs === null || ms > maxMeasuredMs) maxMeasuredMs = ms;
+        }
+      }
+    }
+    let benchmarkNote = "";
+    if (matchedCount > 0 && maxMeasuredMs !== null) {
+      benchmarkNote =
+        maxMeasuredMs >= 80
+          ? `最近实测印证：切聊监听耗时最高 ${maxMeasuredMs.toFixed(1)}ms`
+          : `最近实测印证：切聊监听耗时仅 ${maxMeasuredMs.toFixed(1)}ms（无明显卡顿）`;
+    } else if (scriptRep.enabled) {
+      benchmarkNote = `最近 ${recent.length} 次切聊测速中未出现在慢监听名单（当前无明显切聊阻塞实证）`;
+    }
+    return { ...scriptRep, benchmarkNote, recentMaxMeasuredMs: maxMeasuredMs };
+  }
+
+  async function scanBlackholes({
+    scriptTrees = null,
+    includeDisabled = true,
+    recentRecords = null,
+    verifiedAssessmentsOverride = null,
+  } = {}) {
+    const rawTrees = collectTavernHelperScriptTrees(scriptTrees);
+    const flat = flattenScriptTree(rawTrees);
+    const verifiedRecords = await loadVerifiedAssessments({ overrideRecords: verifiedAssessmentsOverride });
+
+    const stealthMarks = new Set();
+    for (const s of flat) {
+      if (!s.enabled) continue;
+      if (/\/\*@bp-mod:/.test(s.content)) {
+        const modTitleMatches = s.content.matchAll(/\b([a-z]{2,12})\s*:\s*['"][^'"]{2,30}['"]/g);
+        for (const m of modTitleMatches) stealthMarks.add(m[1]);
+      }
+    }
+
+    const scriptReports = [];
+    for (const item of flat) {
+      scriptReports.push(await inspectSingleScript(item, stealthMarks, verifiedRecords));
+    }
+
+    const folderMap = new Map();
+    for (const r of scriptReports) {
+      if (!folderMap.has(r.folder)) {
+        folderMap.set(r.folder, {
+          folder: r.folder,
+          origin: r.origin,
+          totalScripts: 0,
+          enabledScripts: 0,
+          onDemandStandbyScripts: 0,
+          stealthActivatableScripts: 0,
+          verifiedNormalScripts: 0,
+          blackboxScripts: 0,
+          multiBundleScripts: 0,
+          apparentCharsTotal: 0,
+          unpackedCharsTotal: 0,
+          // 明确区分静态声明数与已开启脚本静态声明数（绝不将静态数量伪标为运行时活跃数）
+          enabledMoDeclaredTotal: 0,
+          enabledMoTotal: 0,
+          enabledIntervalTotal: 0,
+          enabledBackdropTotal: 0,
+          allMoDeclaredTotal: 0,
+          allMoTotal: 0,
+          allIntervalTotal: 0,
+          allBackdropTotal: 0,
+          chatChangedListenersEstimate: 0,
+          criticalCount: 0,
+          highCount: 0,
+          compatSecCount: 0,
+          allCriticalCount: 0,
+          allHighCount: 0,
+          topRiskTags: new Set(),
+        });
+      }
+      const f = folderMap.get(r.folder);
+      f.totalScripts += 1;
+      if (r.enabled) f.enabledScripts += 1;
+      if (r.executionState?.canBeInvokedOnDemandByParent) {
+        f.onDemandStandbyScripts += 1;
+        f.stealthActivatableScripts += 1;
+      }
+      if (r.isVerifiedNormal) f.verifiedNormalScripts += 1;
+      if (r.blackboxInfo) f.blackboxScripts += 1;
+      if (r.bundleInfo?.isMultiBundle) f.multiBundleScripts += 1;
+      f.apparentCharsTotal += r.apparentChars;
+      f.unpackedCharsTotal += r.unpackedChars;
+      f.allMoDeclaredTotal += r.moCount;
+      f.allMoTotal += r.moCount;
+      f.allIntervalTotal += r.intervalCount;
+      f.allBackdropTotal += r.backdropCount;
+      if (r.performanceRisk.level === "critical") f.allCriticalCount += 1;
+      else if (r.performanceRisk.level === "high") f.allHighCount += 1;
+      for (const tag of r.riskTags) f.topRiskTags.add(tag);
+      if (r.enabled) {
+        f.enabledMoDeclaredTotal += r.moCount;
+        f.enabledMoTotal += r.moCount;
+        f.enabledIntervalTotal += r.intervalCount;
+        f.enabledBackdropTotal += r.backdropCount;
+        if (r.listensChatChanged) f.chatChangedListenersEstimate += 1;
+        if (!r.isVerifiedNormal && r.performanceRisk.level === "critical") f.criticalCount += 1;
+        else if (!r.isVerifiedNormal && r.performanceRisk.level === "high") f.highCount += 1;
+        if (!r.isVerifiedNormal && (r.compatibilityRisk.score > 0 || r.securityRisk.score > 0)) {
+          f.compatSecCount += 1;
+        }
+      }
+    }
+
+    const folderSummaries = Array.from(folderMap.values())
+      .map((f) => ({
+        ...f,
+        topRiskTags: Array.from(f.topRiskTags).slice(0, 8),
+      }))
+      .sort(
+        (a, b) =>
+          b.criticalCount - a.criticalCount ||
+          b.highCount - a.highCount ||
+          b.compatSecCount - a.compatSecCount ||
+          b.enabledScripts - a.enabledScripts ||
+          b.unpackedCharsTotal - a.unpackedCharsTotal
+      );
+
+    const stripBigText = ({ normText, rawText, ...rest }) => rest;
+    const cleanedReports = scriptReports.map(stripBigText).map((r) => attachRecentBenchmarkEvidence(r, recentRecords));
+
+    // 六大报告分区（任务 7）：
+    // 1) activeHighPerfIssues：当前运行中的高危性能问题（仅限明确性能证据，不含普通常驻监听、不含纯兼容/安全风险）
+    const activeHighPerfIssues = cleanedReports
+      .filter((r) => !r.isVerifiedNormal && r.enabled && (r.performanceRisk.level === "critical" || r.performanceRisk.level === "high"))
+      .sort((a, b) => b.performanceRisk.score - a.performanceRisk.score || b.unpackedChars - a.unpackedChars);
+
+    // 2) compatibilityAndSecurityRisks：兼容性与安全风险（独立展示，不与性能风险混为一谈）
+    const compatibilityAndSecurityRisks = cleanedReports
+      .filter(
+        (r) =>
+          !r.isVerifiedNormal &&
+          (r.enabled || r.executionState?.canBeInvokedOnDemandByParent) &&
+          (r.compatibilityRisk.score > 0 || r.securityRisk.score > 0)
+      )
+      .sort(
+        (a, b) =>
+          (b.securityRisk.score + b.compatibilityRisk.score) - (a.securityRisk.score + a.compatibilityRisk.score) ||
+          b.unpackedChars - a.unpackedChars
+      );
+
+    // 3) activeLightNotices：运行中轻度留意（已开启但仅存在轻度性能静态线索、尚未发现明显实际性能问题）
+    const activeLightNotices = cleanedReports
+      .filter((r) => !r.isVerifiedNormal && r.enabled && r.performanceRisk.level === "medium")
+      .sort((a, b) => b.performanceRisk.score - a.performanceRisk.score || b.unpackedChars - a.unpackedChars);
+
+    // 4) verifiedNormalScripts：已核验正常（源码 SHA-256 精确匹配已核验记录）
+    const verifiedNormalScripts = cleanedReports
+      .filter((r) => r.isVerifiedNormal)
+      .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
+
+    // 5) disabledPrecheckScripts：未开启脚本静态预检（不包含已核验正常脚本、不包含可被父脚本拉起的待核验子模块）
+    const disabledPrecheckScripts = cleanedReports
+      .filter(
+        (r) =>
+          !r.isVerifiedNormal &&
+          !r.enabled &&
+          !r.executionState?.canBeInvokedOnDemandByParent &&
+          (r.performanceRisk.score > 0 || r.compatibilityRisk.score > 0 || r.securityRisk.score > 0)
+      )
+      .sort(
+        (a, b) =>
+          (b.performanceRisk.score + b.securityRisk.score + b.compatibilityRisk.score) -
+            (a.performanceRisk.score + a.securityRisk.score + a.compatibilityRisk.score) ||
+          b.unpackedChars - a.unpackedChars
+      );
+
+    // 6) unknownOrPendingVerification：未知及待核验（运行状态未知、调用链未验证、黑盒未解包、或已核验脚本源码变更）
+    const unknownOrPendingVerification = cleanedReports
+      .filter(
+        (r) =>
+          !r.isVerifiedNormal &&
+          (r.unknownReasons.length > 0 ||
+            r.executionState?.canBeInvokedOnDemandByParent ||
+            (r.enabled && r.executionState?.isCompositeScript))
+      )
+      .sort((a, b) => b.unknownReasons.length - a.unknownReasons.length || b.unpackedChars - a.unpackedChars);
+
+    // 兼容旧字段别名
+    const activeBlackholes = activeHighPerfIssues;
+    const disabledFlaggedScripts = disabledPrecheckScripts;
+    const activeFlaggedScripts = [...activeHighPerfIssues, ...activeLightNotices];
+    const flaggedScripts = includeDisabled
+      ? [...activeFlaggedScripts, ...disabledFlaggedScripts]
+      : activeFlaggedScripts;
+
+    const regexAlerts = getRegexTrippedAlerts();
+
+    return {
+      scannedAt: new Date().toISOString(),
+      radarVersion: "1.3.13",
+      totalScriptsScanned: scriptReports.length,
+      activeScriptsScanned: scriptReports.filter((r) => r.enabled).length,
+      flaggedCount: flaggedScripts.length,
+      activeFlaggedCount: activeFlaggedScripts.length,
+      activeBlackholeCount: activeHighPerfIssues.length,
+      activeHighPerfCount: activeHighPerfIssues.length,
+      compatAndSecurityCount: compatibilityAndSecurityRisks.length,
+      activeLightNoticeCount: activeLightNotices.length,
+      verifiedNormalCount: verifiedNormalScripts.length,
+      disabledFlaggedCount: disabledPrecheckScripts.length,
+      unknownPendingCount: unknownOrPendingVerification.length,
+      includeDisabled: Boolean(includeDisabled),
+      regexAlerts,
+      folderSummaries,
+      // 六大分区
+      activeHighPerfIssues,
+      compatibilityAndSecurityRisks,
+      activeLightNotices,
+      verifiedNormalScripts,
+      disabledPrecheckScripts,
+      unknownOrPendingVerification,
+      // 向后兼容字段
+      flaggedScripts,
+      activeFlaggedScripts,
+      activeBlackholes,
+      disabledFlaggedScripts,
+      allScriptReports: cleanedReports,
+      _scriptSearchIndex: scriptReports.map((r) => ({
+        name: r.name,
+        folder: r.folder,
+        enabled: r.enabled,
+        isStealthActivated: r.isStealthActivated,
+        blackbox: Boolean(r.blackboxInfo),
+        rawText: r.rawText,
+        normText: r.normText,
+      })),
+      disclaimer:
+        "已完整扫描当前所有已导入脚本，并严格区分「性能风险 / 兼容性风险 / 安全与行为风险」、区分「静态声明 vs 运行态状态」、按源码 SHA-256 核对已核验正常清单。未经验证的调用链与运行状态一律明确标注证据不足，绝不将未开启或按需工具误报为运行中高危性能黑洞。",
+    };
+  }
+
+  function matchCallbackToScriptIndex(normCallbackSrc, searchIndex) {
+    if (!normCallbackSrc || !Array.isArray(searchIndex) || searchIndex.length === 0) return null;
+    const clean = String(normCallbackSrc).trim();
+    if (clean.length < 14) return null;
+
+    const activePool = searchIndex.filter((s) => s.enabled || s.isStealthActivated);
+    const pools = activePool.length > 0 ? [activePool, searchIndex] : [searchIndex];
+
+    const probes = [];
+    if (clean.length >= 26) probes.push(clean.slice(0, Math.min(84, clean.length)));
+    const bodyIdx = clean.indexOf("=>");
+    const braceIdx = clean.indexOf("{");
+    const cut = bodyIdx !== -1 && (braceIdx === -1 || bodyIdx < braceIdx) ? bodyIdx + 2 : braceIdx !== -1 ? braceIdx + 1 : -1;
+    if (cut !== -1) {
+      const body = clean.slice(cut).trim();
+      if (body.length >= 18) probes.push(body.slice(0, Math.min(80, body.length)));
+      if (body.length >= 90) probes.push(body.slice(24, Math.min(104, body.length)));
+    }
+
+    for (const pool of pools) {
+      for (const p of probes) {
+        const hits = pool.filter((s) => s.normText && s.normText.includes(p));
+        if (hits.length === 1) {
+          const hit = hits[0];
+          const rawPos = hit.rawText ? hit.rawText.indexOf(p.slice(0, 28)) : -1;
+          const sectionHint = rawPos !== -1 ? findNearestSectionHint(hit.rawText, rawPos) : "";
+          return {
+            folder: hit.folder,
+            scriptName: hit.name,
+            sectionHint,
+            blackbox: hit.blackbox,
+            matchType: "exact-body",
+          };
+        }
+      }
+
+      const calls = extractCallChainHints(clean);
+      if (calls.length >= 2) {
+        const topCalls = calls.slice(0, 4);
+        const hits = pool.filter((s) => s.normText && topCalls.every((c) => s.normText.includes(c)));
+        if (hits.length === 1) {
+          const hit = hits[0];
+          const rawPos = hit.rawText ? hit.rawText.indexOf(topCalls[0]) : -1;
+          const sectionHint = rawPos !== -1 ? findNearestSectionHint(hit.rawText, rawPos) : "";
+          return {
+            folder: hit.folder,
+            scriptName: hit.name,
+            sectionHint,
+            blackbox: hit.blackbox,
+            matchType: "call-chain",
+            matchedCalls: topCalls,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  return {
+    scanBlackholes,
+    buildSyncScriptSearchIndex,
+    getRegexTrippedAlerts,
+    extractCallChainHints,
+    matchCallbackToScriptIndex,
+    tryDecompressGzipBase64,
+    computeSha256Hex,
+    loadVerifiedAssessments,
+  };
+}

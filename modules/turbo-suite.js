@@ -1,10 +1,11 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.0.0)
+// Freesia Turbo · modules/turbo-suite.js (v1.3.13)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
+import { createBlackholeRadar } from "./blackhole-radar.js";
 
-export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoost, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -25,8 +26,9 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
   const STORAGE_KEY_BB_PULSE = `${NS}-blackbox-pulse`;
   const STORAGE_KEY_BB_LIVE_LEGACY = `${NS}-blackbox-live`;
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
+  const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.2.7";
+  const VERSION = "1.3.13";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -158,9 +160,10 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
   const initPresetPref = loadJsonPref(STORAGE_KEY_PRESET, { enabled: false });
   const initTabPref = loadJsonPref(STORAGE_KEY_TAB, { tab: "bench" });
   const initBbPref = loadJsonPref(STORAGE_KEY_BB_PREF, { enabled: false });
+  const initShieldPref = loadJsonPref(STORAGE_KEY_SHIELD, { rules: [] });
 
   const FORENSIC_PREF = `${NS}-opt-deep-attribution`;
-  const forensic = { deep: Boolean(loadJsonPref(FORENSIC_PREF, {enabled:false}).enabled), phase:null, observer:null, observerType:null, resourceObserver:null, hooks:[], serial:0, longTaskConsume:null };
+  const forensic = { deep: Boolean(loadJsonPref(FORENSIC_PREF, {enabled:false}).enabled), phase:null, observer:null, observerType:null, resourceObserver:null, hooks:[], unrestoredHooks:[], deepHookGen:0, deepHooksInstalled:false, deactivateDeepHooks:null, deepRestoreReport:{restoredCount:0,skippedThirdParty:[],totalRetiredUnrestored:0}, serial:0, longTaskConsume:null };
   const state = {
     running: false,
     mode: "once",
@@ -211,9 +214,12 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
     // 可选加速 2：世界书请求内存缓存（按书名缓存，微任务直出）
     wiCacheEnabled: Boolean(initWiPref.enabled),
     wiCacheTtlSec: Number(initWiPref.ttlSec) > 0 ? Number(initWiPref.ttlSec) : 300,
-    wiCacheMap: new Map(), // key -> { name, text, status, statusText, cachedAt, expiresAt }
-    wiInFlightMap: new Map(),
+    wiCacheMap: new Map(), // key -> { name, text, byteLength, status, statusText, cachedAt, expiresAt }
+    wiInFlightMap: new Map(), // key -> { promise, gen }
+    wiCacheGen: 0,
+    wiCacheTotalBytes: 0,
     wiHitCount: 0,
+    blackholeReport: null,
 
     // 可选加速 3：聊天 DOM 虚拟化
     vListEnabled: Boolean(initVListPref.enabled),
@@ -240,8 +246,24 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
 
     // 归因引擎、监听注册追踪、A/B对比与全局监听体检状态
     regTrackerInstalled: false,
-    origEventRegFns: null,
+    regTrackerActive: false,
+    regTrackerInstalledDuringBoot: false,
+    regTrackerHistoryIncomplete: false,
+    regTrackerIncompleteMethods: [],
+    regTrackerTargetEs: null,
+    regTrackerMethods: Object.create(null),
+    regTrackerRestoreReport: { restored: [], skippedThirdParty: [] },
     regMetaByFn: new WeakMap(),
+    shieldRules: Array.isArray(initShieldPref?.rules) ? initShieldPref.rules.slice(0, 40) : [],
+    shieldRuleStatuses: Object.create(null),
+    shieldActiveHooks: [],
+    shieldLastRestoreReport: { restored: 0, relocated: 0, missingFromBucket: 0, skipped: 0 },
+    shieldLiveScan: null,
+    shieldShowProtectedCore: false,
+    blackholeShowDisabled: false,
+    shieldGuardSub: null,
+    shieldGuardToken: null,
+    shieldRetiredGuards: [],
     fnSourceCache: new WeakMap(),
     scriptSourceCache: new Map(), // pathname -> { pathname, extLabel, shortPath, text, normText }
     scriptScanPromise: null,
@@ -264,6 +286,13 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
     chatChangedHandler: null,
     origEmit: null,
     origEmitAndWait: null,
+    emitWrapper: null,
+    emitAndWaitWrapper: null,
+    emitHookTargetEs: null,
+    emitHookActive: false,
+    profilerRestoreReport: { restored: [], skippedThirdParty: [] },
+    fetchHookActive: false,
+    fetchRestoreSkipped: false,
     wrappedEventBuckets: [],
     longTaskObserver: null,
     activeObserver: null,
@@ -451,21 +480,89 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
     return { key: `raw:${body.slice(0, 120)}`, name: body.slice(0, 40) };
   }
 
+  const sharedUtf8Encoder = typeof WIN.TextEncoder === "function"
+    ? new WIN.TextEncoder()
+    : typeof globalThis.TextEncoder === "function"
+      ? new globalThis.TextEncoder()
+      : null;
+
+  function utf8ByteLength(str) {
+    const s = String(str || "");
+    if (!s) return 0;
+    if (sharedUtf8Encoder) {
+      try {
+        return sharedUtf8Encoder.encode(s).byteLength;
+      } catch (_) {}
+    }
+    // 兜底 UTF-8 字节精确计数（无需额外编码分配）
+    let bytes = 0;
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff) {
+        const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          // 合法代理对编码为一个四字节 UTF-8 码点。
+          bytes += 4;
+          i += 1;
+        } else {
+          // TextEncoder 会将孤立高代理项替换为 U+FFFD（三字节）。
+          bytes += 3;
+        }
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        // 孤立低代理项同样按 U+FFFD 的三字节计算。
+        bytes += 3;
+      } else bytes += 3;
+    }
+    return bytes;
+  }
+
+  function recomputeWiCacheBytes() {
+    let total = 0;
+    for (const v of state.wiCacheMap.values()) {
+      total += typeof v.byteLength === "number" ? v.byteLength : utf8ByteLength(v.text);
+    }
+    state.wiCacheTotalBytes = total;
+    return total;
+  }
+
+  function deleteWiCacheKey(key) {
+    const existing = state.wiCacheMap.get(key);
+    if (!existing) return false;
+    state.wiCacheMap.delete(key);
+    const sz = typeof existing.byteLength === "number" ? existing.byteLength : utf8ByteLength(existing.text);
+    state.wiCacheTotalBytes = Math.max(0, state.wiCacheTotalBytes - sz);
+    return true;
+  }
+
+  function invalidateWorldInfoCache() {
+    state.wiCacheGen += 1;
+    state.wiCacheMap.clear();
+    state.wiInFlightMap.clear();
+    state.wiCacheTotalBytes = 0;
+    updateWiCacheUi();
+  }
+
   function pruneWorldInfoCache() {
     const now = Date.now();
     for (const [k, v] of state.wiCacheMap.entries()) {
-      if (v.expiresAt <= now) state.wiCacheMap.delete(k);
+      if (v.expiresAt <= now) {
+        deleteWiCacheKey(k);
+      }
     }
-    let totalBytes = 0;
-    for (const v of state.wiCacheMap.values()) totalBytes += v.text.length;
+    let totalBytes = recomputeWiCacheBytes();
     while (
       state.wiCacheMap.size > WI_CACHE_MAX_ENTRIES ||
-      (totalBytes > WI_CACHE_MAX_BYTES && state.wiCacheMap.size > 1)
+      (totalBytes > WI_CACHE_MAX_BYTES && state.wiCacheMap.size > 0)
     ) {
       const oldestKey = state.wiCacheMap.keys().next().value;
+      if (oldestKey === undefined) break;
       const oldestVal = state.wiCacheMap.get(oldestKey);
-      state.wiCacheMap.delete(oldestKey);
-      if (oldestVal) totalBytes -= oldestVal.text.length;
+      deleteWiCacheKey(oldestKey);
+      if (oldestVal) {
+        totalBytes = state.wiCacheTotalBytes;
+      }
     }
   }
 
@@ -521,13 +618,18 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
   }
 
   function installFetchDispatcher() {
-    if (state.fetchHooked) return;
+    if (state.fetchHooked) { state.fetchHookActive = true; return; }
     if (typeof WIN.fetch !== "function") return;
 
     const nativeFetch = WIN.fetch;
     state.nativeFetch = nativeFetch;
 
+    state.fetchHookActive = true;
+    state.fetchRestoreSkipped = false;
     const dispatcher = function (input, init) {
+      if (state.cleaned || !state.fetchHookActive) {
+        return nativeFetch.apply(this, arguments);
+      }
       const pathname = getUrlPathname(input);
       const method = String(init?.method || input?.method || "GET").toUpperCase();
       const urlShort = shortUrl(typeof input === "string" ? input : input?.url || "");
@@ -610,9 +712,12 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
         }
       }
 
-      // 2B. 世界书缓存处理
-      if (!resPromise && state.wiCacheEnabled && method === "POST" && pathname.startsWith("/api/worldinfo/")) {
-        if (pathname === "/api/worldinfo/get") {
+      // 2B. 世界书缓存处理（含代际失效防竞态 + UTF-8 真实字节统计）
+      if (!resPromise && pathname.startsWith("/api/worldinfo/")) {
+        if (pathname !== "/api/worldinfo/get" && pathname !== "/api/worldinfo/list") {
+          // 无论缓存是否正在读写，编辑/删除/导入/重命名等写操作立即推进代际并失效旧在途请求
+          invalidateWorldInfoCache();
+        } else if (state.wiCacheEnabled && method === "POST" && pathname === "/api/worldinfo/get") {
           const wiInfo = extractWorldInfoKey(init);
           if (wiInfo) {
             const now = Date.now();
@@ -627,42 +732,64 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
                 makeFastJsonResponse(existing, "X-ST-WI-Cache", "HIT")
               );
             } else {
-              if (existing) state.wiCacheMap.delete(wiInfo.key);
-              let inFlight = state.wiInFlightMap.get(wiInfo.key);
-              if (!inFlight) {
-                inFlight = nativeFetch
+              if (existing) deleteWiCacheKey(wiInfo.key);
+              const reqGen = state.wiCacheGen;
+              const existingFlight = state.wiInFlightMap.get(wiInfo.key);
+              let inFlightRec = existingFlight && existingFlight.gen === reqGen ? existingFlight : null;
+              if (!inFlightRec) {
+                const flightObj = { gen: reqGen, promise: null };
+                flightObj.promise = nativeFetch
                   .apply(this, arguments)
                   .then(async (res) => {
                     if (res && res.ok) {
                       const text = await res.text();
+                      const byteLength = utf8ByteLength(text);
+                      const nowDone = Date.now();
                       const ttlMs = Math.max(5, Number(state.wiCacheTtlSec) || 300) * 1000;
                       const entry = {
                         name: wiInfo.name,
                         text,
+                        byteLength,
                         status: res.status,
                         statusText: res.statusText,
-                        cachedAt: Date.now(),
-                        expiresAt: Date.now() + ttlMs,
+                        cachedAt: nowDone,
+                        expiresAt: nowDone + ttlMs,
                       };
-                      state.wiCacheMap.set(wiInfo.key, entry);
-                      pruneWorldInfoCache();
-                      updateWiCacheUi();
-                      return makeFastJsonResponse(entry, "X-ST-WI-Cache", "MISS-STORED");
+                      // 仅当缓存代际仍未变化、开关仍开启、未销毁且单本未超 16 MiB 时写入缓存
+                      const canStore = Boolean(
+                        !state.cleaned &&
+                        state.wiCacheEnabled &&
+                        state.wiCacheGen === reqGen &&
+                        byteLength <= WI_CACHE_MAX_BYTES
+                      );
+                      if (canStore) {
+                        if (state.wiCacheMap.has(wiInfo.key)) deleteWiCacheKey(wiInfo.key);
+                        state.wiCacheMap.set(wiInfo.key, entry);
+                        state.wiCacheTotalBytes += byteLength;
+                        pruneWorldInfoCache();
+                        updateWiCacheUi();
+                        return makeFastJsonResponse(entry, "X-ST-WI-Cache", "MISS-STORED");
+                      }
+                      return makeFastJsonResponse(
+                        entry,
+                        "X-ST-WI-Cache",
+                        byteLength > WI_CACHE_MAX_BYTES ? "BYPASS-OVERSIZE" : "BYPASS-STALE"
+                      );
                     }
                     return res;
                   })
                   .finally(() => {
-                    state.wiInFlightMap.delete(wiInfo.key);
+                    // 仅清理属于本次请求的 in-flight 记录，防止旧请求误删新请求的并发记录
+                    if (state.wiInFlightMap.get(wiInfo.key) === flightObj) {
+                      state.wiInFlightMap.delete(wiInfo.key);
+                    }
                   });
-                state.wiInFlightMap.set(wiInfo.key, inFlight);
+                state.wiInFlightMap.set(wiInfo.key, flightObj);
+                inFlightRec = flightObj;
               }
-              resPromise = inFlight.then((res) => (res ? res.clone() : res));
+              resPromise = inFlightRec.promise.then((res) => (res ? res.clone() : res));
             }
           }
-        } else if (pathname !== "/api/worldinfo/list") {
-          // 编辑、删除、导入、重命名世界书时立即失效缓存，防止读到旧条目
-          state.wiCacheMap.clear();
-          updateWiCacheUi();
         }
       }
 
@@ -829,12 +956,16 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
   }
 
   function uninstallFetchDispatcher() {
+    state.fetchHookActive = false;
     if (!state.fetchHooked) return;
     if (WIN.fetch === state.fetchDispatcherFn && state.nativeFetch) {
       WIN.fetch = state.nativeFetch;
       state.fetchHooked = false;
       state.nativeFetch = null;
       state.fetchDispatcherFn = null;
+      state.fetchRestoreSkipped = false;
+    } else {
+      state.fetchRestoreSkipped = true;
     }
   }
 
@@ -901,8 +1032,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
       ttlSec: state.wiCacheTtlSec,
     });
     if (!state.wiCacheEnabled) {
-      state.wiCacheMap.clear();
-      state.wiInFlightMap.clear();
+      invalidateWorldInfoCache();
     }
     syncFetchDispatcher();
     updateWiCacheUi();
@@ -911,9 +1041,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
   }
 
   function clearWiCacheEntries() {
-    state.wiCacheMap.clear();
-    state.wiInFlightMap.clear();
-    updateWiCacheUi();
+    invalidateWorldInfoCache();
   }
 
   function updateWiCacheUi() {
@@ -939,9 +1067,8 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
       if (!state.wiCacheEnabled) {
         status.textContent = "关闭状态（不干预原生 /api/worldinfo/get 请求）";
       } else if (state.wiCacheMap.size > 0) {
-        let totalBytes = 0;
-        for (const v of state.wiCacheMap.values()) totalBytes += v.text.length;
-        status.textContent = `已缓存 ${state.wiCacheMap.size} 本世界书（${fmtBytes(totalBytes)}）· 累计命中 ${state.wiHitCount} 次`;
+        const totalBytes = recomputeWiCacheBytes();
+        status.textContent = `已缓存 ${state.wiCacheMap.size} 本世界书（${fmtBytes(totalBytes)} UTF-8）· 累计命中 ${state.wiHitCount} 次`;
       } else {
         status.textContent = `待预热（下次加载世界书自动存入）· 累计命中 ${state.wiHitCount} 次`;
       }
@@ -987,6 +1114,8 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, settingsSto
     stEventHandler: null,
     stChatId: null,
   };
+
+  const blackholeRadar = createBlackholeRadar({ regexShield });
 
   const analyzers = createInternalAnalyzers({
     win: WIN,
@@ -3664,7 +3793,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
               .join(" ");
             return `<div class="lt-rec-card" style="border:1px solid rgba(248,113,113,.55);background:rgba(185,75,75,.14);">
               <div class="lt-row"><b>${esc(names)}</b><span class="lt-badge-pill warn">拦截×${tr.trips}</span></div>
-              <div style="color:#fde68a;">${esc(tr.reason)}：${esc(tr.detail)}</div>
+              <div style="color:color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 45%, #d97706);">${esc(tr.reason)}：${esc(tr.detail)}</div>
               <div class="lt-code-snip">/${esc(tr.source.slice(0, 120))}/${esc(tr.flags)}</div>
               <div class="lt-row">${disBtns}<button type="button" class="lt-btn lt-rx-untrip-one" data-key="${esc(tr.patternKey)}" style="padding:2px 8px;font-size:12px;">放行</button></div>
             </div>`;
@@ -3686,9 +3815,9 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
                   : `<span class="lt-badge-pill">⚠️静态高危</span>`;
               return `<div class="lt-rec-card" style="${it.timedOut ? "border:1px solid rgba(248,113,113,.55);background:rgba(185,75,75,.14);" : ""}">
                 <div class="lt-row"><b>[${esc(it.scopeName)}] ${esc(it.name)}</b>${tag}</div>
-                ${it.reasons.length ? `<div style="color:#fde68a;">${esc(it.reasons.join(" · "))}</div>` : ""}
+                ${it.reasons.length ? `<div style="color:color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 45%, #d97706);">${esc(it.reasons.join(" · "))}</div>` : ""}
                 <div class="lt-code-snip">/${esc(it.source.slice(0, 120))}/${esc(it.flags)}</div>
-                <div class="lt-row">${it.disabled ? `<span style="color:#4ade80;">已停用</span>` : `<button type="button" class="lt-btn danger lt-rx-disable-rule" data-type="${it.type}" data-id="${esc(it.id)}" style="padding:2px 8px;font-size:12px;">一键停用</button>`}</div>
+                <div class="lt-row">${it.disabled ? `<span style="color:color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 42%, #16a34a);">已停用</span>` : `<button type="button" class="lt-btn danger lt-rx-disable-rule" data-type="${it.type}" data-id="${esc(it.id)}" style="padding:2px 8px;font-size:12px;">一键停用</button>`}</div>
               </div>`;
             })
             .join("")
@@ -3810,6 +3939,8 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
         try {
           const u = new URL(m[1]);
           if (u.origin === origin) {
+            // 跳过第三方基础库（如 lib/jquery-3.5.1.min.js、lodash 等），绝不把 jQuery 错认成脚本归属！
+            if (VENDOR_SKIP_RE.test(u.pathname)) continue;
             const info = parseExtFromPathname(u.pathname);
             return {
               extLabel: info.extLabel,
@@ -3826,20 +3957,84 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
     return null;
   }
 
-  function installEventRegTracker() {
-    if (state.regTrackerInstalled) return true;
+  function installEventRegTracker(origin = "boot") {
     const ctx = getSTContext();
     const es = ctx?.eventSource;
     if (!es) return false;
 
     const methods = ["on", "once", "makeFirst", "makeLast"];
-    const originals = {};
+    if (state.regTrackerTargetEs && state.regTrackerTargetEs !== es) {
+      state.regTrackerMethods = Object.create(null);
+    }
+    state.regTrackerTargetEs = es;
+
+    const incompleteMethods = [];
+    let anyInstalled = false;
+
     for (const m of methods) {
       if (typeof es[m] !== "function") continue;
+      const entry = state.regTrackerMethods[m];
+
+      // 1. 当前方法仍是本扩展 wrapper：幂等激活，不叠加第二层
+      if (entry && es[m] === entry.wrapper) {
+        entry.active = true;
+        entry.status = "installed";
+        anyInstalled = true;
+        continue;
+      }
+
+      // 2. 第三方包装链中仍保留旧 wrapper 且外层未发生不可知变化：仅重新激活内层 wrapper，不套第二层、不覆盖第三方
+      if (
+        entry &&
+        entry.status === "dormant_in_chain" &&
+        entry.externalObservedFn &&
+        es[m] === entry.externalObservedFn
+      ) {
+        entry.active = true;
+        entry.status = "active_in_chain";
+        anyInstalled = true;
+        continue;
+      }
+
+      // 3. 曾处于链中但当前方法已是激活态且外层未变：幂等保持
+      if (
+        entry &&
+        entry.status === "active_in_chain" &&
+        entry.externalObservedFn &&
+        es[m] === entry.externalObservedFn
+      ) {
+        entry.active = true;
+        anyInstalled = true;
+        continue;
+      }
+
+      // 4. 外层已被进一步替换，无法确认旧 wrapper 是否仍在链内：保守策略，不盲目二次包装，标记归因不完整
+      if (
+        entry &&
+        (entry.status === "dormant_in_chain" ||
+          entry.status === "active_in_chain" ||
+          entry.status === "external_unknown") &&
+        es[m] !== entry.orig
+      ) {
+        entry.active = false;
+        entry.status = "external_unknown";
+        incompleteMethods.push(m);
+        continue;
+      }
+
+      // 5. 首次安装或该项已恢复原始方法：独立安装本方法 wrapper
       const orig = es[m];
-      originals[m] = orig;
-      es[m] = function (eventName, listener, ...rest) {
+      const newEntry = {
+        orig,
+        wrapper: null,
+        status: "installed",
+        active: true,
+        externalObservedFn: null,
+      };
+      const wrapped = function (eventName, listener, ...rest) {
         if (
+          state.regTrackerActive &&
+          newEntry.active &&
           typeof listener === "function" &&
           listener !== state.chatChangedHandler &&
           listener !== vEngine.stEventHandler &&
@@ -3860,24 +4055,1024 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
         }
         return orig.call(this, eventName, listener, ...rest);
       };
+      newEntry.wrapper = wrapped;
+      state.regTrackerMethods[m] = newEntry;
+      es[m] = wrapped;
+      anyInstalled = true;
     }
 
-    state.origEventRegFns = originals;
-    state.regTrackerInstalled = true;
-    return true;
+    state.regTrackerInstalled = anyInstalled;
+    state.regTrackerActive = anyInstalled;
+    state.regTrackerIncompleteMethods = incompleteMethods;
+    if (incompleteMethods.length > 0) {
+      state.regTrackerHistoryIncomplete = true;
+    }
+    if (origin === "boot") {
+      state.regTrackerInstalledDuringBoot = true;
+    } else if (!state.regTrackerInstalledDuringBoot) {
+      state.regTrackerHistoryIncomplete = true;
+    }
+    state.regTrackerRestoreReport = { restored: [], skippedThirdParty: [] };
+    return anyInstalled;
   }
 
   function removeEventRegTracker() {
-    if (!state.regTrackerInstalled || !state.origEventRegFns) return;
-    const ctx = getSTContext();
-    const es = ctx?.eventSource;
-    if (es) {
-      for (const [m, orig] of Object.entries(state.origEventRegFns)) {
-        if (typeof orig === "function") es[m] = orig;
+    state.regTrackerActive = false;
+    const es = state.regTrackerTargetEs || getSTContext()?.eventSource;
+    const methodsMap = state.regTrackerMethods || {};
+    const restored = [];
+    const skippedThirdParty = [];
+
+    for (const [m, entry] of Object.entries(methodsMap)) {
+      if (!entry || entry.status === "uninstalled") continue;
+      entry.active = false;
+      if (es && es[m] === entry.wrapper) {
+        es[m] = entry.orig;
+        entry.status = "uninstalled";
+        entry.externalObservedFn = null;
+        restored.push(m);
+      } else if (es && es[m] === entry.orig) {
+        entry.status = "uninstalled";
+        entry.externalObservedFn = null;
+      } else {
+        // 第三方扩展后来又套了一层 wrapper：绝不强行覆盖，保留外部包装链并记录外层引用
+        const prevObs = entry.externalObservedFn;
+        const curFn = es ? es[m] : null;
+        if (entry.status === "external_unknown" || (prevObs && curFn && prevObs !== curFn)) {
+          entry.status = "external_unknown";
+        } else {
+          entry.status = "dormant_in_chain";
+          entry.externalObservedFn = curFn;
+        }
+        skippedThirdParty.push({ method: m, reason: "third-party-wrapper-detected" });
       }
     }
-    state.origEventRegFns = null;
-    state.regTrackerInstalled = false;
+
+    state.regTrackerRestoreReport = { restored, skippedThirdParty };
+    if (skippedThirdParty.length === 0) {
+      state.regTrackerMethods = Object.create(null);
+      state.regTrackerTargetEs = null;
+      state.regTrackerInstalled = false;
+    } else {
+      log("EventSource 部分方法存在第三方后续包装器，已保留外部包装链并将本层降级为直通", skippedThirdParty);
+    }
+    return state.regTrackerRestoreReport;
+  }
+
+  function getRegTrackerStatus() {
+    const methods = {};
+    for (const [m, e] of Object.entries(state.regTrackerMethods || {})) {
+      methods[m] = {
+        status: e.status,
+        active: Boolean(e.active),
+        hasExternalWrapper: e.status === "dormant_in_chain" || e.status === "active_in_chain" || e.status === "external_unknown",
+      };
+    }
+    return {
+      installed: Boolean(state.regTrackerInstalled),
+      active: Boolean(state.regTrackerActive),
+      installedDuringBoot: Boolean(state.regTrackerInstalledDuringBoot),
+      historyIncomplete: Boolean(state.regTrackerHistoryIncomplete),
+      incompleteMethods: state.regTrackerIncompleteMethods.slice(),
+      methods,
+      restoreReport: {
+        restored: state.regTrackerRestoreReport.restored.slice(),
+        skippedThirdParty: state.regTrackerRestoreReport.skippedThirdParty.slice(),
+      },
+    };
+  }
+
+  /* ══════════════════════════════════════════════════════════════════
+     § 性能炸弹诊断警报 + 可选「单点切聊静默手术刀」(Listener Shield)
+     - 零常驻开销：无规则时不安装任何监听/定时器；炸弹分析仅在测速结算期执行
+     - 精准手术刀：按「来源 + 源码哈希」仅静默目标 CHAT_CHANGED 回调，不动同捆绑包其他脚本与 MESSAGE_RECEIVED
+  ══════════════════════════════════════════════════════════════════ */
+
+  function hashStrFnv1a(str) {
+    let h = 0x811c9dc5;
+    const s = String(str || "");
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16).padStart(8, "0");
+  }
+
+  function normalizeFnSrcForHash(fn) {
+    try {
+      const realFn = getUnwrappedListener(fn);
+      return Function.prototype.toString
+        .call(realFn)
+        .replace(/\/\*[\s\S]*?\*\//g, " ")
+        .replace(/\/\/[^\n]*/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    } catch (_) {
+      return "";
+    }
+  }
+
+  const SHIELD_RULE_VERSION = 2;
+  let shieldHookTokenSeq = 0;
+
+  function hashStrDjb2Xor(str) {
+    let h = 5381;
+    const s = String(str || "");
+    for (let i = 0; i < s.length; i++) {
+      h = (Math.imul(h, 33) ^ s.charCodeAt(i)) >>> 0;
+    }
+    return h.toString(16).padStart(8, "0");
+  }
+
+  function computeFullSourceDigest(normSrc) {
+    const s = String(normSrc || "");
+    const h1 = hashStrFnv1a(s);
+    const h2 = hashStrDjb2Xor(s);
+    const midStart = Math.max(0, Math.floor(s.length / 2) - 120);
+    const hMid = s.length > 320 ? hashStrFnv1a(s.slice(midStart, midStart + 240)) : "00000000";
+    const hTail = s.length > 240 ? hashStrDjb2Xor(s.slice(-240)) : "00000000";
+    return `${h1}_${h2}_${hMid}_${hTail}_L${s.length}`;
+  }
+
+  const CORE_ST_FN_NAMES = new Set([
+    "checkForCreatorNotesStyles",
+    "processChatSlashCommands",
+    "autoSelectPreset",
+    "checkCharEmbeddedRegexScripts",
+    "executeIfReadyElseQueue",
+    "loadWorldInfo",
+    "updateChatMetadata",
+    "onChatChanged",
+    "syncPersona",
+    "setPersonaDescription",
+    "loadBackground",
+    "initQuickReplies",
+  ]);
+
+  function isCoreSourcePath(sourcePath, extLabel = "", fnName = "", normSrc = "") {
+    const sp = String(sourcePath || "").trim();
+    const lbl = String(extLabel || "").trim();
+    const fn = String(fnName || "").trim();
+    const src = String(normSrc || "").trim();
+    if (/iframe\(|tavern-helper\(/i.test(sp)) return false;
+    // 1. 酒馆核心脚本与所有内置扩展（scripts/... 与 extensions/... 非 third-party）全部受保护，禁止静默！
+    if (/^(?:scripts\/(?!extensions\/third-party\/)|extensions\/(?!third-party\/)|script\.js(?::|$)|lib\/)/i.test(sp)) {
+      return true;
+    }
+    if (/^(?:酒馆核心:|酒馆主脚本|内置扩展:)/.test(lbl)) {
+      return true;
+    }
+    // 2. 尚未匹配到路径但可确认为酒馆原生的核心监听函数
+    if (fn && CORE_ST_FN_NAMES.has(fn) && !/third-party\//i.test(sp)) {
+      return true;
+    }
+    if (
+      !sp &&
+      (/lastGenerationType(?:Value)?\s*=\s*['"]['"]/.test(src) ||
+        /chat_metadata\[METADATA_KEY\]\s*&&\s*world_names\.includes/.test(src) ||
+        /selected_group\s*\|\|\s*this_chid\s*===\s*undefined/.test(src) ||
+        /context\.chatMetadata\.script_injects/.test(src) ||
+        /getPresetManager\(\).*Preset Manager/i.test(src))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function isTavernHelperHostBridge(sourcePath, subScriptHint = "") {
+    const sp = String(sourcePath || "");
+    // 酒馆助手本体（JS-Slash-Runner）的宿主桥接事件，除非已明确回溯到具体用户子脚本，否则禁止盲目静默以防破坏整个酒馆助手运行
+    return /^third-party\/JS-Slash-Runner\//i.test(sp) && !subScriptHint;
+  }
+
+  function detectSharedDispatcherCallback(normSrc) {
+    const s = String(normSrc || "");
+    if (!s) return false;
+    return (
+      /\b(?:handlers|callbacks|listeners|subScripts|subHandlers|plugins)\s*\.\s*(?:forEach|map)\s*\(/i.test(s) ||
+      /for\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+(?:handlers|callbacks|listeners|subScripts|plugins)\b/i.test(s)
+    );
+  }
+
+  const GENERIC_FILENAMES_RE = /^(?:index|main|bundle|app|dist|entry|script|vendor|jquery[^/]*)\.m?js$/i;
+
+  function extractGenuineSubScriptHint(rawSrc, fnName, regMeta = null) {
+    const s = String(rawSrc || "");
+    // 仅从源码真实注释头 / 显式脚本标识常量提取，绝不编造内部子脚本名，也不把 index.js / jquery.js 当子模块名
+    const commentHeader =
+      s.match(/\/\*[^*]*@(?:script|module|name|subscript)\s*[:=]?\s*([^\n*]{2,48})/i) ||
+      s.match(/\/\/\s*@(?:script|module|name|subscript)\s*[:=]?\s*([^\n]{2,48})/i);
+    if (commentHeader && commentHeader[1]) {
+      return { name: commentHeader[1].trim(), evidence: "源码注释头标记" };
+    }
+    const constMatch = s.match(/\b(?:SCRIPT_NAME|SUB_SCRIPT_NAME|MODULE_NAME|PLUGIN_NAME)\s*=\s*['"]([^'"]{2,48})['"]/);
+    if (constMatch && constMatch[1]) {
+      return { name: constMatch[1].trim(), evidence: "源码显式模块常量" };
+    }
+    const extKeyMatch =
+      s.match(/extension_settings\s*\[\s*['"]([^'"]{2,48})['"]\s*\]/) ||
+      s.match(/extensionSettings\s*\[\s*['"]([^'"]{2,48})['"]\s*\]/);
+    if (extKeyMatch && extKeyMatch[1]) {
+      return { name: extKeyMatch[1].trim(), evidence: "extensionSettings 键名" };
+    }
+    if (
+      regMeta?.sourcePath &&
+      !VENDOR_SKIP_RE.test(regMeta.sourcePath) &&
+      /\/([^/]+\.m?js)(?::\d+)?$/i.test(regMeta.sourcePath)
+    ) {
+      const m = regMeta.sourcePath.match(/\/([^/]+\.m?js)(?::\d+)?$/i);
+      if (m && m[1] && !GENERIC_FILENAMES_RE.test(m[1])) {
+        return { name: m[1], evidence: "注册调用栈文件名" };
+      }
+    }
+    const cleanFn = String(fnName || "").replace(/^bound\s+/, "").trim();
+    if (cleanFn && cleanFn !== "anonymous" && cleanFn !== "(anonymous)" && cleanFn.length >= 3 && !/^[a-z_$][0-9]?$/i.test(cleanFn)) {
+      return { name: "", evidence: `具名回调:${cleanFn}` };
+    }
+    return { name: "", evidence: "" };
+  }
+
+  function getActiveScriptSearchIndex() {
+    if (state.blackholeReport?._scriptSearchIndex?.length) {
+      return state.blackholeReport._scriptSearchIndex;
+    }
+    // 即使尚未点击黑洞雷达，也同步扫描明文酒馆助手脚本树，立即把 MoM-COT 等回调归因回「文件夹 → 子脚本名」
+    try {
+      const idx = blackholeRadar.buildSyncScriptSearchIndex();
+      if (idx.length > 0) return idx;
+    } catch (_) {}
+    return [];
+  }
+
+  function computeListenerShieldFingerprint(fn, meta = null, eventName = "") {
+    const hasLiveFn = typeof fn === "function";
+    const realFn = hasLiveFn ? getUnwrappedListener(fn) : null;
+    const syncSource = realFn ? resolveFunctionSourceSync(realFn) : null;
+    const regMeta = realFn ? state.regMetaByFn.get(realFn) : null;
+
+    const rawFnName = String(realFn?.name || meta?.fnName || "").trim();
+    const isAnon =
+      !rawFnName ||
+      rawFnName === "anonymous" ||
+      rawFnName === "(anonymous)" ||
+      rawFnName === "bound ";
+    const fnName = isAnon ? "(anonymous)" : rawFnName;
+
+    const normSrc = realFn ? normalizeFnSrcForHash(realFn) : "";
+    const isNativeCode = !normSrc || /\{\s*\[native code\]\s*\}/.test(normSrc);
+    const srcDigest = hasLiveFn && !isNativeCode ? computeFullSourceDigest(normSrc) : "";
+    const srcHash = srcDigest ? srcDigest.slice(0, 8) : "";
+
+    // 先用酒馆助手脚本树回溯匹配（能把 jQuery/eval/Blob 包裹的匿名回调精准落回「文件夹 → 子脚本名」）
+    const treeHit =
+      hasLiveFn && !isNativeCode
+        ? blackholeRadar.matchCallbackToScriptIndex(normSrc, getActiveScriptSearchIndex())
+        : null;
+
+    const rawSyncPath = syncSource?.sourcePath && !VENDOR_SKIP_RE.test(syncSource.sourcePath) ? syncSource.sourcePath : "";
+    const rawRegPath = regMeta?.sourcePath && !VENDOR_SKIP_RE.test(regMeta.sourcePath) ? regMeta.sourcePath : "";
+    const treeSourcePath = treeHit ? `tavern-helper(${treeHit.folder}/${treeHit.scriptName})` : "";
+
+    const sourcePath = String(
+      treeSourcePath || rawSyncPath || rawRegPath || meta?.sourcePath || ""
+    ).trim();
+    const regLoc = rawRegPath
+      ? `${rawRegPath}${regMeta.line ? `:${regMeta.line}` : ""}`
+      : String(meta?.regLoc || "").trim();
+    const ownerTag = String(
+      (treeHit ? `酒馆助手脚本包: ${treeHit.folder}` : "") ||
+        (!VENDOR_SKIP_RE.test(syncSource?.sourcePath || "") ? syncSource?.extLabel : "") ||
+        (!VENDOR_SKIP_RE.test(regMeta?.sourcePath || "") ? regMeta?.extLabel : "") ||
+        meta?.extLabel ||
+        meta?.guess ||
+        ""
+    )
+      .replace(/\s*\/\s*函数:.*$/, "")
+      .trim();
+
+    const ccKey = getSTContext()?.event_types?.CHAT_CHANGED || "chat_id_changed";
+    const evKey = String(eventName || meta?.eventName || ccKey).trim();
+
+    const isCrossRealmOnly = sourcePath === "iframe(cross-realm)";
+    const isEvalOrBlob = /^(?:eval|blob:|anonymous|VM\d+)/i.test(sourcePath);
+    const hasStableSource = Boolean((sourcePath && !isCrossRealmOnly && !isEvalOrBlob) || regLoc);
+    const sharedDispatcherSuspected = hasLiveFn && !isNativeCode ? detectSharedDispatcherCallback(normSrc) : false;
+    const isCore = isCoreSourcePath(sourcePath, ownerTag, fnName, normSrc);
+    const isBridge = isTavernHelperHostBridge(sourcePath, treeHit?.scriptName || meta?.subScriptHint || "");
+
+    let identityStatus = "unique";
+    let blockReason = "";
+    if (!hasLiveFn) {
+      identityStatus = "unverifiable";
+      blockReason = "缺少真实监听器函数引用，仅凭报告文本或源码片段不允许执行静默";
+    } else if (isNativeCode) {
+      identityStatus = "ambiguous";
+      blockReason = "原生或 bound 函数源码不可见，无法安全校验唯一身份";
+    } else if (isCore) {
+      identityStatus = "core_protected";
+      blockReason = "酒馆核心或内置扩展监听器受保护，禁止单点静默";
+    } else if (isBridge) {
+      identityStatus = "bridge_protected";
+      blockReason = "酒馆助手本体桥接监听受保护（静默可能导致所有助手脚本失效），仅允许静默具体子脚本回调";
+    } else if (sharedDispatcherSuspected) {
+      identityStatus = "shared_dispatcher";
+      blockReason = "多个内部逻辑共用同一个 EventSource 回调，无法在当前监听器层级单独隔离其中一个子逻辑";
+    } else if (!hasStableSource) {
+      identityStatus = "ambiguous";
+      blockReason = isAnon
+        ? "匿名函数且缺少稳定脚本/iframe 来源，存在误静默风险"
+        : "缺少稳定的脚本路径或具名 iframe 身份，为防止跨扩展同名冲突禁止自动静默";
+    } else if (isAnon && normSrc.length < 28) {
+      identityStatus = "ambiguous";
+      blockReason = "匿名函数体过短且缺乏区分特征，无法保证跨重启唯一匹配";
+    }
+
+    const scopeKey = hashStrFnv1a(`${evKey}|${sourcePath}|${regLoc}|${ownerTag}`);
+    const id =
+      identityStatus === "unique"
+        ? `v2:${scopeKey}:${srcDigest}:${fnName}`
+        : `${identityStatus}:${scopeKey}:${srcDigest || "nosrc"}:${fnName}`;
+
+    return {
+      ruleVersion: SHIELD_RULE_VERSION,
+      id,
+      eventName: evKey,
+      srcHash,
+      srcDigest,
+      srcLen: normSrc.length,
+      fnName,
+      isAnon,
+      ownerTag,
+      sourcePath,
+      regLoc,
+      normSrc,
+      hasLiveFn,
+      identityStatus,
+      blockReason,
+      sharedDispatcherSuspected,
+    };
+  }
+
+  function saveShieldRules() {
+    saveJsonPref(STORAGE_KEY_SHIELD, { version: SHIELD_RULE_VERSION, rules: state.shieldRules });
+  }
+
+  function isListenerShieldedById(ruleId) {
+    return Boolean(ruleId && state.shieldRules.some((r) => r.id === ruleId && r.ruleVersion === SHIELD_RULE_VERSION));
+  }
+
+  function getShieldRuleStatus(ruleId) {
+    return state.shieldRuleStatuses[ruleId] || { status: "idle", reason: "" };
+  }
+
+  function findChatChangedBucket() {
+    const ctx = getSTContext();
+    const es = ctx?.eventSource;
+    const et = ctx?.event_types || ctx?.eventTypes || {};
+    const ccKey = et.CHAT_CHANGED || "chat_id_changed";
+    const eventsObj = es?.events || es?._events;
+    const bucket = eventsObj?.[ccKey];
+    return { ctx, es, ccKey, bucket: Array.isArray(bucket) ? bucket : null };
+  }
+
+  function analyzePerformanceBombs(listenerRuns, runRefs) {
+    const fnByItem = new Map();
+    for (const ref of runRefs || []) {
+      if (ref?.item && typeof ref.fn === "function") fnByItem.set(ref.item, ref.fn);
+    }
+
+    // 预统计当前列表中每个候选指纹出现次数，发现同指纹多候选直接标为 ambiguous（fail closed）
+    const fpByItem = new Map();
+    const idCounts = new Map();
+    for (const lr of listenerRuns || []) {
+      const fn = fnByItem.get(lr) || null;
+      const fp = computeListenerShieldFingerprint(fn, lr, lr.eventName || "");
+      fpByItem.set(lr, fp);
+      if (fp.identityStatus === "unique") {
+        idCounts.set(fp.id, (idCounts.get(fp.id) || 0) + 1);
+      }
+    }
+
+    const bombs = [];
+    for (const lr of listenerRuns || []) {
+      const fp = fpByItem.get(lr);
+      let identityStatus = fp.identityStatus;
+      let shieldBlockReason = fp.blockReason;
+      if (identityStatus === "unique" && (idCounts.get(fp.id) || 0) > 1) {
+        identityStatus = "ambiguous";
+        shieldBlockReason = `同事件中存在 ${idCounts.get(fp.id)} 个指纹完全相同的候选监听器，无法唯一隔离`;
+      }
+
+      lr.shieldId = fp.id;
+      lr.shieldRuleVersion = fp.ruleVersion;
+      lr.shieldIdentityStatus = identityStatus;
+      lr.shieldBlockReason = shieldBlockReason;
+      lr.isCoreScript = isCoreSourcePath(fp.sourcePath || lr.sourcePath || "", fp.ownerTag || lr.extLabel || "", fp.fnName || lr.fnName || "", fp.normSrc || lr.snippet || "");
+      lr.isolatableAtListenerLevel = identityStatus !== "shared_dispatcher";
+      lr.canShield = Boolean(
+        !lr.isCoreScript &&
+        identityStatus === "unique" &&
+        fp.hasLiveFn &&
+        (lr.syncMs >= 80 || lr.totalMs >= 180)
+      );
+
+      const src = fp.normSrc || String(lr.snippet || "");
+      const measuredFacts = [];
+      const sourceEvidence = [];
+      const inferredRisks = [];
+      const reasons = [];
+      const tags = [];
+
+      const evLabel = lr.eventName === "chat_id_changed" ? "CHAT_CHANGED" : lr.eventName || "CHAT_CHANGED";
+      const sourceDesc = fp.sourcePath || lr.sourcePath || "来源未明";
+      measuredFacts.push(
+        `事件 ${evLabel} · 回调 ${fp.fnName} · 来源 ${sourceDesc} · 实测同步耗时 ${fmtShort(lr.syncMs)} / 总耗时 ${fmtShort(lr.totalMs)}`
+      );
+
+      if (
+        /\bprocessAllMessages\s*\(|\bscanAllMessages\s*\(|\bchat\.forEach\s*\(|for\s*\([^)]*\bchat\.length\b/i.test(src) ||
+        (/processAll/i.test(src) && lr.syncMs >= 80)
+      ) {
+        const matchedTok = (src.match(/\b(?:processAllMessages|scanAllMessages|chat\.forEach|chat\.length|processAll\w*)\b/i) || ["批量消息处理"])[0];
+        tags.push("疑似切聊全量扫楼");
+        sourceEvidence.push(`源码静态命中 \`${matchedTok}\``);
+        inferredRisks.push("疑似在切聊阶段同步处理大量历史消息（静态特征提示，实际遍历范围与开销需结合上方实测耗时判断）");
+        reasons.push(`源码命中 \`${matchedTok}\`，疑似在切聊期同步处理大量历史消息（静态线索，非直接复杂度证明）`);
+      }
+
+      const hasNestedQuantifier = /\(\?:<[^>]+>\)\?\s*\(\[\\s\\S\]\+\)|\(\.\*\)\+|\(\.\+\)\+|\(\[\\s\\S\]\*\)\+/i.test(src);
+      const hasDynamicRegex = /createRegexFromInput|new\s+RegExp\s*\(/i.test(src);
+      if ((hasNestedQuantifier || hasDynamicRegex) && (lr.syncMs >= 80 || tags.length > 0)) {
+        tags.push("疑似高危回溯正则");
+        sourceEvidence.push(
+          hasNestedQuantifier
+            ? "源码静态命中嵌套量词/贪婪通配正则字面量特征"
+            : "源码静态命中动态构造正则（new RegExp / createRegexFromInput）"
+        );
+        inferredRisks.push(
+          "疑似存在正则回溯或重复编译风险（静态风险提示；实际算法复杂度需结合输入文本与实测耗时验证，仅凭静态正则特征不能直接断言 O(L²)）"
+        );
+        reasons.push("源码出现疑似高危回溯正则或动态正则构造特征（风险提示，需结合实测耗时核实）");
+      }
+
+      if (/\bsaveChat\s*\(|\bsaveSettingsDebounced\s*\(/i.test(src) && (lr.syncMs >= 50 || tags.length > 0)) {
+        const matchedSave = (src.match(/\b(?:saveChat|saveSettingsDebounced)\b/i) || ["saveChat"])[0];
+        tags.push("疑似切聊写盘调用");
+        sourceEvidence.push(`源码静态命中 \`${matchedSave}()\``);
+        inferredRisks.push("疑似在切聊期触发聊天/设置保存请求（静态线索提示，可能与读档竞争 I/O，尚不代表已证实后端 I/O 风暴）");
+        reasons.push(`源码命中 \`${matchedSave}()\`，疑似切聊阶段触发保存调用（静态风险线索）`);
+      }
+
+      if (lr.syncMs >= 250) {
+        tags.push(`实测主线程同步阻塞 ${fmtShort(lr.syncMs)}`);
+        reasons.push(`实测在 ${evLabel} 阶段同步占用主线程 ${fmtShort(lr.syncMs)}，期间页面输入与后续绘制被阻塞`);
+      } else if (!lr.isCoreScript && lr.totalMs >= 500) {
+        tags.push(`实测慢监听 ${fmtShort(lr.totalMs)}`);
+        reasons.push(`实测该监听在 ${evLabel} 阶段总耗时 ${fmtShort(lr.totalMs)}`);
+      }
+
+      if (reasons.length === 0) continue;
+
+      const canShieldNow = Boolean(!lr.isCoreScript && identityStatus === "unique" && fp.hasLiveFn);
+      lr.canShield = canShieldNow;
+      const isBundleIframe = /iframe\(/i.test(sourceDesc) || /酒馆助手脚本\/iframe/i.test(lr.guess || "");
+      const severity = lr.syncMs >= 1000 || lr.totalMs >= 1500 ? "critical" : lr.syncMs >= 250 || tags.length >= 2 ? "high" : "warn";
+
+      let userGuidance = "";
+      if (lr.isCoreScript) {
+        userGuidance = "该耗时来自酒馆核心模块，建议优先使用对应延迟开关，禁止直接静默核心监听器。";
+      } else if (identityStatus === "shared_dispatcher") {
+        userGuidance = "多个内部逻辑共用同一个 EventSource 回调，当前监听器层级无法单独静默其中一个内部子脚本；如需处理请到原脚本配置内排查。";
+      } else if (!canShieldNow) {
+        userGuidance = `当前监听器身份未达到安全隔离条件（${shieldBlockReason || "来源或身份不唯一"}），已禁止自动单点静默以防误伤其他功能。`;
+      } else if (isBundleIframe) {
+        userGuidance =
+          "该慢监听位于合成脚本包/iframe 内。单点静默仅跳过此条 CHAT_CHANGED 切聊回调，不影响同包其他子脚本与 MESSAGE_RECEIVED/流式处理；注意：静默后可能影响该回调原本承担的切聊初始化或同步功能，随时可恢复。";
+      } else {
+        userGuidance =
+          "单点静默仅跳过此条 CHAT_CHANGED 切聊回调，不影响该扩展的其他监听与新消息处理；注意：可能影响该回调原本承担的切聊功能，随时可一键恢复。";
+      }
+
+      bombs.push({
+        shieldId: fp.id,
+        ruleVersion: fp.ruleVersion,
+        eventName: fp.eventName,
+        index: lr.index,
+        owner: lr.guess,
+        containerSource: lr.containerSource || fp.ownerTag || "",
+        subScriptHint: lr.subScriptHint || "",
+        attributionConfidence: lr.attributionConfidence || "low",
+        attributionEvidence: Array.isArray(lr.attributionEvidence) ? lr.attributionEvidence.slice() : [],
+        attributionLimitations: Array.isArray(lr.attributionLimitations) ? lr.attributionLimitations.slice() : [],
+        isolatableAtListenerLevel: lr.isolatableAtListenerLevel,
+        fnName: fp.fnName,
+        sourcePath: fp.sourcePath || lr.sourcePath || "",
+        regLoc: fp.regLoc || "",
+        srcDigest: fp.srcDigest || "",
+        snippet: lr.snippet || "",
+        syncMs: lr.syncMs,
+        totalMs: lr.totalMs,
+        severity,
+        isCoreScript: lr.isCoreScript,
+        isBundleIframe,
+        identityStatus,
+        shieldBlockReason,
+        canShield: canShieldNow,
+        shielded: isListenerShieldedById(fp.id),
+        tags,
+        measuredFacts,
+        sourceEvidence,
+        inferredRisks,
+        reasons,
+        userGuidance,
+      });
+    }
+
+    bombs.sort((a, b) => b.syncMs - a.syncMs || b.totalMs - a.totalMs);
+    return bombs;
+  }
+
+  function applyListenerShieldRules() {
+    if (state.cleaned || !Array.isArray(state.shieldRules) || state.shieldRules.length === 0) {
+      return { applied: 0, matched: [], unmatched: [], ambiguous: [], legacyNeedsReconfirm: [] };
+    }
+    const { ccKey, bucket } = findChatChangedBucket();
+    if (!bucket || bucket.length === 0) {
+      for (const r of state.shieldRules) {
+        state.shieldRuleStatuses[r.id] = {
+          status: r.ruleVersion === SHIELD_RULE_VERSION ? "unmatched" : "legacy_reconfirm_required",
+          reason: r.ruleVersion === SHIELD_RULE_VERSION ? "当前 CHAT_CHANGED 监听器列表为空，未找到匹配监听" : "旧版规则缺少完整来源指纹，需用户重新确认",
+        };
+      }
+      return {
+        applied: 0,
+        matched: [],
+        unmatched: state.shieldRules.filter((r) => r.ruleVersion === SHIELD_RULE_VERSION).map((r) => r.id),
+        ambiguous: [],
+        legacyNeedsReconfirm: state.shieldRules.filter((r) => r.ruleVersion !== SHIELD_RULE_VERSION).map((r) => r.id),
+      };
+    }
+
+    const activeV2Rules = [];
+    const legacyNeedsReconfirm = [];
+    for (const r of state.shieldRules) {
+      if (!r || r.ruleVersion !== SHIELD_RULE_VERSION || !r.srcDigest || !r.sourcePath) {
+        state.shieldRuleStatuses[r?.id || ""] = {
+          status: "legacy_reconfirm_required",
+          reason: "旧版规则缺少完整身份指纹，禁止自动套用，请重新测速确认",
+        };
+        if (r?.id) legacyNeedsReconfirm.push(r.id);
+        continue;
+      }
+      if (r.eventName && r.eventName !== ccKey) {
+        state.shieldRuleStatuses[r.id] = {
+          status: "unmatched",
+          reason: `规则仅针对 ${r.eventName}，与当前 ${ccKey} 不匹配`,
+        };
+        continue;
+      }
+      activeV2Rules.push(r);
+    }
+
+    // 第一遍：收集所有候选并按规则统计命中槽位，确保严格唯一性（fail closed）
+    const candidatesByRule = new Map(activeV2Rules.map((r) => [r.id, []]));
+    const alreadyHookedByRule = new Map();
+
+    for (let i = 0; i < bucket.length; i++) {
+      const fn = bucket[i];
+      if (typeof fn !== "function" || isOwnScriptListener(fn)) continue;
+      if (fn.__ftShieldMuted && fn.__ftShieldRuleId && fn.__ftShieldActive !== false) {
+        alreadyHookedByRule.set(fn.__ftShieldRuleId, (alreadyHookedByRule.get(fn.__ftShieldRuleId) || 0) + 1);
+        continue;
+      }
+      const realFn = getUnwrappedListener(fn);
+      const fp = computeListenerShieldFingerprint(realFn, null, ccKey);
+      if (fp.identityStatus !== "unique") continue;
+      if (candidatesByRule.has(fp.id)) {
+        candidatesByRule.get(fp.id).push({ index: i, fn, realFn, fp });
+      }
+    }
+
+    let applied = 0;
+    const matched = [];
+    const unmatched = [];
+    const ambiguous = [];
+
+    for (const rule of activeV2Rules) {
+      const alreadyCount = alreadyHookedByRule.get(rule.id) || 0;
+      const cands = candidatesByRule.get(rule.id) || [];
+      const totalMatched = alreadyCount + cands.length;
+
+      if (totalMatched === 0) {
+        state.shieldRuleStatuses[rule.id] = {
+          status: "unmatched",
+          reason: "未在当前 CHAT_CHANGED 监听器中找到完全匹配的目标函数",
+        };
+        unmatched.push(rule.id);
+        continue;
+      }
+
+      if (totalMatched > 1) {
+        // 发现多个不同候选匹配：fail closed，绝不全部静默！
+        state.shieldRuleStatuses[rule.id] = {
+          status: "ambiguous",
+          reason: `匹配到 ${totalMatched} 个相同指纹候选监听器，为避免误伤已拒绝自动静默`,
+        };
+        ambiguous.push(rule.id);
+        continue;
+      }
+
+      if (alreadyCount === 1 && cands.length === 0) {
+        state.shieldRuleStatuses[rule.id] = { status: "matched", reason: "已生效" };
+        matched.push(rule.id);
+        continue;
+      }
+
+      const { index, fn: origFn, realFn } = cands[0];
+      if (bucket[index] !== origFn) continue;
+
+      const hookToken = `ft-shield-hook-${++shieldHookTokenSeq}`;
+      const hookRec = {
+        token: hookToken,
+        bucket,
+        wrappedFn: null,
+        origFn,
+        realFn,
+        ruleId: rule.id,
+        active: true,
+      };
+      const mutedFn = function (...args) {
+        if (!hookRec.active || !isListenerShieldedById(rule.id) || state.cleaned) {
+          return origFn.apply(this, args);
+        }
+        return undefined;
+      };
+      try {
+        Object.defineProperty(mutedFn, "name", {
+          value: origFn.name || rule.fnName || "shielded",
+          configurable: true,
+        });
+      } catch (_) {}
+      mutedFn.__ftShieldMuted = true;
+      mutedFn.__ftShieldRuleId = rule.id;
+      mutedFn.__ftShieldHookToken = hookToken;
+      mutedFn.__ftShieldActive = true;
+      mutedFn.__ftOriginalListener = realFn;
+
+      hookRec.wrappedFn = mutedFn;
+      bucket[index] = mutedFn;
+      state.shieldActiveHooks.push(hookRec);
+      state.shieldRuleStatuses[rule.id] = { status: "matched", reason: "已单点静默" };
+      matched.push(rule.id);
+      applied += 1;
+    }
+
+    return { applied, matched, unmatched, ambiguous, legacyNeedsReconfirm };
+  }
+
+  function ensureListenerShieldGuard() {
+    const validRules = Array.isArray(state.shieldRules)
+      ? state.shieldRules.filter((r) => r && r.ruleVersion === SHIELD_RULE_VERSION)
+      : [];
+    if (state.cleaned || validRules.length === 0) {
+      removeListenerShieldGuardOnly();
+      if (Array.isArray(state.shieldRules) && state.shieldRules.length > 0) {
+        applyListenerShieldRules();
+      }
+      return { applied: 0, matched: [], unmatched: [], ambiguous: [], legacyNeedsReconfirm: [] };
+    }
+    const applyRep = applyListenerShieldRules();
+    if (state.shieldGuardSub && state.shieldGuardToken?.alive) return applyRep;
+
+    const ctx = getSTContext();
+    const es = ctx?.eventSource;
+    const et = ctx?.event_types || ctx?.eventTypes || {};
+    const ccKey = et.CHAT_CHANGED || "chat_id_changed";
+    if (!es) return applyRep;
+
+    const guardToken = { alive: true, createdAt: Date.now() };
+    const guardFn = () => {
+      if (!guardToken.alive || state.cleaned || state.shieldRules.length === 0) return;
+      applyListenerShieldRules();
+    };
+    guardFn.__ftShieldGuard = true;
+    guardFn.__ftGuardToken = guardToken;
+
+    if (typeof es.makeFirst === "function") {
+      es.makeFirst(ccKey, guardFn);
+    } else if (typeof es.on === "function") {
+      es.on(ccKey, guardFn);
+    } else {
+      return applyRep;
+    }
+    state.shieldGuardToken = guardToken;
+    state.shieldGuardSub = [ccKey, guardFn];
+    return applyRep;
+  }
+
+  function removeListenerShieldGuardOnly() {
+    // 先永久杀死当前 guardToken，即使外部修改导致无法物理移除，旧 guard 也永不再触发
+    if (state.shieldGuardToken) {
+      state.shieldGuardToken.alive = false;
+    }
+    if (!state.shieldGuardSub) {
+      state.shieldGuardToken = null;
+      return { removed: false, retiredInPlace: false };
+    }
+    const [ccKey, guardFn] = state.shieldGuardSub;
+    const ctx = getSTContext();
+    const es = ctx?.eventSource;
+    const removeFn = es?.removeListener || es?.off;
+    let removed = false;
+    if (es && typeof removeFn === "function") {
+      try {
+        removeFn.call(es, ccKey, guardFn);
+        const curBucket = (es.events || es._events)?.[ccKey];
+        removed = !Array.isArray(curBucket) || !curBucket.includes(guardFn);
+      } catch (_) {
+        removed = false;
+      }
+    }
+    if (!removed) {
+      state.shieldRetiredGuards.push({ eventName: ccKey, token: state.shieldGuardToken, retiredAt: Date.now() });
+    }
+    state.shieldGuardSub = null;
+    state.shieldGuardToken = null;
+    return { removed, retiredInPlace: !removed };
+  }
+
+  function restoreShieldHooksByRuleId(ruleId = null) {
+    const remaining = [];
+    let restored = 0;
+    let relocated = 0;
+    let missingFromBucket = 0;
+    let skipped = 0;
+
+    const { bucket: currentBucket } = findChatChangedBucket();
+    const matchHookSlot = (h) => (fn) => fn === h.wrappedFn || (fn && fn.__ftShieldHookToken === h.token);
+
+    for (const h of state.shieldActiveHooks) {
+      if (ruleId !== null && h.ruleId !== ruleId) {
+        remaining.push(h);
+        continue;
+      }
+      // 无论物理槽位是否仍存在，首先永久停用该 wrapper 使其退化为直通
+      h.active = false;
+      if (h.wrappedFn) h.wrappedFn.__ftShieldActive = false;
+
+      let restoredThis = false;
+      try {
+        const matcher = matchHookSlot(h);
+        const bucketReplaced = Boolean(Array.isArray(currentBucket) && currentBucket !== h.bucket);
+
+        // 1. 若当前 EventSource 监听器数组与原数组不同，优先在当前有效数组中通过唯一 hookToken 精准定位恢复
+        if (bucketReplaced) {
+          const curIdx = currentBucket.findIndex(matcher);
+          if (curIdx !== -1) {
+            currentBucket[curIdx] = h.origFn;
+            restored += 1;
+            relocated += 1;
+            restoredThis = true;
+            // 同步清理旧数组中遗留的同 token 失效 wrapper（不重复计入 restored，不触碰其他监听器）
+            if (Array.isArray(h.bucket)) {
+              const oldIdx = h.bucket.findIndex(matcher);
+              if (oldIdx !== -1) h.bucket[oldIdx] = h.origFn;
+            }
+          } else if (Array.isArray(h.bucket)) {
+            // 2. 只有当前数组无法定位时，才检查旧数组
+            const oldIdx = h.bucket.findIndex(matcher);
+            if (oldIdx !== -1) {
+              h.bucket[oldIdx] = h.origFn;
+              restored += 1;
+              restoredThis = true;
+            }
+          }
+        } else if (Array.isArray(currentBucket)) {
+          // 3. 原数组与当前数组相同（包含原地重排情况），按唯一 token 定位恢复
+          const idx = currentBucket.findIndex(matcher);
+          if (idx !== -1) {
+            currentBucket[idx] = h.origFn;
+            restored += 1;
+            restoredThis = true;
+          }
+        } else if (Array.isArray(h.bucket)) {
+          const oldIdx = h.bucket.findIndex(matcher);
+          if (oldIdx !== -1) {
+            h.bucket[oldIdx] = h.origFn;
+            restored += 1;
+            restoredThis = true;
+          }
+        }
+
+        if (!restoredThis) {
+          missingFromBucket += 1;
+        }
+      } catch (_) {
+        skipped += 1;
+      }
+    }
+
+    state.shieldActiveHooks = remaining;
+    state.shieldLastRestoreReport = { restored, relocated, missingFromBucket, skipped };
+    return state.shieldLastRestoreReport;
+  }
+
+  function removeAllListenerShieldHooks() {
+    const guardReport = removeListenerShieldGuardOnly();
+    const hookReport = restoreShieldHooksByRuleId(null);
+    return { guardReport, hookReport };
+  }
+
+  function toggleListenerShieldRule({ id, owner, fnName, sourcePath, regLoc, srcDigest, snippet, eventName, fn } = {}) {
+    if (!id) return { active: false, rejected: true, reason: "缺少规则标识" };
+    const existIdx = state.shieldRules.findIndex((r) => r.id === id);
+    if (existIdx !== -1) {
+      state.shieldRules.splice(existIdx, 1);
+      delete state.shieldRuleStatuses[id];
+      saveShieldRules();
+      const restoreReport = restoreShieldHooksByRuleId(id);
+      if (state.shieldRules.length === 0) removeListenerShieldGuardOnly();
+      return { active: false, restoreReport };
+    }
+
+    // Fail-closed 校验：拒绝 ambiguous / unverifiable / core / shared_dispatcher ID
+    if (!String(id).startsWith("v2:")) {
+      return {
+        active: false,
+        rejected: true,
+        reason: "该监听器无法唯一识别或受保护，已拒绝启用自动单点静默（fail closed）",
+      };
+    }
+
+    const { ccKey, bucket } = findChatChangedBucket();
+    const targetEv = String(eventName || ccKey);
+    if (targetEv !== ccKey) {
+      return {
+        active: false,
+        rejected: true,
+        reason: `单点静默仅允许作用于 ${ccKey}，不允许拦截 ${targetEv}`,
+      };
+    }
+
+    // 在当前真实 CHAT_CHANGED 监听器桶中核验真实函数引用及唯一性（禁止仅凭文本/无引用静默）
+    let matchedCandidates = [];
+    if (typeof fn === "function") {
+      const fp = computeListenerShieldFingerprint(fn, { sourcePath, regLoc, extLabel: owner, fnName }, ccKey);
+      if (fp.identityStatus !== "unique" || fp.id !== id) {
+        return {
+          active: false,
+          rejected: true,
+          reason: fp.blockReason || "提供的监听器引用与指纹不一致",
+        };
+      }
+    }
+    if (Array.isArray(bucket)) {
+      for (let i = 0; i < bucket.length; i++) {
+        const cand = bucket[i];
+        if (typeof cand !== "function" || isOwnScriptListener(cand)) continue;
+        const realCand = getUnwrappedListener(cand);
+        const fp = computeListenerShieldFingerprint(realCand, null, ccKey);
+        if (fp.identityStatus === "unique" && fp.id === id) {
+          matchedCandidates.push({ fn: realCand, fp });
+        }
+      }
+    }
+    if (matchedCandidates.length === 0) {
+      return {
+        active: false,
+        rejected: true,
+        status: "unmatched",
+        reason: "当前 CHAT_CHANGED 监听器中未找到可验证的真实函数引用，拒绝凭文本创建静默规则",
+      };
+    }
+    if (matchedCandidates.length > 1) {
+      return {
+        active: false,
+        rejected: true,
+        status: "ambiguous",
+        reason: `当前事件中匹配到 ${matchedCandidates.length} 个相同指纹候选监听器，已 fail closed 拒绝静默`,
+      };
+    }
+
+    const verifiedFp = matchedCandidates[0].fp;
+    if (isCoreSourcePath(verifiedFp.sourcePath, verifiedFp.ownerTag, verifiedFp.fnName, verifiedFp.normSrc)) {
+      return {
+        active: false,
+        rejected: true,
+        status: "core_protected",
+        reason: "禁止静默酒馆核心或内置扩展监听器",
+      };
+    }
+    if (isTavernHelperHostBridge(verifiedFp.sourcePath, "")) {
+      return {
+        active: false,
+        rejected: true,
+        status: "bridge_protected",
+        reason: "禁止静默酒馆助手本体桥接监听",
+      };
+    }
+
+    state.shieldRules.push({
+      id: verifiedFp.id,
+      ruleVersion: SHIELD_RULE_VERSION,
+      eventName: ccKey,
+      owner: String(owner || verifiedFp.ownerTag || "未知脚本").slice(0, 140),
+      fnName: String(verifiedFp.fnName || fnName || "(anonymous)").slice(0, 80),
+      sourcePath: String(verifiedFp.sourcePath || sourcePath || "").slice(0, 180),
+      regLoc: String(verifiedFp.regLoc || regLoc || "").slice(0, 180),
+      srcDigest: String(verifiedFp.srcDigest || srcDigest || ""),
+      snippet: String(snippet || verifiedFp.normSrc.slice(0, 120)).slice(0, 120),
+      createdAt: nowTimeStr(),
+    });
+    saveShieldRules();
+    const applyReport = ensureListenerShieldGuard();
+    return { active: true, applyReport, status: getShieldRuleStatus(verifiedFp.id).status };
+  }
+
+  function scanLiveChatChangedListeners() {
+    const { ccKey, bucket } = findChatChangedBucket();
+    if (!Array.isArray(bucket)) {
+      state.shieldLiveScan = { eventName: ccKey, scannedAt: nowTimeStr(), total: 0, items: [] };
+      return state.shieldLiveScan;
+    }
+
+    const items = [];
+    const runRefs = [];
+    let seq = 0;
+    for (let i = 0; i < bucket.length; i++) {
+      const rawFn = bucket[i];
+      if (typeof rawFn !== "function" || isOwnScriptListener(rawFn)) continue;
+      seq += 1;
+      const realFn = getUnwrappedListener(rawFn);
+      const meta = identifyListenerFunction(realFn, seq - 1);
+      const fp = computeListenerShieldFingerprint(realFn, meta, ccKey);
+      const lr = {
+        ...meta,
+        index: seq,
+        eventName: ccKey,
+        syncMs: 0,
+        totalMs: 0,
+        shieldId: fp.id,
+        shieldIdentityStatus: fp.identityStatus,
+        shieldBlockReason: fp.blockReason,
+        isCoreScript: isCoreSourcePath(fp.sourcePath || meta.sourcePath || "", fp.ownerTag || meta.extLabel || "", fp.fnName || meta.fnName || "", fp.normSrc || meta.snippet || ""),
+        isHostBridge: isTavernHelperHostBridge(fp.sourcePath || meta.sourcePath || "", meta.subScriptHint || ""),
+        canShield: Boolean(fp.identityStatus === "unique" && fp.hasLiveFn),
+        shielded: Boolean(rawFn.__ftShieldMuted && rawFn.__ftShieldActive !== false) || isListenerShieldedById(fp.id),
+      };
+      items.push(lr);
+      runRefs.push({ item: lr, fn: realFn });
+    }
+
+    // 复用 analyzePerformanceBombs 补齐静态风险线索与同指纹多候选冲突校验（fail closed）
+    const idCounts = new Map();
+    for (const it of items) {
+      if (it.shieldIdentityStatus === "unique") {
+        idCounts.set(it.shieldId, (idCounts.get(it.shieldId) || 0) + 1);
+      }
+    }
+    const staticBombs = analyzePerformanceBombs(items, runRefs);
+    const bombByIdx = new Map(staticBombs.map((b) => [b.index, b]));
+
+    const enriched = items.map((it) => {
+      const bomb = bombByIdx.get(it.index);
+      let status = it.shieldIdentityStatus;
+      let blockReason = it.shieldBlockReason;
+      if (status === "unique" && (idCounts.get(it.shieldId) || 0) > 1) {
+        status = "ambiguous";
+        blockReason = `同事件中存在 ${idCounts.get(it.shieldId)} 个指纹完全相同的候选监听器，无法唯一隔离`;
+      }
+      const canShield = Boolean(!it.isCoreScript && !it.isHostBridge && status === "unique");
+      return {
+        ...it,
+        shieldIdentityStatus: status,
+        shieldBlockReason: blockReason,
+        canShield,
+        riskTags: bomb ? bomb.tags : [],
+        sourceEvidence: bomb ? bomb.sourceEvidence : [],
+      };
+    });
+
+    // 风险高/已静默/第三方非核心优先排最前，酒馆核心与助手本体桥接沉底
+    enriched.sort((a, b) => {
+      const score = (x) =>
+        (x.shielded ? 200 : 0) +
+        (x.riskTags.length * 40) +
+        (x.canShield ? 20 : 0) +
+        (x.isCoreScript ? -100 : x.isHostBridge ? -60 : 10);
+      return score(b) - score(a) || a.index - b.index;
+    });
+
+    state.shieldLiveScan = {
+      eventName: ccKey,
+      scannedAt: nowTimeStr(),
+      total: enriched.length,
+      thirdPartyCount: enriched.filter((x) => !x.isCoreScript && !x.isHostBridge).length,
+      protectedCount: enriched.filter((x) => x.isCoreScript || x.isHostBridge).length,
+      flaggedCount: enriched.filter((x) => !x.isCoreScript && !x.isHostBridge && x.riskTags.length > 0).length,
+      items: enriched,
+    };
+    return state.shieldLiveScan;
   }
 
   function detectIframeOwner(fn) {
@@ -4213,12 +5408,15 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
     if (presetEngine.subList.some((x) => x[1] === real)) return true;
     if (Array.isArray(state.presetSubList) && state.presetSubList.some((x) => x[1] === real)) return true;
     if (uiBoost?.isOwnListener?.(real)) return true;
+    if (libraryBoost?.isOwnListener?.(real)) return true;
+    if (state.shieldGuardSub && state.shieldGuardSub[1] === real) return true;
     return false;
   }
 
   function identifyListenerFunction(fn, idx) {
     const realFn = getUnwrappedListener(fn);
     const fnName = String(realFn?.name || "").trim();
+    const isAnon = !fnName || fnName === "anonymous" || fnName === "bound ";
     let src = "";
     try {
       src = Function.prototype.toString.call(realFn);
@@ -4227,13 +5425,92 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
     }
 
     const tags = [];
+    const attributionEvidence = [];
+    const attributionLimitations = [];
+    const normSrcPre = src
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/[^\n]*/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const callChainHints = blackholeRadar.extractCallChainHints(normSrcPre);
+
     const syncSource = resolveFunctionSourceSync(realFn);
-    if (syncSource?.extLabel) {
-      tags.push(syncSource.extLabel);
+    const regMeta = state.regMetaByFn.get(realFn) || null;
+    const treeHit =
+      normSrcPre.length >= 14 && !/\{\s*\[native code\]\s*\}/.test(src)
+        ? blackholeRadar.matchCallbackToScriptIndex(normSrcPre, getActiveScriptSearchIndex())
+        : null;
+
+    const cleanSyncPath = syncSource?.sourcePath && !VENDOR_SKIP_RE.test(syncSource.sourcePath) ? syncSource.sourcePath : "";
+    const cleanSyncLabel = cleanSyncPath ? syncSource?.extLabel || "" : "";
+    const cleanRegPath = regMeta?.sourcePath && !VENDOR_SKIP_RE.test(regMeta.sourcePath) ? regMeta.sourcePath : "";
+    const cleanRegLabel = cleanRegPath ? regMeta?.extLabel || "" : "";
+
+    const containerSource =
+      (treeHit ? `酒馆助手脚本包: ${treeHit.folder}` : "") ||
+      cleanSyncLabel ||
+      cleanRegLabel ||
+      "";
+    const sourcePath =
+      (treeHit ? `tavern-helper(${treeHit.folder}/${treeHit.scriptName})` : "") ||
+      cleanSyncPath ||
+      cleanRegPath ||
+      "";
+    const regLoc = cleanRegPath
+      ? `${cleanRegPath}${regMeta.line ? `:${regMeta.line}` : ""}`
+      : "";
+
+    if (containerSource) {
+      tags.push(containerSource);
+      attributionEvidence.push(
+        treeHit
+          ? `脚本包回溯:${treeHit.folder} → ${treeHit.scriptName}(${treeHit.matchType}${treeHit.blackbox ? "·解包黑盒" : ""})`
+          : `外层来源:${containerSource}(${syncSource?.matchType || "stack"})`
+      );
     }
 
-    if (fnName && fnName !== "anonymous" && fnName !== "bound ") {
+    const subHintObj = extractGenuineSubScriptHint(src, fnName, regMeta);
+    let subScriptHint = "";
+    if (treeHit) {
+      subScriptHint = treeHit.sectionHint
+        ? `${treeHit.scriptName} [${treeHit.sectionHint}]`
+        : treeHit.scriptName;
+    } else if (subHintObj.name) {
+      subScriptHint = subHintObj.name;
+      attributionEvidence.push(`内部标识:${subScriptHint}(${subHintObj.evidence})`);
+    }
+
+    if (subScriptHint && !tags.some((t) => t.includes(subScriptHint))) {
+      tags.push(treeHit ? `子脚本:${subScriptHint}` : `子模块:${subScriptHint}`);
+    }
+
+    if (!isAnon) {
       tags.push(`函数:${fnName}`);
+      attributionEvidence.push(`具名函数:${fnName}`);
+    } else {
+      if (callChainHints.length > 0) {
+        tags.push(`回调→${callChainHints.slice(0, 2).join("/")}`);
+        attributionEvidence.push(`匿名函数调用特征:${callChainHints.slice(0, 3).join(", ")}`);
+      }
+      if (!treeHit) {
+        attributionLimitations.push("回调函数为匿名函数，已提取实际调用链特征供参考");
+      }
+    }
+
+    if (!subScriptHint && /iframe\(/i.test(sourcePath)) {
+      attributionLimitations.push("未在源码中发现显式内部子脚本名，按实际函数名/源码片段/来源位置展示（不编造名称）");
+    }
+
+    if (/\{\s*\[native code\]\s*\}/.test(src)) {
+      attributionLimitations.push("原生/bound 函数不可读取源码体");
+    } else if (src.length > 0 && !src.includes("\n") && src.length > 180) {
+      attributionLimitations.push("源码疑似单行压缩/混淆代码，符号可读性受限");
+    }
+    if (/^(?:eval|blob:|VM\d+)/i.test(sourcePath)) {
+      attributionLimitations.push("来源属于动态 eval/blob 执行环境，路径不稳定");
+    }
+    if (sourcePath === "iframe(cross-realm)") {
+      attributionLimitations.push("来源属于跨沙箱 iframe，无法读取具体 iframe 标签名");
     }
 
     const extKeyMatch =
@@ -4243,6 +5520,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       src.match(/extensionSettings\.([a-zA-Z0-9_-]+)/);
     if (extKeyMatch && extKeyMatch[1]) {
       tags.push(`扩展键:${extKeyMatch[1]}`);
+      attributionEvidence.push(`扩展设置键:${extKeyMatch[1]}`);
     }
 
     for (const sig of KNOWN_SIGNATURES) {
@@ -4254,21 +5532,49 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       }
     }
 
-    const compactSnippet = src
+    const normSrc = src
       .replace(/\/\*[\s\S]*?\*\//g, " ")
       .replace(/\/\/[^\n]*/g, " ")
       .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 120);
+      .trim();
+    const compactSnippet = normSrc.slice(0, 120);
+    const sharedDispatcherSuspected = detectSharedDispatcherCallback(normSrc);
+    if (sharedDispatcherSuspected) {
+      attributionLimitations.push("该函数疑似多子逻辑共用分发回调，当前监听器层级无法单独隔离其中一个内部逻辑");
+    }
+
+    let attributionConfidence = "low";
+    if (
+      (syncSource?.matchType === "stack" || syncSource?.matchType === "exact") &&
+      (!isAnon || Boolean(subScriptHint)) &&
+      sourcePath &&
+      sourcePath !== "iframe(cross-realm)"
+    ) {
+      attributionConfidence = "high";
+    } else if (
+      (sourcePath && sourcePath !== "iframe(cross-realm)") ||
+      (!isAnon && Boolean(containerSource)) ||
+      Boolean(subScriptHint)
+    ) {
+      attributionConfidence = "medium";
+    }
 
     const sigKey = `${fnName || "anon"}::${compactSnippet.slice(0, 90)}`;
-    const guess = tags.length > 0 ? tags.slice(0, 2).join(" / ") : `匿名监听器 #${idx + 1}`;
+    const guess = tags.length > 0 ? tags.slice(0, 3).join(" / ") : `匿名监听器 #${idx + 1}`;
 
     return {
       index: idx + 1,
       fnName: fnName || "(anonymous)",
-      extLabel: syncSource?.extLabel || "",
-      sourcePath: syncSource?.sourcePath || "",
+      extLabel: containerSource,
+      containerSource,
+      subScriptHint,
+      sourcePath,
+      regLoc,
+      attributionConfidence,
+      attributionEvidence,
+      attributionLimitations,
+      sharedDispatcherSuspected,
+      isolatableAtListenerLevel: !sharedDispatcherSuspected,
       guess,
       snippet: compactSnippet,
       sigKey,
@@ -4392,8 +5698,11 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       for (const rr of runRefs) applyHit(rr.item, rr.fn);
       for (const sr of snapData.snapshotRefs) applyHit(sr.item, sr.fn);
 
-      // 更新主要耗时定位里的最慢监听名称
+      // 异步归因补全后同步刷新性能炸弹诊断与指纹
       const d = targetDiag || rec.diag;
+      if (d && Array.isArray(d.listenerRuns)) {
+        d.perfBombs = analyzePerformanceBombs(d.listenerRuns, runRefs);
+      }
       if (d && d.listenerRuns?.length > 0 && d.listenerRuns[0].totalMs >= 200) {
         const topL = d.listenerRuns[0];
         const newHint = `最慢监听 #${topL.index}「${formatOwnerLabel(topL)}」占 ${fmtShort(topL.totalMs)}`;
@@ -5640,13 +6949,18 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
     const style = DOC.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-#${FALLBACK_BTN_ID}{position:fixed;right:18px;bottom:186px;z-index:1800;width:42px;height:42px;border-radius:50%;border:1px solid var(--SmartThemeBorderColor,rgba(127,127,127,.45));background:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);color:var(--SmartThemeBodyColor,#f4f4f5);box-shadow:0 2px 6px rgba(0,0,0,.28);cursor:pointer;font-family:var(--mainFontFamily,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif);font-size:13px;display:flex;align-items:center;justify-content:center;font-weight:700}
-#${MIN_PILL_ID}{position:fixed;right:18px;top:76px;z-index:4101;display:none;align-items:center;gap:8px;padding:7px 12px;border-radius:999px;border:1px solid transparent;background:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);color:var(--SmartThemeBodyColor,#f4f4f5);box-shadow:0 1px 3px rgba(0,0,0,.32);font-family:var(--mainFontFamily,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif);font-size:12.5px;user-select:none;touch-action:none;cursor:grab}
+#${MIN_PILL_ID}{position:fixed;right:12px;top:76px;z-index:4101;display:none;flex-direction:column;align-items:stretch;gap:5px;max-width:min(312px,calc(100vw - 24px));box-sizing:border-box;padding:7px 10px;border-radius:14px;border:0;background:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);color:var(--SmartThemeBodyColor,#f4f4f5);box-shadow:0 1px 2px rgba(0,0,0,.34);font-family:var(--mainFontFamily,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif);font-size:12px;line-height:1.35;user-select:none;touch-action:none;cursor:grab}
 #${MIN_PILL_ID}:active{cursor:grabbing}
+#${MIN_PILL_ID} .lt-pill-row{display:flex;align-items:center;gap:6px;min-width:0}
+#${MIN_PILL_ID} .lt-pill-row-actions{justify-content:space-between}
 #${MIN_PILL_ID} .lt-pill-dot{width:8px;height:8px;border-radius:50%;background:#888;flex:none}
 #${MIN_PILL_ID} .lt-pill-dot.waiting{background:#34d399}
 #${MIN_PILL_ID} .lt-pill-dot.measuring{background:#fbbf24}
-#${MIN_PILL_ID} .lt-pill-btn{border:1px solid transparent;background:rgba(127,127,127,.25);color:inherit;border-radius:999px;padding:2px 10px;font-size:12px;cursor:pointer;line-height:1.4;font-weight:600}
+#${MIN_PILL_ID} .lt-pill-count{flex:none;padding:1px 7px;border-radius:999px;background:rgba(127,127,127,.22);font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+#${MIN_PILL_ID} .lt-pill-count.warn{background:rgba(239,68,68,.20);color:color-mix(in srgb,var(--SmartThemeBodyColor,#f4f4f5) 45%,#dc2626)}
+#${MIN_PILL_ID} .lt-pill-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+#${MIN_PILL_ID} .lt-pill-btns{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
+#${MIN_PILL_ID} .lt-pill-btn{border:1px solid transparent;background:rgba(127,127,127,.25);color:inherit;border-radius:999px;padding:2px 10px;font-size:12px;cursor:pointer;line-height:1.4;font-weight:600;white-space:nowrap}
 #${MIN_PILL_ID} .lt-pill-btn.primary{background:var(--SmartThemeQuoteColor,#4a76a8);color:#fff;border-color:transparent}
 #${MIN_PILL_ID} .lt-pill-btn.danger{background:#b94b4b;color:#fff;border-color:transparent}
 `;
@@ -5711,7 +7025,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
 .lt-head-btns {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 .lt-icon-btn {
@@ -5719,19 +7033,32 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
   background: rgba(127, 127, 127, .20);
   color: inherit;
   font: inherit;
-  font-size: 15px;
   line-height: 1;
   cursor: pointer;
   width: 28px;
   height: 28px;
+  padding: 0;
   border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: background-color .15s ease;
+}
+
+.lt-icon-btn svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
 }
 
 .lt-icon-btn:hover {
-  background: rgba(127, 127, 127, .26);
+  background: rgba(127, 127, 127, .28);
 }
 
 .lt-body {
@@ -6327,6 +7654,54 @@ button.lt-btn.danger {
   margin-left: 4px;
 }
 
+.lt-pill-info {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(59, 130, 246, .14);
+  border: 1px solid rgba(59, 130, 246, .28);
+  color: color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 62%, #2563eb);
+  margin-left: 4px;
+}
+
+.lt-pill-ok {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(16, 185, 129, .15);
+  border: 1px solid rgba(16, 185, 129, .32);
+  color: color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 50%, #15803d);
+  margin-left: 4px;
+}
+
+.lt-pill-purple {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(139, 92, 246, .15);
+  border: 1px solid rgba(139, 92, 246, .32);
+  color: color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 62%, #7c3aed);
+  margin-left: 4px;
+}
+
+.lt-pill-warn {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(245, 158, 11, .16);
+  border: 1px solid rgba(245, 158, 11, .34);
+  color: color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 48%, #b45309);
+  margin-left: 4px;
+}
+
 .lt-ev-chips {
   display: flex;
   flex-wrap: wrap;
@@ -6615,9 +7990,11 @@ button.lt-btn.danger {
     }
   }
   function installDeepHooks() {
-    if (!forensic.deep) return;
-    // 严格防重入锁：探针内部读取任何 DOM/CSS 属性（如 <style>.textContent）绝不重入包装器，彻底根除递归卡死！
+    if (!forensic.deep || forensic.deepHooksInstalled) return;
     let inDeepProbe = false;
+    const hookToken = { gen: ++forensic.deepHookGen, alive: true };
+    const boundAnalyzerGen = analyzers.getCurrentSessionGen();
+    forensic.deactivateDeepHooks = () => { hookToken.alive = false; };
     const targets = [[WIN.Node?.prototype,["appendChild","insertBefore","removeChild","replaceChild"],["textContent"]],
       [WIN.Element?.prototype,["remove","replaceChildren","append","prepend","insertAdjacentHTML","getBoundingClientRect","getClientRects","querySelector","querySelectorAll"],["innerHTML","outerHTML","scrollTop","scrollHeight","clientWidth","clientHeight"]],
       [WIN.HTMLElement?.prototype,[],["offsetWidth","offsetHeight","offsetTop","offsetLeft"]],
@@ -6631,8 +8008,7 @@ button.lt-btn.danger {
           if (!desc || !desc.configurable) continue;
           const next = {...desc};
           const wrap = (fn, kind) => function(...args) {
-            if (inDeepProbe || !forensic.phase || !isTracingActive()) return Reflect.apply(fn,this,args);
-            // textContent:get 是纯读取，仅对 textContent:set 的 <style> 变更采样
+            if (!hookToken.alive || hookToken.gen !== forensic.deepHookGen || inDeepProbe || !forensic.phase || !isTracingActive()) return Reflect.apply(fn,this,args);
             if (key === "textContent" && kind === ":get") return Reflect.apply(fn,this,args);
             const styleNode = this?.nodeType===1 && this.tagName==="STYLE" ? this : args.find(x=>x?.nodeType===1 && x.tagName==="STYLE");
             if (key==="textContent" && !styleNode) return Reflect.apply(fn,this,args);
@@ -6645,7 +8021,7 @@ button.lt-btn.danger {
               try {
                 const dur = WIN.performance.now() - t;
                 try { evidenceOperation(opLabel, t, opTarget); } catch (_) {}
-                try { analyzers.onDeepDomOp(opLabel, t, dur, opTarget, args, this); } catch (_) {}
+                try { analyzers.onDeepDomOp(opLabel, t, dur, opTarget, args, this, boundAnalyzerGen); } catch (_) {}
               } finally {
                 inDeepProbe = false;
               }
@@ -6657,23 +8033,48 @@ button.lt-btn.danger {
             if (desc.set) next.set = wrap(desc.set,":set");
           } else continue;
           Object.defineProperty(obj,key,next);
-          forensic.hooks.push({obj,key,desc,next});
+          forensic.hooks.push({obj,key,desc,next,gen:hookToken.gen,token:hookToken});
         } catch (_) {}
       }
     }
+    forensic.deepHooksInstalled = forensic.hooks.length > 0;
   }
   function removeEvidenceHooks() {
     discardEvidence();
+    try { forensic.deactivateDeepHooks?.(); } catch (_) {}
+    forensic.deactivateDeepHooks = null;
     try { forensic.observer?.disconnect(); } catch (_) {}
     try { forensic.resourceObserver?.disconnect(); } catch (_) {}
     forensic.resourceObserver=null;
     forensic.observer = null; forensic.observerType = null; forensic.longTaskConsume = null;
-    for (const {obj,key,desc,next} of forensic.hooks.reverse()) {
-      try { const cur = Object.getOwnPropertyDescriptor(obj,key);
-        if (cur && cur.value === next.value && cur.get === next.get && cur.set === next.set) Object.defineProperty(obj,key,desc);
-      } catch (_) {}
+    let restoredCount = 0;
+    const skippedThirdParty = [];
+    for (const h of forensic.hooks.reverse()) {
+      if (h.token) h.token.alive = false;
+      const {obj,key,desc,next,gen} = h;
+      try {
+        const cur = Object.getOwnPropertyDescriptor(obj,key);
+        if (cur && cur.value === next.value && cur.get === next.get && cur.set === next.set) {
+          Object.defineProperty(obj,key,desc);
+          restoredCount += 1;
+        } else {
+          const rec = { key, gen, reason: "third-party-wrapper-detected", retiredAt: Date.now() };
+          skippedThirdParty.push(rec);
+          forensic.unrestoredHooks.push(rec);
+        }
+      } catch (_) {
+        const rec = { key, gen, reason: "restore-error", retiredAt: Date.now() };
+        skippedThirdParty.push(rec);
+        forensic.unrestoredHooks.push(rec);
+      }
     }
     forensic.hooks = [];
+    forensic.deepHooksInstalled = false;
+    forensic.deepRestoreReport = {
+      restoredCount,
+      skippedThirdParty,
+      totalRetiredUnrestored: forensic.unrestoredHooks.length,
+    };
   }
   function intervalOverlap(start,end,a,b) { return Math.max(0, Math.min(end,b)-Math.max(start,a)); }
   function finalizeEvidence(t0,tEvent,tRaf1,tPaint,tEnd,preEmitMs,resourceEntries) {
@@ -6976,100 +8377,112 @@ button.lt-btn.danger {
     installFetchDispatcher();
 
     const es = ctx?.eventSource;
+    state.emitHookTargetEs = es || null;
+    state.emitHookActive = true;
+    state.profilerRestoreReport = { restored: [], skippedThirdParty: [] };
+
     if (es && typeof es.emit === "function") {
-      state.origEmit = es.emit;
-      es.emit = function (eventName, ...rest) {
-        const shouldRecord = isTracingActive();
-        if (!shouldRecord) {
-          return state.origEmit.call(this, eventName, ...rest);
-        }
-        const tStart = WIN.performance.now();
-        if (eventName === (ctx?.event_types?.CHAT_CHANGED || "chat_id_changed")) evidenceMark("chat-changed-emit");
-        let listenerCount = 0;
-        try {
-          const list = this.events?.[eventName] || this._events?.[eventName];
-          if (Array.isArray(list)) listenerCount = list.length;
-        } catch (_) {}
+      if (!state.origEmit || state.emitHookTargetEs !== es) {
+        const origEmitFn = es.emit;
+        state.origEmit = origEmitFn;
+        const emitWrapped = function (eventName, ...rest) {
+          if (!state.emitHookActive || !isTracingActive()) {
+            return origEmitFn.call(this, eventName, ...rest);
+          }
+          const tStart = WIN.performance.now();
+          if (eventName === (ctx?.event_types?.CHAT_CHANGED || "chat_id_changed")) evidenceMark("chat-changed-emit");
+          let listenerCount = 0;
+          try {
+            const list = this.events?.[eventName] || this._events?.[eventName];
+            if (Array.isArray(list)) listenerCount = list.length;
+          } catch (_) {}
 
-        const evRec = {
-          name: String(eventName || "unknown"),
-          startAt: tStart,
-          syncMs: 0,
-          totalMs: 0,
-          listenerCount, pending:false,
+          const evRec = {
+            name: String(eventName || "unknown"),
+            startAt: tStart,
+            syncMs: 0,
+            totalMs: 0,
+            listenerCount, pending:false,
+          };
+          state.traceEvents.push(evRec);
+
+          const ret = origEmitFn.call(this, eventName, ...rest);
+          const tSync = WIN.performance.now();
+          evRec.syncMs = tSync - tStart;
+          evRec.totalMs = evRec.syncMs;
+
+          if (ret && typeof ret.then === "function") {
+            evRec.pending = true;
+            return ret.then(
+              (v) => {
+                evRec.pending = false;
+                evRec.totalMs = WIN.performance.now() - tStart;
+                return v;
+              },
+              (e) => {
+                evRec.pending = false;
+                evRec.totalMs = WIN.performance.now() - tStart;
+                throw e;
+              }
+            );
+          }
+          return ret;
         };
-        state.traceEvents.push(evRec);
-
-        const ret = state.origEmit.call(this, eventName, ...rest);
-        const tSync = WIN.performance.now();
-        evRec.syncMs = tSync - tStart;
-        evRec.totalMs = evRec.syncMs;
-
-        if (ret && typeof ret.then === "function") {
-          evRec.pending = true;
-          return ret.then(
-            (v) => {
-              evRec.pending = false;
-              evRec.totalMs = WIN.performance.now() - tStart;
-              return v;
-            },
-            (e) => {
-              evRec.pending = false;
-              evRec.totalMs = WIN.performance.now() - tStart;
-              throw e;
-            }
-          );
-        }
-        return ret;
-      };
+        state.emitWrapper = emitWrapped;
+        es.emit = emitWrapped;
+      }
     }
 
     if (es && typeof es.emitAndWait === "function") {
-      state.origEmitAndWait = es.emitAndWait;
-      es.emitAndWait = function (eventName, ...rest) {
-        const shouldRecord = isTracingActive();
-        if (!shouldRecord) {
-          return state.origEmitAndWait.call(this, eventName, ...rest);
-        }
-        const tStart = WIN.performance.now();
-        if (eventName === (ctx?.event_types?.CHAT_CHANGED || "chat_id_changed")) evidenceMark("chat-changed-emit");
-        let listenerCount = 0;
-        try {
-          const list = this.events?.[eventName] || this._events?.[eventName];
-          if (Array.isArray(list)) listenerCount = list.length;
-        } catch (_) {}
+      if (!state.origEmitAndWait || state.emitHookTargetEs !== es) {
+        const origEmitWaitFn = es.emitAndWait;
+        state.origEmitAndWait = origEmitWaitFn;
+        const emitWaitWrapped = function (eventName, ...rest) {
+          if (!state.emitHookActive || !isTracingActive()) {
+            return origEmitWaitFn.call(this, eventName, ...rest);
+          }
+          const tStart = WIN.performance.now();
+          if (eventName === (ctx?.event_types?.CHAT_CHANGED || "chat_id_changed")) evidenceMark("chat-changed-emit");
+          let listenerCount = 0;
+          try {
+            const list = this.events?.[eventName] || this._events?.[eventName];
+            if (Array.isArray(list)) listenerCount = list.length;
+          } catch (_) {}
 
-        const evRec = {
-          name: `${String(eventName || "unknown")} (wait)`,
-          startAt: tStart,
-          syncMs: 0,
-          totalMs: 0,
-          listenerCount, pending:false,
+          const evRec = {
+            name: `${String(eventName || "unknown")} (wait)`,
+            startAt: tStart,
+            syncMs: 0,
+            totalMs: 0,
+            listenerCount, pending:false,
+          };
+          state.traceEvents.push(evRec);
+
+          const ret = origEmitWaitFn.call(this, eventName, ...rest);
+          const tSync = WIN.performance.now();
+          evRec.syncMs = tSync - tStart;
+          evRec.totalMs = evRec.syncMs;
+
+          if (ret && typeof ret.then === "function") {
+            evRec.pending = true;
+            return ret.then(
+              (v) => {
+                evRec.pending = false;
+                evRec.totalMs = WIN.performance.now() - tStart;
+                return v;
+              },
+              (e) => {
+                evRec.pending = false;
+                evRec.totalMs = WIN.performance.now() - tStart;
+                throw e;
+              }
+            );
+          }
+          return ret;
         };
-        state.traceEvents.push(evRec);
-
-        const ret = state.origEmitAndWait.call(this, eventName, ...rest);
-        const tSync = WIN.performance.now();
-        evRec.syncMs = tSync - tStart;
-        evRec.totalMs = evRec.syncMs;
-
-        if (ret && typeof ret.then === "function") {
-          evRec.pending = true;
-          return ret.then(
-            (v) => {
-              evRec.pending = false;
-              evRec.totalMs = WIN.performance.now() - tStart;
-              return v;
-            },
-            (e) => {
-              evRec.pending = false;
-              evRec.totalMs = WIN.performance.now() - tStart;
-              throw e;
-            }
-          );
-        }
-        return ret;
-      };
+        state.emitAndWaitWrapper = emitWaitWrapped;
+        es.emitAndWait = emitWaitWrapped;
+      }
     }
 
     try {
@@ -7444,19 +8857,37 @@ button.lt-btn.danger {
   }
 
   function removeProfilerHooks() {
+    state.emitHookActive = false;
     removeEvidenceHooks();
     removePaintMutationProbe();
     unwrapChatChangedListeners();
-    const ctx = getSTContext();
-    const es = ctx?.eventSource;
+    const es = state.emitHookTargetEs || getSTContext()?.eventSource;
+    const restored = [];
+    const skippedThirdParty = [];
     if (es && state.origEmit) {
-      es.emit = state.origEmit;
-      state.origEmit = null;
+      if (es.emit === state.emitWrapper) {
+        es.emit = state.origEmit;
+        state.origEmit = null;
+        state.emitWrapper = null;
+        restored.push("emit");
+      } else {
+        skippedThirdParty.push({ method: "emit", reason: "third-party-wrapper-detected" });
+      }
     }
     if (es && state.origEmitAndWait) {
-      es.emitAndWait = state.origEmitAndWait;
-      state.origEmitAndWait = null;
+      if (es.emitAndWait === state.emitAndWaitWrapper) {
+        es.emitAndWait = state.origEmitAndWait;
+        state.origEmitAndWait = null;
+        state.emitAndWaitWrapper = null;
+        restored.push("emitAndWait");
+      } else {
+        skippedThirdParty.push({ method: "emitAndWait", reason: "third-party-wrapper-detected" });
+      }
     }
+    if (skippedThirdParty.length === 0) {
+      state.emitHookTargetEs = null;
+    }
+    state.profilerRestoreReport = { restored, skippedThirdParty };
     if (state.longTaskObserver) {
       try {
         state.longTaskObserver.disconnect();
@@ -7760,7 +9191,11 @@ button.lt-btn.danger {
       footprint,
     };
 
+    const perfBombs = analyzePerformanceBombs(listenerRuns, runRefs);
     const suspects = [];
+    for (const b of perfBombs.slice(0, 2)) {
+      suspects.push(`💣 性能炸弹「${b.owner}」(${b.tags.join("/")})：同步 ${fmtShort(b.syncMs)} / 总 ${fmtShort(b.totalMs)}`);
+    }
     if (listenerRuns.length > 0 && listenerRuns[0].totalMs >= 200) {
       const topL = listenerRuns[0];
       suspects.push(`最慢监听 #${topL.index}「${topL.guess}」占 ${fmtShort(topL.totalMs)}`);
@@ -8016,6 +9451,29 @@ button.lt-btn.danger {
       longTasks: longTasks.slice(0, 10),
       networkList: networkList.slice(0, 15),
       eventList: eventList.slice(0, 12),
+      perfBombs,
+      probeLifecycle: {
+        regTracker: getRegTrackerStatus(),
+        blackbox: getBlackBoxState(),
+        deepAttribution: {
+          enabled: Boolean(forensic.deep),
+          deepHooksActive: Boolean(forensic.deepHooksInstalled),
+          deepRestoreReport: { ...forensic.deepRestoreReport },
+          profilerRestoreReport: { ...state.profilerRestoreReport },
+          analyzersCleanupReport: analyzers.getCleanupReport(),
+          fetchRestoreSkipped: Boolean(state.fetchRestoreSkipped),
+        },
+        listenerShield: {
+          ruleCount: state.shieldRules.length,
+          activeHookCount: state.shieldActiveHooks.length,
+        },
+        apiCapabilities: {
+          performanceMemory: Boolean(WIN.performance?.memory),
+          longAnimationFrame: Boolean((WIN.PerformanceObserver?.supportedEntryTypes || []).includes("long-animation-frame")),
+          longTask: Boolean((WIN.PerformanceObserver?.supportedEntryTypes || []).includes("longtask")),
+          selfProfilingApi: typeof WIN.Profiler === "function",
+        },
+      },
       suspects,
       env,
     };
@@ -8530,6 +9988,8 @@ button.lt-btn.danger {
               : null,
             scriptSourceMap: d.scriptSourceMap || null,
             diagnosticsMeta: d.internalAnalysis?.diagnosticsMeta || null,
+            perfBombs: d.perfBombs || [],
+            probeLifecycle: d.probeLifecycle || null,
             environment: d.tleEnv,
             footprint: d.paintProbe?.footprint
               ? {
@@ -8824,6 +10284,18 @@ button.lt-btn.danger {
     if (d.suspects.length) {
       lines.push(`- **主要耗时定位**：${d.suspects.join("；")}`);
     }
+    if ((d.perfBombs || []).length) {
+      lines.push("- **💣 性能炸弹与脚本压力告警（事实 / 证据 / 推断分离）**：");
+      for (const b of d.perfBombs) {
+        lines.push(
+          `  - **#${b.index} ${b.owner}**（可信度：${b.attributionConfidence || "low"} · 同步 ${fmtShort(b.syncMs)} / 总 ${fmtShort(b.totalMs)} · 标签：${b.tags.join("、")}）`,
+          `    - 实测事实：${(b.measuredFacts || []).join("；") || `同步 ${fmtShort(b.syncMs)} / 总 ${fmtShort(b.totalMs)}`}`,
+          ...(b.sourceEvidence?.length ? [`    - 源码证据：${b.sourceEvidence.join("；")}`] : []),
+          ...(b.inferredRisks?.length ? [`    - 静态风险推断：${b.inferredRisks.join("；")}`] : []),
+          `    - 建议：${b.userGuidance}`
+        );
+      }
+    }
     appendEvidenceSummary(lines, d, "开启");
     if ((d.listenerRuns || []).length) {
       lines.push("- **CHAT_CHANGED 监听器逐个归因 Top 10**：");
@@ -9061,12 +10533,18 @@ button.lt-btn.danger {
             const evBadge = lr.extEvents?.length
               ? `<span class="lt-ext-evs">监听内容: ${esc(lr.extEvents.slice(0, 4).join("、"))}</span>`
               : "";
+            const mutedNow = lr.shieldId ? isListenerShieldedById(lr.shieldId) : false;
+            const shieldBtnHtml =
+              lr.canShield && lr.shieldId
+                ? `<button type="button" class="lt-btn lt-shield-toggle-btn" style="padding:1px 6px;font-size:12px;margin-top:3px;" data-shield-id="${esc(lr.shieldId)}" data-owner="${esc(lr.guess)}" data-fn="${esc(lr.fnName || "")}" data-src="${esc(lr.sourcePath || "")}" data-snip="${esc(lr.snippet || "")}">${mutedNow ? "↩ 已静默 · 点击恢复" : "🚫 仅静默此切聊监听"}</button>`
+                : "";
             return `<div class="lt-diag-item">
               <span>
                 <b>#${lr.index} ${esc(lr.guess)}</b>
                 <span style="opacity:.75;">（同步 ${fmtShort(lr.syncMs)}${esc(urlHint)}）</span>
                 ${srcBadge}${evBadge}
                 <span class="lt-code-snip">${esc(lr.snippet)}</span>
+                ${shieldBtnHtml}
               </span>
               <span class="lt-mono lt-warn" style="flex:none;">${fmtShort(lr.totalMs)}</span>
             </div>`;
@@ -9105,11 +10583,37 @@ button.lt-btn.danger {
           .join("")
       : `<div style="opacity:.7;">未捕获到 ≥50ms 主线程长任务（iOS Safari 不支持此 API）</div>`;
 
-    const suspectHtml = d.suspects.length
-      ? `<div style="padding:5px 7px;border-radius:6px;background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.3);">
-           <b>主要耗时定位：</b>${esc(d.suspects.join("；"))}
+    const bombHtml = (d.perfBombs || []).length
+      ? `<div style="padding:7px 9px;border-radius:8px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.42);display:flex;flex-direction:column;gap:6px;">
+           <div class="lt-crash-title">💣 检出脚本性能炸弹 (${d.perfBombs.length} 个) — 为什么你的酒馆会变卡？</div>
+           ${d.perfBombs
+             .map((b) => {
+               const mutedNow = isListenerShieldedById(b.shieldId);
+               const confLabel = b.attributionConfidence === "high" ? "高可信" : b.attributionConfidence === "medium" ? "中可信" : "低可信";
+               const subNote = b.subScriptHint ? ` · 子模块:${esc(b.subScriptHint)}` : "";
+               const btn = b.canShield
+                 ? `<div style="margin-top:3px;"><button type="button" class="lt-btn lt-shield-toggle-btn" style="padding:2px 8px;font-size:12px;" data-shield-id="${esc(b.shieldId)}" data-owner="${esc(b.owner)}" data-fn="${esc(b.fnName)}" data-src="${esc(b.sourcePath)}" data-snip="${esc(b.snippet)}">${mutedNow ? "↩ 已静默此切聊监听（点击恢复）" : "🚫 仅静默此条切聊监听（保留同包其他脚本）"}</button></div>`
+                 : (b.shieldBlockReason ? `<div style="margin-top:3px;opacity:.85;">⛔ 未提供自动静默：${esc(b.shieldBlockReason)}</div>` : "");
+               return `<div style="font-size:12px;line-height:1.5;border-top:1px dashed rgba(239,68,68,.28);padding-top:5px;">
+                 <div><b>#${b.index} ${esc(b.owner)}${subNote}</b> <span class="lt-dup-pill">${esc(confLabel)} · ${esc(b.tags.join(" · "))}</span></div>
+                 <div>• <b>实测事实：</b>${esc((b.measuredFacts || []).join("；") || `同步 ${fmtShort(b.syncMs)} / 总 ${fmtShort(b.totalMs)}`)}</div>
+                 ${b.sourceEvidence?.length ? `<div>• <b>源码证据：</b>${esc(b.sourceEvidence.join("；"))}</div>` : ""}
+                 ${b.inferredRisks?.length ? `<div>• <b>静态推断：</b>${esc(b.inferredRisks.join("；"))}</div>` : ""}
+                 <div style="opacity:.88;">• <b>说明：</b>${esc(b.userGuidance)}</div>
+                 ${btn}
+               </div>`;
+             })
+             .join("")}
          </div>`
       : "";
+
+    const suspectHtml =
+      bombHtml +
+      (d.suspects.length
+        ? `<div style="padding:5px 7px;border-radius:6px;background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.3);">
+             <b>主要耗时定位：</b>${esc(d.suspects.join("；"))}
+           </div>`
+        : "");
 
     const vInfo = d.vListActive
       ? `开(纳管${d.vStats?.managed ?? "?"}/挂载${d.vStats?.mountedMes ?? "?"}/离屏${d.vStats?.detached ?? "?"})`
@@ -9925,15 +11429,52 @@ button.lt-btn.danger {
   const bbEngine = {
     installed: false,
     streaming: false,
+    phase: "disabled",
     subList: [],
     winAbort: null,
     mesObserver: null,
     rafId: null,
     lastRafAt: 0,
+    inBackground: false,
+    justResumedFromBg: false,
     heartbeatTimer: null,
     startMeta: null,
     pulse: null,
+    sessionMetrics: {
+      startScanMs: "unavailable",
+      rafFrames: 0,
+      rafCallbackTotalMs: 0,
+      rafCallbackMaxMs: 0,
+      bgRafSamples: 0,
+      bgMaxGapMs: 0,
+      moCallbacks: 0,
+      moCallbackTotalMs: 0,
+      moCallbackMaxMs: 0,
+      pulseFlushes: 0,
+      pulseFlushTotalMs: 0,
+      pulseFlushMaxMs: 0,
+      lastPulseBytes: 0,
+    },
   };
+
+  function getBlackBoxState() {
+    const phase = bbEngine.streaming ? "streaming" : bbEngine.installed ? "armed" : "disabled";
+    bbEngine.phase = phase;
+    return {
+      enabled: Boolean(state.blackboxEnabled),
+      installed: Boolean(bbEngine.installed),
+      streaming: Boolean(bbEngine.streaming),
+      phase,
+      activeHandles: {
+        rafActive: bbEngine.rafId !== null,
+        heartbeatActive: bbEngine.heartbeatTimer !== null,
+        observerActive: Boolean(bbEngine.mesObserver),
+        eventListeners: bbEngine.subList.length,
+        winListenersActive: Boolean(bbEngine.winAbort && !bbEngine.winAbort.signal.aborted),
+      },
+      sessionMetrics: { ...bbEngine.sessionMetrics },
+    };
+  }
 
   function loadStoredJson(key) {
     try {
@@ -10089,12 +11630,70 @@ button.lt-btn.danger {
     };
   }
 
+  function safePerfNow() {
+    try {
+      if (typeof WIN.performance?.now === "function") {
+        const v = WIN.performance.now();
+        if (Number.isFinite(v)) return v;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function isDocHidden() {
+    try {
+      if (typeof DOC.hidden === "boolean") return DOC.hidden;
+      if (typeof DOC.visibilityState === "string") return DOC.visibilityState !== "visible";
+    } catch (_) {}
+    return false;
+  }
+
+  function buildCompactProbeMetricsForPulse() {
+    const m = bbEngine.sessionMetrics;
+    return {
+      scan: m.startScanMs,
+      rafN: m.rafFrames,
+      rafMs: m.rafCallbackTotalMs,
+      rafMax: m.rafCallbackMaxMs,
+      bgN: m.bgRafSamples,
+      bgMax: m.bgMaxGapMs,
+      moN: m.moCallbacks,
+      moMs: m.moCallbackTotalMs,
+      moMax: m.moCallbackMaxMs,
+      flN: m.pulseFlushes,
+      flMs: m.pulseFlushTotalMs,
+      flMax: m.pulseFlushMaxMs,
+      bytes: m.lastPulseBytes,
+    };
+  }
+
+  function normalizeRecoveredProbeMetrics(pmRaw) {
+    const pick = (k) => (pmRaw && pmRaw[k] !== undefined && pmRaw[k] !== null ? pmRaw[k] : "unavailable");
+    return {
+      startScanMs: pick("scan"),
+      rafFrames: pick("rafN"),
+      rafCallbackTotalMs: pick("rafMs"),
+      rafCallbackMaxMs: pick("rafMax"),
+      bgRafSamples: pick("bgN"),
+      bgMaxGapMs: pick("bgMax"),
+      moCallbacks: pick("moN"),
+      moCallbackTotalMs: pick("moMs"),
+      moCallbackMaxMs: pick("moMax"),
+      pulseFlushes: pick("flN"),
+      pulseFlushTotalMs: pick("flMs"),
+      pulseFlushMaxMs: pick("flMax"),
+      lastPulseBytes: pick("bytes"),
+    };
+  }
+
   function flushBlackBoxPulse() {
     if (!bbEngine.pulse || !bbEngine.startMeta) return;
+    const t0 = safePerfNow();
     const p = bbEngine.pulse;
     const now = Date.now();
     p.lastHeartbeatAt = now;
     p.durationMs = Math.max(0, now - bbEngine.startMeta.startedAt);
+    p.visibilityState = isDocHidden() ? "hidden" : "visible";
 
     const mem = getMemoryMB();
     if (mem !== null) {
@@ -10103,8 +11702,17 @@ button.lt-btn.danger {
         p.heapPeakMB = mem;
       }
     }
+    try {
+      const mObj = WIN.performance?.memory;
+      if (mObj && mObj.jsHeapSizeLimit > 0 && mObj.usedJSHeapSize >= 0) {
+        const ratio = Number((mObj.usedJSHeapSize / mObj.jsHeapSizeLimit).toFixed(3));
+        p.heapRatioLast = ratio;
+        if (p.heapRatioPeak === null || p.heapRatioPeak === undefined || ratio > p.heapRatioPeak) {
+          p.heapRatioPeak = ratio;
+        }
+      }
+    } catch (_) {}
 
-    // 仅使用 O(1) / 索引级轻量属性，绝不调用 querySelectorAll("*") 扫描全树
     const chatEl = DOC.getElementById("chat");
     if (chatEl) {
       p.mountedMesLast = chatEl.getElementsByClassName("mes").length;
@@ -10112,7 +11720,30 @@ button.lt-btn.danger {
       p.styleCount = chatEl.getElementsByTagName("style").length;
     }
 
-    saveStoredJson(STORAGE_KEY_BB_PULSE, p);
+    // 将精简探针开销随心跳持久化（不增加写入频率、字节增量极小）
+    p.pm = buildCompactProbeMetricsForPulse();
+
+    let serializedLen = 0;
+    try {
+      const raw = JSON.stringify(p);
+      serializedLen = raw.length;
+      WIN.localStorage?.setItem(STORAGE_KEY_BB_PULSE, raw);
+    } catch (_) {}
+    const t1 = safePerfNow();
+    bbEngine.sessionMetrics.pulseFlushes += 1;
+    if (t0 !== null && t1 !== null) {
+      const dur = Math.max(0, t1 - t0);
+      if (typeof bbEngine.sessionMetrics.pulseFlushTotalMs !== "number") bbEngine.sessionMetrics.pulseFlushTotalMs = 0;
+      if (typeof bbEngine.sessionMetrics.pulseFlushMaxMs !== "number") bbEngine.sessionMetrics.pulseFlushMaxMs = 0;
+      bbEngine.sessionMetrics.pulseFlushTotalMs = Number((bbEngine.sessionMetrics.pulseFlushTotalMs + dur).toFixed(2));
+      if (dur > bbEngine.sessionMetrics.pulseFlushMaxMs) {
+        bbEngine.sessionMetrics.pulseFlushMaxMs = Number(dur.toFixed(2));
+      }
+    } else {
+      bbEngine.sessionMetrics.pulseFlushTotalMs = "unavailable";
+      bbEngine.sessionMetrics.pulseFlushMaxMs = "unavailable";
+    }
+    bbEngine.sessionMetrics.lastPulseBytes = serializedLen;
   }
 
   function attachStreamingMesObserver() {
@@ -10125,14 +11756,16 @@ button.lt-btn.danger {
 
     bbEngine.mesObserver = new WIN.MutationObserver((mutations) => {
       if (!bbEngine.streaming || !bbEngine.pulse) return;
+      const tMo0 = safePerfNow();
+      bbEngine.sessionMetrics.moCallbacks += 1;
       const p = bbEngine.pulse;
       for (let i = 0; i < mutations.length; i++) {
         const added = mutations[i].addedNodes;
-        if (added.length === 0) continue;
+        if (!added || added.length === 0) continue;
         p.domMutations += 1;
         for (let j = 0; j < added.length; j++) {
           const n = added[j];
-          if (n.nodeType !== 1) continue;
+          if (!n || n.nodeType !== 1) continue;
           const tag = n.tagName;
           if (tag === "IFRAME") {
             p.iframeRebuilds += 1;
@@ -10146,32 +11779,81 @@ button.lt-btn.danger {
           }
         }
       }
+      const tMo1 = safePerfNow();
+      if (tMo0 !== null && tMo1 !== null) {
+        const dur = Math.max(0, tMo1 - tMo0);
+        if (typeof bbEngine.sessionMetrics.moCallbackTotalMs !== "number") bbEngine.sessionMetrics.moCallbackTotalMs = 0;
+        if (typeof bbEngine.sessionMetrics.moCallbackMaxMs !== "number") bbEngine.sessionMetrics.moCallbackMaxMs = 0;
+        bbEngine.sessionMetrics.moCallbackTotalMs = Number((bbEngine.sessionMetrics.moCallbackTotalMs + dur).toFixed(2));
+        if (dur > bbEngine.sessionMetrics.moCallbackMaxMs) {
+          bbEngine.sessionMetrics.moCallbackMaxMs = Number(dur.toFixed(2));
+        }
+      } else {
+        bbEngine.sessionMetrics.moCallbackTotalMs = "unavailable";
+        bbEngine.sessionMetrics.moCallbackMaxMs = "unavailable";
+      }
     });
     bbEngine.mesObserver.observe(chatEl, { childList: true, subtree: true });
   }
 
   function startBlackBoxRafLoop() {
     if (bbEngine.rafId !== null) WIN.cancelAnimationFrame(bbEngine.rafId);
-    bbEngine.lastRafAt = WIN.performance.now();
-    const tick = (now) => {
+    bbEngine.inBackground = isDocHidden();
+    bbEngine.justResumedFromBg = false;
+    bbEngine.lastRafAt = safePerfNow() ?? Date.now();
+    const tick = (rafTs) => {
       if (!bbEngine.streaming || !bbEngine.pulse) {
         bbEngine.rafId = null;
         return;
       }
-      const gap = now - bbEngine.lastRafAt;
-      bbEngine.lastRafAt = now;
-      if (gap > bbEngine.pulse.maxFrameGapMs) {
-        bbEngine.pulse.maxFrameGapMs = Math.round(gap);
+      const cbStart = safePerfNow();
+      const nowTs = Number.isFinite(rafTs) ? rafTs : (cbStart ?? Date.now());
+      bbEngine.sessionMetrics.rafFrames += 1;
+      const gap = Math.max(0, nowTs - bbEngine.lastRafAt);
+      bbEngine.lastRafAt = nowTs;
+
+      const hiddenNow = isDocHidden();
+      if (hiddenNow || bbEngine.inBackground || bbEngine.justResumedFromBg) {
+        // 后台/锁屏/刚切回前台首帧：归入独立后台节流样本，绝不计入前台主线程冻结！
+        bbEngine.sessionMetrics.bgRafSamples += 1;
+        bbEngine.pulse.bgThrottleSamples = (bbEngine.pulse.bgThrottleSamples || 0) + 1;
+        const rGap = Math.round(gap);
+        if (rGap > bbEngine.sessionMetrics.bgMaxGapMs) bbEngine.sessionMetrics.bgMaxGapMs = rGap;
+        if (rGap > (bbEngine.pulse.bgMaxGapMs || 0)) bbEngine.pulse.bgMaxGapMs = rGap;
+        if (!hiddenNow) {
+          bbEngine.inBackground = false;
+          bbEngine.justResumedFromBg = false;
+        }
+      } else {
+        if (gap > bbEngine.pulse.maxFrameGapMs) {
+          bbEngine.pulse.maxFrameGapMs = Math.round(gap);
+        }
+        if (gap >= 250) {
+          bbEngine.pulse.freezeCount += 1;
+        }
       }
-      if (gap >= 250) {
-        bbEngine.pulse.freezeCount += 1;
+
+      const cbEnd = safePerfNow();
+      if (cbStart !== null && cbEnd !== null) {
+        const dur = Math.max(0, cbEnd - cbStart);
+        if (typeof bbEngine.sessionMetrics.rafCallbackTotalMs !== "number") bbEngine.sessionMetrics.rafCallbackTotalMs = 0;
+        if (typeof bbEngine.sessionMetrics.rafCallbackMaxMs !== "number") bbEngine.sessionMetrics.rafCallbackMaxMs = 0;
+        bbEngine.sessionMetrics.rafCallbackTotalMs = Number((bbEngine.sessionMetrics.rafCallbackTotalMs + dur).toFixed(2));
+        if (dur > bbEngine.sessionMetrics.rafCallbackMaxMs) {
+          bbEngine.sessionMetrics.rafCallbackMaxMs = Number(dur.toFixed(2));
+        }
+      } else {
+        bbEngine.sessionMetrics.rafCallbackTotalMs = "unavailable";
+        bbEngine.sessionMetrics.rafCallbackMaxMs = "unavailable";
       }
+
       bbEngine.rafId = WIN.requestAnimationFrame(tick);
     };
     bbEngine.rafId = WIN.requestAnimationFrame(tick);
   }
 
-  function stopBlackBoxStreamSession(reason = "ended") {
+  function stopBlackBoxStreamSession(reason = "ended", options = null) {
+    const silentUi = Boolean(options && options.silentUi);
     if (bbEngine.rafId !== null) {
       WIN.cancelAnimationFrame(bbEngine.rafId);
       bbEngine.rafId = null;
@@ -10181,7 +11863,7 @@ button.lt-btn.danger {
       bbEngine.heartbeatTimer = null;
     }
     if (bbEngine.mesObserver) {
-      bbEngine.mesObserver.disconnect();
+      try { bbEngine.mesObserver.disconnect(); } catch (_) {}
       bbEngine.mesObserver = null;
     }
 
@@ -10192,118 +11874,187 @@ button.lt-btn.danger {
         active: false,
         endedReason: reason,
         durationMs: Math.max(0, Date.now() - bbEngine.startMeta.startedAt),
+        probeMetrics: { ...bbEngine.sessionMetrics },
       };
     }
 
     bbEngine.streaming = false;
+    bbEngine.phase = bbEngine.installed ? "armed" : "disabled";
     bbEngine.startMeta = null;
     bbEngine.pulse = null;
     removeStoredKey(STORAGE_KEY_BB_START);
     removeStoredKey(STORAGE_KEY_BB_PULSE);
-    updateBlackBoxUi();
-    updateLiveTleUi();
+    if (!silentUi) {
+      updateBlackBoxUi();
+      updateLiveTleUi();
+    }
   }
 
   function beginBlackBoxStreamSession() {
-    if (!state.blackboxEnabled) return;
-    const ctx = getSTContext();
-    const chatEl = DOC.getElementById("chat");
-    const mem = getMemoryMB();
-    const risks = inspectRegexAndRendererRisks(ctx);
-    const chid = ctx?.characterId;
-    const charName =
-      chid !== undefined && chid !== null && ctx?.characters?.[chid]?.name
-        ? String(ctx.characters[chid].name)
-        : String(ctx?.name2 || "未知角色");
+    if (!state.blackboxEnabled || state.cleaned) return;
+    if (bbEngine.streaming || bbEngine.rafId !== null || bbEngine.heartbeatTimer !== null || bbEngine.mesObserver) {
+      stopBlackBoxStreamSession("restarted", { silentUi: true });
+    }
 
-    const now = Date.now();
-    const mountedMesStart = chatEl ? chatEl.getElementsByClassName("mes").length : 0;
-
-    bbEngine.streaming = true;
-    bbEngine.startMeta = {
-      version: VERSION,
-      startedAt: now,
-      startedTimeStr: nowTimeStr(),
-      chatId: String(ctx?.chatId || "unknown"),
-      charName,
-      totalFloors: Array.isArray(ctx?.chat) ? ctx.chat.length : 0,
-      mountedMesStart,
-      heapStartMB: mem,
-      risks,
+    const tScan0 = safePerfNow();
+    bbEngine.sessionMetrics = {
+      startScanMs: tScan0 !== null ? 0 : "unavailable",
+      rafFrames: 0,
+      rafCallbackTotalMs: tScan0 !== null ? 0 : "unavailable",
+      rafCallbackMaxMs: tScan0 !== null ? 0 : "unavailable",
+      bgRafSamples: 0,
+      bgMaxGapMs: 0,
+      moCallbacks: 0,
+      moCallbackTotalMs: tScan0 !== null ? 0 : "unavailable",
+      moCallbackMaxMs: tScan0 !== null ? 0 : "unavailable",
+      pulseFlushes: 0,
+      pulseFlushTotalMs: tScan0 !== null ? 0 : "unavailable",
+      pulseFlushMaxMs: tScan0 !== null ? 0 : "unavailable",
+      lastPulseBytes: 0,
     };
 
-    bbEngine.pulse = {
-      active: true,
-      cleanExit: false,
-      exitEvent: "",
-      lastHeartbeatAt: now,
-      durationMs: 0,
-      tokenCount: 0,
-      mountedMesLast: mountedMesStart,
-      iframeCount: chatEl ? chatEl.getElementsByTagName("iframe").length : 0,
-      styleCount: chatEl ? chatEl.getElementsByTagName("style").length : 0,
-      domMutations: 0,
-      iframeRebuilds: 0,
-      styleRebuilds: 0,
-      heapPeakMB: mem,
-      heapLastMB: mem,
-      maxFrameGapMs: 0,
-      freezeCount: 0,
-      errors: [],
-    };
+    try {
+      const ctx = getSTContext();
+      const chatEl = DOC.getElementById("chat");
+      const mem = getMemoryMB();
+      const risks = inspectRegexAndRendererRisks(ctx);
+      const tScan1 = safePerfNow();
+      bbEngine.sessionMetrics.startScanMs =
+        tScan0 !== null && tScan1 !== null ? Number(Math.max(0, tScan1 - tScan0).toFixed(2)) : "unavailable";
+      const chid = ctx?.characterId;
+      const charName =
+        chid !== undefined && chid !== null && ctx?.characters?.[chid]?.name
+          ? String(ctx.characters[chid].name)
+          : String(ctx?.name2 || "未知角色");
 
-    // 静态信息仅在开播时写入一次
-    saveStoredJson(STORAGE_KEY_BB_START, bbEngine.startMeta);
-    flushBlackBoxPulse();
+      const now = Date.now();
+      const mountedMesStart = chatEl ? chatEl.getElementsByClassName("mes").length : 0;
 
-    attachStreamingMesObserver();
-    startBlackBoxRafLoop();
+      bbEngine.streaming = true;
+      bbEngine.phase = "streaming";
+      bbEngine.startMeta = {
+        version: VERSION,
+        startedAt: now,
+        startedTimeStr: nowTimeStr(),
+        chatId: String(ctx?.chatId || "unknown"),
+        charName,
+        totalFloors: Array.isArray(ctx?.chat) ? ctx.chat.length : 0,
+        mountedMesStart,
+        heapStartMB: mem,
+        risks,
+      };
 
-    if (bbEngine.heartbeatTimer !== null) WIN.clearInterval(bbEngine.heartbeatTimer);
-    // 1.5s 低频写入 ~250 字节纯数值心跳
-    bbEngine.heartbeatTimer = WIN.setInterval(() => {
-      if (!bbEngine.streaming || !bbEngine.pulse) return;
+      bbEngine.pulse = {
+        active: true,
+        cleanExit: false,
+        exitEvent: "",
+        lastHeartbeatAt: now,
+        durationMs: 0,
+        tokenCount: 0,
+        mountedMesLast: mountedMesStart,
+        iframeCount: chatEl ? chatEl.getElementsByTagName("iframe").length : 0,
+        styleCount: chatEl ? chatEl.getElementsByTagName("style").length : 0,
+        domMutations: 0,
+        iframeRebuilds: 0,
+        styleRebuilds: 0,
+        heapPeakMB: mem,
+        heapLastMB: mem,
+        heapRatioPeak: null,
+        heapRatioLast: null,
+        maxFrameGapMs: 0,
+        freezeCount: 0,
+        visibilityState: isDocHidden() ? "hidden" : "visible",
+        bgThrottleSamples: 0,
+        bgMaxGapMs: 0,
+        pm: null,
+        errors: [],
+      };
+
+      saveStoredJson(STORAGE_KEY_BB_START, bbEngine.startMeta);
       flushBlackBoxPulse();
-    }, 1500);
 
-    updateBlackBoxUi();
-    updateLiveTleUi();
+      attachStreamingMesObserver();
+      startBlackBoxRafLoop();
+
+      if (bbEngine.heartbeatTimer !== null) WIN.clearInterval(bbEngine.heartbeatTimer);
+      bbEngine.heartbeatTimer = WIN.setInterval(() => {
+        if (!bbEngine.streaming || !bbEngine.pulse) return;
+        flushBlackBoxPulse();
+      }, 1500);
+
+      updateBlackBoxUi();
+      updateLiveTleUi();
+    } catch (err) {
+      log("启动流式崩溃监测会话异常，已自动回滚清理资源", err);
+      stopBlackBoxStreamSession("start-error", { silentUi: false });
+    }
   }
 
   function analyzeCrashAutopsy(merged) {
     const suspects = [];
-    const memDelta =
-      merged.heapStartMB !== null && merged.heapPeakMB !== null
-        ? Number((merged.heapPeakMB - merged.heapStartMB).toFixed(1))
-        : null;
+    const hasValidMemStart = typeof merged.heapStartMB === "number" && Number.isFinite(merged.heapStartMB);
+    const hasValidMemPeak = typeof merged.heapPeakMB === "number" && Number.isFinite(merged.heapPeakMB);
+    const memDelta = hasValidMemStart && hasValidMemPeak
+      ? Number((merged.heapPeakMB - merged.heapStartMB).toFixed(1))
+      : null;
     const risks = merged.risks || {};
+    const probeMetrics = normalizeRecoveredProbeMetrics(merged.pm);
 
+    const hasMemoryEvidence = Boolean(
+      (memDelta !== null && memDelta >= 80) ||
+      (hasValidMemPeak && merged.heapPeakMB >= 650) ||
+      (typeof merged.heapRatioPeak === "number" && merged.heapRatioPeak >= 0.85)
+    );
+    const hasForegroundFreezeEvidence = Boolean(
+      (merged.maxFrameGapMs || 0) >= 800 || (merged.freezeCount || 0) >= 2
+    );
+    const hasJsErrorEvidence = Array.isArray(merged.errors) && merged.errors.length > 0;
+
+    let crashCategory = "unclean_unknown";
     let crashType = "";
-    if (!merged.cleanExit) {
-      crashType = "⚠️ 确认为浏览器异常崩溃 / OOM 强杀重载（未触发正常关闭事件，系统直接杀了网页进程）";
-    } else {
+    if (merged.cleanExit) {
+      crashCategory = "clean_reload";
       crashType = `⚡ 流式生成中途触发页面刷新/重载（捕获到 ${merged.exitEvent || "unload"}，可能为脚本刷新、后端断连或手动刷新）`;
+    } else if (hasMemoryEvidence) {
+      crashCategory = "unclean_memory_pressure";
+      crashType = "⚠️ 未正常退出标记的异常中断 · 存在实测内存压力证据（疑似内存不足 / OOM，仍需结合系统日志最终确认）";
+    } else if (hasForegroundFreezeEvidence) {
+      crashCategory = "unclean_main_thread_freeze";
+      crashType = "⚠️ 未正常退出标记的异常中断 · 存在明显前台主线程冻结证据（疑似主线程阻塞导致卡死或重载；缺少内存证据，不直接定性为 OOM）";
+    } else if (hasJsErrorEvidence) {
+      crashCategory = "unclean_js_error";
+      crashType = "⚠️ 未正常退出标记的异常中断 · 崩前捕获到明确 JS 运行时异常（缺少内存证据，不直接定性为 OOM）";
+    } else {
+      crashCategory = "unclean_unknown";
+      crashType = "⚠️ 检测到未正常退出标记的异常中断（原因未明：仅缺失正常退出信号，缺少内存/冻结/JS 报错证据，不能定性为 OOM）";
     }
 
     if (merged.iframeRebuilds >= 8 || (risks.thAllowStreaming && merged.iframeCount > 0)) {
       suspects.push(
-        `【极高嫌疑】流式期间 iframe 卡片被反复重建 ${merged.iframeRebuilds} 次（当前 ${merged.iframeCount} 个 iframe）${risks.thAllowStreaming ? "，且酒馆助手开启了「流式渲染卡片」" : ""} → 极易打爆显存/内存触发强杀`
+        `【高嫌疑 · 高频 iframe 重建】流式期间 iframe 卡片被反复重建 ${merged.iframeRebuilds} 次（当前 ${merged.iframeCount} 个 iframe）${risks.thAllowStreaming ? "，且酒馆助手开启了「流式渲染卡片」" : ""} → 持续推高渲染与显存压力`
       );
     }
 
-    if (merged.maxFrameGapMs >= 1000 || merged.freezeCount >= 4) {
+    if (hasForegroundFreezeEvidence) {
       const redosNames = (risks.redosRisks || [])
         .slice(0, 4)
         .map((r) => `${r.scope}「${r.name}」`)
         .join("、");
       suspects.push(
-        `【高嫌疑 · 主线程假死/正则回溯】流式期单帧最长冻结 ${fmtShort(merged.maxFrameGapMs)}（≥250ms 卡顿 ${merged.freezeCount} 次）${redosNames ? `；高危回溯正则：${redosNames}` : ""} → 未闭合标签易触发 ReDoS 卡死重载`
+        `【高嫌疑 · 前台主线程阻塞】已排除后台节流样本后，前台单帧最长冻结 ${fmtShort(merged.maxFrameGapMs)}（≥250ms 冻结 ${merged.freezeCount} 次）${redosNames ? `；疑似高危回溯正则：${redosNames}` : ""}`
       );
     }
 
-    if ((memDelta !== null && memDelta >= 80) || (merged.heapPeakMB !== null && merged.heapPeakMB >= 650)) {
+    if (hasMemoryEvidence) {
+      const ratioNote = typeof merged.heapRatioPeak === "number" ? `，堆占比峰值 ${Math.round(merged.heapRatioPeak * 100)}%` : "";
       suspects.push(
-        `【高嫌疑 · 内存溢出】JS 堆内存从 ${merged.heapStartMB}MB 飙至峰值 ${merged.heapPeakMB}MB（+${memDelta}MB），超出移动端/标签页安全阈值`
+        `【高嫌疑 · 实测内存压力】JS 堆内存从 ${hasValidMemStart ? `${merged.heapStartMB}MB` : "unavailable"} 升至峰值 ${hasValidMemPeak ? `${merged.heapPeakMB}MB` : "unavailable"}${memDelta !== null ? `（+${memDelta}MB）` : ""}${ratioNote} → 具备疑似内存压力 / OOM 依据`
+      );
+    }
+
+    if ((merged.bgThrottleSamples || 0) > 0) {
+      suspects.push(
+        `【说明 · 后台节流已隔离】期间记录到 ${merged.bgThrottleSamples} 次后台/切屏 RAF 节流样本（最长 ${fmtShort(merged.bgMaxGapMs || 0)}），已从前台冻结统计中排除`
       );
     }
 
@@ -10349,7 +12100,12 @@ button.lt-btn.danger {
       ...merged,
       recoveredAt: nowTimeStr(),
       memDelta,
+      crashCategory,
       crashType,
+      hasMemoryEvidence,
+      hasForegroundFreezeEvidence,
+      hasJsErrorEvidence,
+      probeMetrics,
       suspects,
     };
   }
@@ -10452,20 +12208,31 @@ button.lt-btn.danger {
     const sig = { signal: bbEngine.winAbort.signal };
 
     const markCleanExit = (e) => {
-      if (bbEngine.streaming || bbEngine.pulse) {
+      if (bbEngine.streaming || bbEngine.pulse || bbEngine.rafId !== null || bbEngine.heartbeatTimer !== null || bbEngine.mesObserver) {
         if (bbEngine.pulse) {
           bbEngine.pulse.cleanExit = true;
           bbEngine.pulse.active = false;
-          bbEngine.pulse.exitEvent = e.type;
+          bbEngine.pulse.exitEvent = e?.type || "unload";
         }
-        bbEngine.streaming = false;
-        // 用户主动刷新 / 重启酒馆 / 关闭标签页会触发 beforeunload/pagehide：直接清空脉冲，绝不误报流式崩溃
-        removeStoredKey(STORAGE_KEY_BB_START);
-        removeStoredKey(STORAGE_KEY_BB_PULSE);
+        stopBlackBoxStreamSession(`clean-exit:${e?.type || "unload"}`, { silentUi: true });
       }
     };
     WIN.addEventListener("beforeunload", markCleanExit, sig);
     WIN.addEventListener("pagehide", markCleanExit, sig);
+
+    const onVisibilityChange = () => {
+      if (!bbEngine.streaming || !bbEngine.pulse) return;
+      const hidden = isDocHidden();
+      bbEngine.pulse.visibilityState = hidden ? "hidden" : "visible";
+      if (hidden) {
+        bbEngine.inBackground = true;
+      } else {
+        bbEngine.inBackground = false;
+        bbEngine.justResumedFromBg = true;
+        bbEngine.lastRafAt = safePerfNow() ?? Date.now();
+      }
+    };
+    DOC.addEventListener("visibilitychange", onVisibilityChange, sig);
 
     WIN.addEventListener(
       "error",
@@ -10502,15 +12269,17 @@ button.lt-btn.danger {
     );
 
     bbEngine.installed = true;
-    log("已启用轻量流式崩溃监测（零草稿存储）");
+    bbEngine.phase = bbEngine.streaming ? "streaming" : "armed";
+    log("已启用轻量流式崩溃监测（已待命 · 零草稿存储）");
     return true;
   }
 
   function uninstallBlackBoxHooks() {
-    if (bbEngine.streaming) {
-      stopBlackBoxStreamSession("disabled");
+    stopBlackBoxStreamSession("disabled", { silentUi: true });
+    if (!bbEngine.installed) {
+      bbEngine.phase = "disabled";
+      return;
     }
-    if (!bbEngine.installed) return;
     const ctx = getSTContext();
     const es = ctx?.eventSource;
     if (es) {
@@ -10525,6 +12294,7 @@ button.lt-btn.danger {
     bbEngine.winAbort?.abort();
     bbEngine.winAbort = null;
     bbEngine.installed = false;
+    bbEngine.phase = "disabled";
     log("已停用轻量流式崩溃监测");
   }
 
@@ -10559,7 +12329,8 @@ button.lt-btn.danger {
       `- 流式持续：${fmtShort(c.durationMs)} · 收到 Token 事件：${c.tokenCount || 0} 次`,
       `- JS 堆内存：开始 ${c.heapStartMB ?? "N/A"} MB → 峰值 ${c.heapPeakMB ?? "N/A"} MB → 崩前 ${c.heapLastMB ?? "N/A"} MB${c.memDelta !== null ? ` (${c.memDelta >= 0 ? "+" : ""}${c.memDelta} MB)` : ""}`,
       `- 楼层与高频重建：总楼层 ${c.totalFloors ?? "-"} · 实装 ${c.mountedMesLast ?? "-"} 楼 · iframe ${c.iframeCount ?? 0} 个（重建 ${c.iframeRebuilds ?? 0} 次）· style 重建 ${c.styleRebuilds ?? 0} 次 · DOM 变动 ${c.domMutations ?? 0} 次`,
-      `- 主线程卡死：单帧最长冻结 ${fmtShort(c.maxFrameGapMs)} · ≥250ms 冻结 ${c.freezeCount ?? 0} 次`,
+      `- 前台主线程冻结：单帧最长 ${fmtShort(c.maxFrameGapMs)} · ≥250ms 冻结 ${c.freezeCount ?? 0} 次（后台节流样本 ${c.bgThrottleSamples ?? 0} 次，已排除）`,
+      `- 探针自身开销：RAF ${c.probeMetrics?.rafFrames ?? "unavailable"}帧/${c.probeMetrics?.rafCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.rafCallbackMaxMs ?? "unavailable"}ms) · MO ${c.probeMetrics?.moCallbacks ?? "unavailable"}次/${c.probeMetrics?.moCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.moCallbackMaxMs ?? "unavailable"}ms) · 心跳 ${c.probeMetrics?.pulseFlushes ?? "unavailable"}次/${c.probeMetrics?.pulseFlushTotalMs ?? "unavailable"}ms`,
       `- 生效显示正则：全局 ${risks.counts?.global ?? 0} 条 / 角色卡自带 ${risks.counts?.character ?? 0} 条 / 预设自带 ${risks.counts?.preset ?? 0} 条 | 助手流式渲染=${risks.thAllowStreaming ? "开" : "关"} | 小白X渲染=${risks.lwbRender ? "开" : "关"} | 抽样毛玻璃=${risks.backdropCount ?? 0} 处`,
     ];
 
@@ -10611,24 +12382,29 @@ button.lt-btn.danger {
         badge.textContent = "检出崩溃!";
         badge.className = "lt-badge-pill warn";
       } else if (bbEngine.streaming) {
-        badge.textContent = "监测流式中";
+        badge.textContent = "流式采集中";
+        badge.className = "lt-badge-pill on";
+      } else if (bbEngine.installed && state.blackboxEnabled) {
+        badge.textContent = "已待命";
         badge.className = "lt-badge-pill on";
       } else {
-        badge.textContent = state.blackboxEnabled ? "监测中" : "未开启";
-        badge.className = `lt-badge-pill${state.blackboxEnabled ? " on" : ""}`;
+        badge.textContent = "未开启";
+        badge.className = "lt-badge-pill";
       }
     }
 
     if (status) {
       if (bbEngine.streaming && bbEngine.pulse) {
-        status.textContent = `流式轻量监测中 · Token ${bbEngine.pulse.tokenCount} 次 · 最长帧冻结 ${fmtShort(bbEngine.pulse.maxFrameGapMs)} · iframe重建 ${bbEngine.pulse.iframeRebuilds} 次`;
+        status.textContent = `流式采集中 · Token ${bbEngine.pulse.tokenCount} 次 · 最长帧冻结 ${fmtShort(bbEngine.pulse.maxFrameGapMs)} · iframe重建 ${bbEngine.pulse.iframeRebuilds} 次`;
       } else if (!state.blackboxEnabled) {
-        status.textContent = "关闭状态（零后台开销；开启后仅记录极简数字心跳，不保存正文草稿）";
+        status.textContent = "关闭状态（零后台开销 · 无 RAF/心跳/DOM监听）";
       } else if (state.lastGenHealth) {
         const h = state.lastGenHealth;
-        status.textContent = `上次流式正常结束（${fmtShort(h.durationMs)} / ${h.tokenCount} 块）· 最长帧冻结 ${fmtShort(h.maxFrameGapMs)} · iframe重建 ${h.iframeRebuilds} 次${h.heapPeakMB !== null ? ` · 峰值堆 ${h.heapPeakMB}MB` : ""}`;
+        const pm = h.probeMetrics;
+        const costHint = pm ? ` · 探针心跳 ${pm.pulseFlushes}次/${fmtShort(pm.pulseFlushTotalMs)}` : "";
+        status.textContent = `已待命（无活动采样）· 上次流式(${h.endedReason}) ${fmtShort(h.durationMs)}/${h.tokenCount}块 · 冻结 ${fmtShort(h.maxFrameGapMs)}${h.heapPeakMB !== null ? ` · 峰堆 ${h.heapPeakMB}MB` : ""}${costHint}`;
       } else {
-        status.textContent = "极轻量待命中 · 仅在 AI 流式期间每 1.5s 写 ~250B 数值心跳，崩后自动验尸";
+        status.textContent = "已待命（当前零 RAF / 零心跳 / 零 DOM 监听；仅在 AI 流式期间启动 1.5s 轻量心跳）";
       }
     }
 
@@ -10758,10 +12534,604 @@ button.lt-btn.danger {
     `;
   }
 
+  function formatBlackholeExecutionLabel(s) {
+    if (s?.executionState?.statusLabel) return s.executionState.statusLabel;
+    if (s?.isStealthActivated) return "按需待命";
+    return s?.enabled ? "宿主已开启" : "未开启";
+  }
+
+  function describeBlackholeUnknownItem(s) {
+    if (s?.executionState?.canBeInvokedOnDemandByParent) {
+      return {
+        pillText: "由父脚本按需调用",
+        pillClass: "lt-pill-info",
+        plainText:
+          "请保持酒馆助手里的开关关闭，不要手动打开；它只在父脚本内部开启对应功能时才运行。无需在此手动核验，怀疑卡顿时到上方「测速归因」测一次切聊即可。",
+        mdAdvice:
+          "操作建议：请保持酒馆助手界面开关关闭（不要手动打开）；实际是否运行以父脚本内部功能设置为准，无需在雷达中手动核验。",
+      };
+    }
+    if (s?.verification?.status === "stale_fingerprint") {
+      return {
+        pillText: "源码已更新 · 重新扫描",
+        pillClass: "lt-pill-warn",
+        plainText:
+          "脚本源码与旧已核验版本不同，本次已自动按最新源码重新扫描；如上方无高危性能红标提示，可正常使用。",
+        mdAdvice:
+          "操作建议：旧核验指纹已自动失效，请以本次最新扫描分级或实测切聊耗时为准。",
+      };
+    }
+    const reasonsJoined = (s?.unknownReasons || []).join(" ");
+    if (
+      (s?.blackboxInfo && s.blackboxInfo.status !== "unpacked") ||
+      /远端|黑盒未能解包/.test(reasonsJoined)
+    ) {
+      return {
+        pillText: "远端/加密代码 · 静态不可见",
+        pillClass: "lt-pill-warn",
+        plainText:
+          "源码经压缩加密或从远端动态拉取，静态扫描看不到完整内部逻辑；想确认是否影响速度，请到上方「测速归因」页测一次切聊。",
+        mdAdvice:
+          "操作建议：静态扫描无法完全查看远端或未解包黑盒代码，建议通过「测速归因」实测切聊耗时判断。",
+      };
+    }
+    const hasUnverifiedClue = Boolean(
+      (s?.unknownReasons || []).some((r) => /尚未验证实际调用|调用链未证实/.test(r))
+    );
+    if (hasUnverifiedClue) {
+      return {
+        pillText: "静态线索 · 可测速确认",
+        pillClass: "lt-pill-info",
+        plainText:
+          "仅看源码无法证实切聊时一定会执行该段遍历；想确认它到底卡不卡，点上方「测一次」切个长聊天，看慢监听结果里有没有它即可（没上榜就可以放心忽略）。",
+        mdAdvice:
+          "操作建议：静态扫描无法证实切聊时一定触发；如需确认实际开销，请在「测速归因」页切换长聊天实测一次，未出现在慢监听名单即可忽略。",
+      };
+    }
+    if (s?.enabled && s?.executionState?.isCompositeScript) {
+      return {
+        pillText: "多模块合成包",
+        pillClass: "lt-pill-info",
+        plainText:
+          "单文件内含多个子功能模块，实际哪些在运行以该脚本自身设置面板为准；无需在此核验，怀疑卡顿请到「测速归因」测一次切聊。",
+        mdAdvice:
+          "操作建议：仅说明该文件包含多个子模块声明，实际运行模块以脚本自身设置为准；可结合切聊测速判断是否拖慢速度。",
+      };
+    }
+    return {
+      pillText: "静态边界说明",
+      pillClass: "lt-pill-info",
+      plainText:
+        "静态扫描无法确认运行态实际开销，并非报错；如需确认是否拖慢速度，请到上方「测速归因」页测一次切聊，或点击「复制清单」发给 AI 解读。",
+      mdAdvice:
+        "操作建议：静态扫描无法确认运行态开销，建议结合「测速归因」切聊实测判断。",
+    };
+  }
+
+  function buildBlackholeMarkdown() {
+    const rep = state.blackholeReport;
+    const rxAlerts = blackholeRadar.getRegexTrippedAlerts();
+    const lines = [
+      `# Freesia Turbo 性能黑洞雷达体检报告 (v${VERSION})`,
+      `扫描时间：${rep?.scannedAt || nowTimeStr()}`,
+      `> 💡 **阅读与排查指南（可直接把本报告整段发给 AI 分析）**：优先关注「🔥 已实锤熔断正则」与「第一部分：高危性能问题」；「第二部分」为扩展兼容/改设置行为提示，不等于卡顿；「第六部分」是纯静态扫描的能力边界说明，**不要去手动打开标着“按需加载·保持关闭”的子脚本**。如需确认某个脚本到底卡不卡，可在「测速归因」页点「测一次」切个长聊天做实测印证。`,
+      "",
+    ];
+    if (rxAlerts.length > 0) {
+      lines.push(`## 🔥 已实锤熔断的卡死风险正则 (${rxAlerts.length} 条)`);
+      for (const r of rxAlerts) {
+        lines.push(`- **${r.label}**（${r.reason} · 拦截 ${r.trips} 次）${r.isMarkedMandatory ? " [⚠️ 标题含「必开/强制」但已实锤卡死]" : ""}`);
+      }
+      lines.push("");
+    }
+    if (rep?.folderSummaries?.length) {
+      lines.push(`## 📦 脚本文件夹汇总 (${rep.folderSummaries.length} 个文件夹 / ${rep.totalScriptsScanned} 个脚本)`);
+      for (const f of rep.folderSummaries) {
+        const standbyTxt = (f.onDemandStandbyScripts ?? f.stealthActivatableScripts ?? 0) > 0
+          ? ` · 按需待命/可被父脚本拉起 ${f.onDemandStandbyScripts ?? f.stealthActivatableScripts}`
+          : "";
+        const verifiedTxt = f.verifiedNormalScripts ? ` · 已核验正常 ${f.verifiedNormalScripts}` : "";
+        lines.push(
+          `- **${f.folder}**：共 ${f.totalScripts} 脚本（宿主已开启 ${f.enabledScripts}${standbyTxt}${verifiedTxt} · 黑盒 ${f.blackboxScripts} · 合成包 ${f.multiBundleScripts ?? 0}）| 体积 ${(f.apparentCharsTotal / 1024).toFixed(1)}KB → 解包 ${(f.unpackedCharsTotal / 1024).toFixed(1)}KB | 静态声明 Observer=${f.allMoDeclaredTotal ?? f.allMoTotal ?? 0}(已开启脚本静态声明${f.enabledMoDeclaredTotal ?? f.enabledMoTotal ?? 0}，运行态活跃数未知) · setInterval=${f.allIntervalTotal ?? 0} · backdrop-filter声明=${f.allBackdropTotal ?? 0}`
+        );
+      }
+      lines.push("");
+    }
+
+    const activeHighPerf = rep?.activeHighPerfIssues || rep?.activeBlackholes || [];
+    const compatSecList = rep?.compatibilityAndSecurityRisks || [];
+    const activeLightNotices = rep?.activeLightNotices || [];
+    const verifiedNormal = rep?.verifiedNormalScripts || [];
+    const disabledPrecheck = rep?.disabledPrecheckScripts || rep?.disabledFlaggedScripts || [];
+    const unknownPending = rep?.unknownOrPendingVerification || [];
+
+    // 第一部分：当前运行中的高危性能问题
+    lines.push(`## 第一部分：当前运行中的高危性能问题 (${activeHighPerf.length} 个)`);
+    if (activeHighPerf.length === 0) {
+      lines.push("- 当前未检测到具备明确性能证据的运行中高危性能黑洞。");
+    } else {
+      for (const s of activeHighPerf) {
+        const perfTags = s.performanceRisk?.tags?.length ? s.performanceRisk.tags : s.riskTags || [];
+        const perfFacts = s.performanceRisk?.facts?.length ? s.performanceRisk.facts : s.facts || [];
+        lines.push(
+          `- **[${String(s.performanceRisk?.level || s.severity || "high").toUpperCase()}] ${s.folder} → ${s.name}**（状态：${formatBlackholeExecutionLabel(s)} · ${(s.unpackedChars / 1024).toFixed(1)}KB · 性能标签：${perfTags.join("、")}）`
+        );
+        for (const fact of perfFacts) lines.push(`  - 性能事实：${fact}`);
+        for (const ev of s.performanceRisk?.evidenceChains || []) {
+          lines.push(
+            `  - 证据链[${ev.confidence}]：事件=${ev.event} | 触发=${ev.triggerCondition} | 回调=${ev.callbackName} | 操作=${(ev.callbackOperations || []).join("；")} | 启用路径=${ev.inActivePath} | 按需条件=${ev.onDemandCondition} | 调用链=${ev.callChainVerified ? "已验证" : "未验证"} | 结论=${ev.conclusion}`
+          );
+        }
+        if (s.benchmarkNote) lines.push(`  - 实测交叉校验：${s.benchmarkNote}`);
+      }
+    }
+    lines.push("");
+
+    // 第二部分：兼容性与安全风险（独立展示，不与性能风险混合）
+    lines.push(`## 第二部分：兼容性与安全风险 (${compatSecList.length} 个 · 独立于性能评估)`);
+    if (compatSecList.length === 0) {
+      lines.push("- 当前运行中脚本未检测到明显的兼容性劫持或安全行为风险。");
+    } else {
+      for (const s of compatSecList) {
+        const cTags = s.compatibilityRisk?.tags || [];
+        const sTags = s.securityRisk?.tags || [];
+        const tagLine = [
+          cTags.length ? `兼容性：${cTags.join("、")}` : "",
+          sTags.length ? `安全/行为：${sTags.join("、")}` : "",
+        ].filter(Boolean).join(" | ");
+        const perfLvl = String(s.performanceRisk?.level || "none").toUpperCase();
+        const isStandby = Boolean(s.executionState?.canBeInvokedOnDemandByParent);
+        const perfBadgeText = isStandby
+          ? (perfLvl === "NONE" ? "静态性能预检：NONE" : `静态性能预检：${perfLvl}（当前未证实运行）`)
+          : `性能评级：${perfLvl}`;
+        lines.push(
+          `- **${s.folder} → ${s.name}**（状态：${formatBlackholeExecutionLabel(s)} · ${perfBadgeText} · ${tagLine}）`
+        );
+        const printedSec2 = new Set();
+        if (s.executionState?.statusDetail && isStandby) {
+          lines.push(`  - 状态说明：${s.executionState.statusDetail}`);
+          printedSec2.add(s.executionState.statusDetail);
+        }
+        for (const fact of s.compatibilityRisk?.facts || []) {
+          if (printedSec2.has(fact)) continue;
+          printedSec2.add(fact);
+          lines.push(`  - 兼容性风险：${fact}`);
+        }
+        for (const fact of s.securityRisk?.facts || []) {
+          if (printedSec2.has(fact)) continue;
+          printedSec2.add(fact);
+          lines.push(`  - 安全及行为风险：${fact}`);
+        }
+      }
+    }
+    lines.push("");
+
+    // 第三部分：运行中轻度留意
+    lines.push(`## 第三部分：运行中轻度留意 (${activeLightNotices.length} 个 · 存在轻度静态线索，尚未发现明显实际性能问题)`);
+    if (activeLightNotices.length === 0) {
+      lines.push("- 无。");
+    } else {
+      for (const s of activeLightNotices) {
+        const perfTags = s.performanceRisk?.tags?.length ? s.performanceRisk.tags : s.riskTags || [];
+        const perfFacts = s.performanceRisk?.facts?.length ? s.performanceRisk.facts : s.facts || [];
+        lines.push(
+          `- **[NOTICE] ${s.folder} → ${s.name}**（状态：${formatBlackholeExecutionLabel(s)} · ${(s.unpackedChars / 1024).toFixed(1)}KB · 线索：${perfTags.join("、")}）`
+        );
+        for (const fact of perfFacts) lines.push(`  - 说明：${fact}`);
+        for (const rf of s.resourceDependencies?.facts || []) lines.push(`  - 资源与外部依赖：${rf}`);
+        if (s.benchmarkNote) lines.push(`  - 实测交叉校验：${s.benchmarkNote}`);
+      }
+    }
+    lines.push("");
+
+    // 第四部分：已核验正常
+    lines.push(`## 第四部分：已核验正常 (${verifiedNormal.length} 个 · 源码 SHA-256 指纹匹配，无明显性能负担)`);
+    if (verifiedNormal.length === 0) {
+      lines.push("- 本次扫描未命中已核验指纹记录。");
+    } else {
+      for (const s of verifiedNormal) {
+        const rec = s.verification?.record;
+        lines.push(
+          `- **[已核验正常] ${s.folder} → ${s.name}**（状态：${formatBlackholeExecutionLabel(s)} · 版本：${rec?.version || "未知"} · SHA-256：\`${String(s.sourceSha256 || "").slice(0, 16)}…\`）`
+        );
+        if (rec?.basis) lines.push(`  - 核验依据：${rec.basis}`);
+        if (rec?.verifiedAt) lines.push(`  - 核验时间：${rec.verifiedAt} · 适用范围：${rec.scope || "仅当前源码指纹"}`);
+      }
+    }
+    lines.push("");
+
+    // 第五部分：未开启脚本静态预检
+    lines.push(`## 第五部分：未开启脚本静态预检 (${disabledPrecheck.length} 个 · 当前未开启，仅作开启前风险提示)`);
+    if (disabledPrecheck.length === 0) {
+      lines.push("- 无需要开启前预警的未开启脚本。");
+    } else {
+      for (const s of disabledPrecheck) {
+        const parts = [];
+        if (s.performanceRisk?.tags?.length) parts.push(`性能预检：${s.performanceRisk.tags.join("、")}`);
+        if (s.compatibilityRisk?.tags?.length) parts.push(`兼容性预检：${s.compatibilityRisk.tags.join("、")}`);
+        if (s.securityRisk?.tags?.length) parts.push(`安全/行为预检：${s.securityRisk.tags.join("、")}`);
+        lines.push(
+          `- **[未开启·开启前预检] ${s.folder} → ${s.name}**（状态：未开启 · ${(s.unpackedChars / 1024).toFixed(1)}KB · ${parts.join(" | ")}）`
+        );
+        for (const fact of [
+          ...(s.performanceRisk?.facts || []),
+          ...(s.compatibilityRisk?.facts || []),
+          ...(s.securityRisk?.facts || []),
+        ]) {
+          lines.push(`  - 静态提示：${fact}`);
+        }
+      }
+    }
+    lines.push("");
+
+    // 第六部分：未知及待核验
+    lines.push(`## 第六部分：未知及待核验 (${unknownPending.length} 个 · 纯静态扫描边界说明，无需在此手动核验)`);
+    if (unknownPending.length === 0) {
+      lines.push("- 无证据不足或待核验项目。");
+    } else {
+      for (const s of unknownPending) {
+        const desc = describeBlackholeUnknownItem(s);
+        const reasons = [];
+        if (s.executionState?.canBeInvokedOnDemandByParent) {
+          reasons.push(s.executionState.statusDetail);
+        } else if (s.enabled && s.executionState?.isCompositeScript) {
+          reasons.push(s.executionState.statusDetail);
+        }
+        for (const r of s.unknownReasons || []) {
+          if (!reasons.includes(r)) reasons.push(r);
+        }
+        lines.push(
+          `- **[${desc.pillText}] ${s.folder} → ${s.name}**（状态：${formatBlackholeExecutionLabel(s)} · ${(s.unpackedChars / 1024).toFixed(1)}KB）`
+        );
+        for (const reason of reasons) lines.push(`  - 静态边界：${reason}`);
+        lines.push(`  - ${desc.mdAdvice}`);
+      }
+    }
+    lines.push("");
+
+    lines.push(`> ${rep?.disclaimer || "加速侠仅客观提示性能与行为线索，不会自动禁用任何脚本，是否处理完全由你决定。"}`);
+    return lines.join("\n");
+  }
+
+  function renderBlackholeRadarUi() {
+    const panel = DOC.getElementById(PANEL_ID);
+    const root = panel?.__tiRoot;
+    if (!root) return;
+    const statusEl = root.querySelector(".lt-bh-status");
+    const alertsEl = root.querySelector(".lt-bh-alerts");
+    if (!alertsEl) return;
+
+    const rxAlerts = blackholeRadar.getRegexTrippedAlerts();
+    const rep = state.blackholeReport;
+    const blocks = [];
+
+    if (rxAlerts.length > 0) {
+      blocks.push(
+        `<div style="padding:6px 8px;border-radius:6px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.42);font-size:12px;margin-top:4px;">
+          <b>🔥 正则防卡死盾已拦截 ${rxAlerts.length} 条卡死正则（性能黑洞实锤）：</b>
+          ${rxAlerts
+            .map(
+              (r) =>
+                `<div style="margin-top:2px;">• <b>${esc(r.label)}</b>（${esc(r.reason)} · 拦截 ${r.trips} 次）${r.isMarkedMandatory ? ' <span class="lt-dup-pill">含「必开」字样仍实锤卡死</span>' : ""}</div>`
+            )
+            .join("")}
+          <div style="opacity:.82;margin-top:3px;">加速侠已保护酒馆不被冻死；是否停用对应美化/预设正则由你决定。</div>
+        </div>`
+      );
+    }
+
+    if (rep && rep.folderSummaries?.length > 0) {
+      const activeHighPerf = rep.activeHighPerfIssues || rep.activeBlackholes || [];
+      const compatSecList = rep.compatibilityAndSecurityRisks || [];
+      const activeLightNotices = rep.activeLightNotices || [];
+      const verifiedNormal = rep.verifiedNormalScripts || [];
+      const disabledList = rep.disabledPrecheckScripts || rep.disabledFlaggedScripts || [];
+      const unknownPending = rep.unknownOrPendingVerification || [];
+      if (statusEl) {
+        statusEl.textContent = `已全量扫描 ${rep.totalScriptsScanned} 个脚本：🔴 高危性能 ${activeHighPerf.length} · 🛡️ 兼容/安全 ${compatSecList.length} · ℹ️ 轻度留意 ${activeLightNotices.length} · ✅ 已核验正常 ${verifiedNormal.length} · 🧪 未开启预检 ${disabledList.length} · 💡 边界说明 ${unknownPending.length}`;
+      }
+      blocks.push(
+        `<div class="lt-info-tip" style="margin-top:4px;">💡 <b>怎么看这份结果：</b>重点只看「🔴 一、高危性能」与「🔥 熔断正则」；其余多为参考信息。看不懂专业词？点右上<b>「复制清单」直接发给 AI</b>，AI 会直接告诉你哪些脚本在拖慢速度。</div>`
+      );
+      for (const f of rep.folderSummaries.slice(0, 6)) {
+        const sizeNote =
+          f.unpackedCharsTotal > f.apparentCharsTotal
+            ? `${(f.apparentCharsTotal / 1024).toFixed(0)}KB→解包 ${(f.unpackedCharsTotal / 1024).toFixed(0)}KB`
+            : `${(f.unpackedCharsTotal / 1024).toFixed(0)}KB`;
+        const moTxt = `静态声明${f.allMoDeclaredTotal ?? f.allMoTotal ?? 0}`;
+        const bfTxt = `声明${f.allBackdropTotal ?? 0}`;
+        const standbyCount = f.onDemandStandbyScripts ?? f.stealthActivatableScripts ?? 0;
+        blocks.push(
+          `<div class="lt-diag-item" style="font-size:12px;margin-top:4px;">
+            <span><b>📦 ${esc(f.folder)}</b>（宿主开启 ${f.enabledScripts}/${f.totalScripts}${standbyCount ? ` · 按需待命 ${standbyCount}` : ""}${f.verifiedNormalScripts ? ` · 已核验 ${f.verifiedNormalScripts}` : ""}${f.multiBundleScripts ? ` · ${f.multiBundleScripts}合成包` : ""}${f.blackboxScripts ? ` · ${f.blackboxScripts}黑盒` : ""} · ${sizeNote}）<br>
+            <span style="opacity:.78;">Observer:${moTxt} · 毛玻璃:${bfTxt}${f.topRiskTags.length ? ` · ${esc(f.topRiskTags.slice(0, 4).join(" / "))}` : ""}</span></span>
+          </div>`
+        );
+      }
+      const renderScriptCard = (s, tierKind) => {
+        const perfLevel = s.performanceRisk?.level || s.severity || "none";
+        const isCrit = perfLevel === "critical";
+        const isHigh = perfLevel === "high";
+        const boxStyle =
+          tierKind === "verified"
+            ? "font-size:12px;margin-top:3px;padding:4px 6px;border-radius:6px;background:rgba(16,185,129,.10);border:1px solid rgba(16,185,129,.32);"
+            : tierKind === "compat_sec"
+              ? "font-size:12px;margin-top:3px;padding:4px 6px;border-radius:6px;background:rgba(139,92,246,.12);border:1px solid rgba(139,92,246,.35);"
+              : tierKind === "unknown" || tierKind === "notice" || tierKind === "disabled"
+                ? "font-size:12px;margin-top:3px;opacity:.92;"
+                : isCrit
+                  ? "font-size:12px;margin-top:4px;padding:5px 7px;border-radius:6px;background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.45);"
+                  : isHigh
+                    ? "font-size:12px;margin-top:3px;padding:4px 6px;border-radius:6px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);"
+                    : "font-size:12px;margin-top:3px;";
+        const iconMap = {
+          high_perf: isCrit ? "🔴" : "🟠",
+          compat_sec: "🛡️",
+          notice: "ℹ️",
+          verified: "✅",
+          disabled: "🧪",
+          unknown: "💡",
+        };
+        const icon = iconMap[tierKind] || "ℹ️";
+        const stateTag = formatBlackholeExecutionLabel(s);
+        let pills = [];
+        let pillClass = "lt-pill-info";
+        let summaryFact = "";
+        if (tierKind === "high_perf") {
+          pills = s.performanceRisk?.tags || s.riskTags || [];
+          pillClass = "lt-dup-pill";
+          summaryFact = (s.performanceRisk?.facts || s.facts || [])[0] || "";
+        } else if (tierKind === "notice") {
+          pills = s.performanceRisk?.tags || s.riskTags || [];
+          pillClass = "lt-pill-warn";
+          summaryFact = (s.performanceRisk?.facts || s.facts || [])[0] || "";
+        } else if (tierKind === "compat_sec") {
+          pills = [...(s.compatibilityRisk?.tags || []), ...(s.securityRisk?.tags || [])];
+          pillClass = "lt-pill-purple";
+          summaryFact = s.executionState?.canBeInvokedOnDemandByParent
+            ? "请保持界面开关关闭，由父脚本按需调用；实际是否运行以父脚本内部设置为准。"
+            : (s.securityRisk?.facts || [])[0] || (s.compatibilityRisk?.facts || [])[0] || "";
+        } else if (tierKind === "verified") {
+          pills = [`SHA-256:${String(s.sourceSha256 || "").slice(0, 10)}…`, "已核验正常"];
+          pillClass = "lt-pill-ok";
+          summaryFact = s.verification?.record?.basis || "已核验无明显性能负担";
+        } else if (tierKind === "unknown") {
+          const desc = describeBlackholeUnknownItem(s);
+          pills = [desc.pillText];
+          pillClass = desc.pillClass;
+          summaryFact = desc.plainText;
+        } else {
+          pills = [...(s.performanceRisk?.tags || []), ...(s.compatibilityRisk?.tags || []), ...(s.securityRisk?.tags || [])];
+          pillClass = "lt-pill-warn";
+          summaryFact = (s.facts || [])[0] || "";
+        }
+        const benchLine = s.benchmarkNote && tierKind !== "disabled" ? `<br><span style="opacity:.75;">⏱️ ${esc(s.benchmarkNote)}</span>` : "";
+        return `<div class="lt-diag-item" style="${boxStyle}">
+          <span><b>${icon} [${esc(stateTag)}] ${esc(s.folder)} → ${esc(s.name)}</b> ${pills.length ? `<span class="${pillClass}">${esc(pills.slice(0, 3).join(" · "))}</span>` : ""}<br>
+          <span style="opacity:.86;">${esc(summaryFact)}</span>${benchLine}</span>
+        </div>`;
+      };
+
+      if (activeHighPerf.length > 0) {
+        blocks.push(`<div style="margin-top:5px;font-size:12px;font-weight:700;">🔴 一、当前运行中的高危性能问题 (${activeHighPerf.length} · 优先排查)</div>`);
+        for (const s of activeHighPerf.slice(0, 8)) blocks.push(renderScriptCard(s, "high_perf"));
+      }
+      if (compatSecList.length > 0) {
+        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">🛡️ 二、兼容性与安全风险 (${compatSecList.length} · 扩展冲突/行为提示，不等于卡顿)</div>`);
+        for (const s of compatSecList.slice(0, 8)) blocks.push(renderScriptCard(s, "compat_sec"));
+      }
+      if (activeLightNotices.length > 0) {
+        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">ℹ️ 三、运行中轻度留意 (${activeLightNotices.length} · 轻度静态线索，通常无明显卡顿)</div>`);
+        for (const s of activeLightNotices.slice(0, 6)) blocks.push(renderScriptCard(s, "notice"));
+      }
+      if (verifiedNormal.length > 0) {
+        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">✅ 四、已核验正常 (${verifiedNormal.length} · 确认无明显性能负担)</div>`);
+        for (const s of verifiedNormal.slice(0, 8)) blocks.push(renderScriptCard(s, "verified"));
+      }
+      if (disabledList.length > 0) {
+        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">🧪 五、未开启脚本静态预检 (${disabledList.length} · 当前关闭零开销，开启前参考)</div>`);
+        for (const s of disabledList.slice(0, 8)) blocks.push(renderScriptCard(s, "disabled"));
+      }
+      if (unknownPending.length > 0) {
+        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">💡 六、静态边界说明 (${unknownPending.length} · 并非报错，无需手动核验)</div>`);
+        blocks.push(`<div style="font-size:12px;opacity:.78;margin-top:2px;">说明：黑洞雷达仅读源码，无法直接判断按需模块此刻有没有运行。<b>请勿手动开启“保持关闭”的子脚本</b>；想确认实际有没有拖慢速度，直接用上方「测一次」切聊实测即可。</div>`);
+        for (const s of unknownPending.slice(0, 8)) blocks.push(renderScriptCard(s, "unknown"));
+      }
+    } else if (statusEl && rxAlerts.length > 0) {
+      statusEl.textContent = `已捕获 ${rxAlerts.length} 条正则卡死熔断实锤；点击「扫描当前脚本包」可进一步透视酒馆助手打包脚本与黑盒载荷。`;
+    }
+
+    alertsEl.innerHTML = blocks.join("");
+  }
+
+  function updateLibraryBoostUi() {
+    const panel = DOC.getElementById(PANEL_ID);
+    const root = panel?.__tiRoot;
+    if (!root) return;
+    const snap = libraryBoost?.getUiSnapshot?.();
+    const charChk = root.querySelector(".lt-lib-char-chk");
+    const wiChk = root.querySelector(".lt-lib-wi-chk");
+    const badge = root.querySelector(".lt-lib-badge");
+    const status = root.querySelector(".lt-lib-status");
+    if (!snap) return;
+    if (charChk) charChk.checked = Boolean(snap.prefs.charPanelBoost);
+    if (wiChk) wiChk.checked = Boolean(snap.prefs.wiPanelBoost);
+    const onCount = (snap.prefs.charPanelBoost ? 1 : 0) + (snap.prefs.wiPanelBoost ? 1 : 0);
+    if (badge) {
+      badge.textContent = onCount > 0 ? `已开启 ${onCount}/2` : "未开启";
+      badge.classList.toggle("on", onCount > 0);
+    }
+    if (status) {
+      if (onCount === 0) {
+        status.textContent = "关闭状态（不改动原生角色卡/世界书面板渲染与分页）";
+      } else {
+        const parts = [];
+        if (snap.prefs.charPanelBoost) {
+          const hInfo = [
+            snap.stats.charMeasuredItemHeightPx ? `卡${snap.stats.charMeasuredItemHeightPx}px` : "",
+            snap.stats.groupMeasuredItemHeightPx ? `组${snap.stats.groupMeasuredItemHeightPx}px` : "",
+          ].filter(Boolean).join("/");
+          parts.push(`角色卡图懒加载 ${snap.stats.charImageTaggedTotal ?? snap.stats.charLazyTagged} 张${hInfo ? ` / 行高 ${hInfo}` : ""}`);
+        }
+        if (snap.prefs.wiPanelBoost) {
+          parts.push(`世界书折叠隔离已开${snap.stats.wiQuickFilterMounted ? " / 快速筛选框已挂" : ""}`);
+        }
+        status.textContent = parts.join(" · ");
+      }
+    }
+  }
+
+  function buildShieldLiveScanMarkdown() {
+    if (!state.shieldLiveScan) {
+      scanLiveChatChangedListeners();
+    }
+    const live = state.shieldLiveScan;
+    const lines = [
+      `# Freesia Turbo 性能炸弹 & 单点切聊静默诊断报告 (v${VERSION})`,
+      `扫描时间：${live?.scannedAt || nowTimeStr()} | 事件：${live?.eventName || "CHAT_CHANGED"}`,
+      `统计：总监听 ${live?.total ?? 0} 个 · 第三方/助手脚本 ${live?.thirdPartyCount ?? 0} 个（风险线索 ${live?.flaggedCount ?? 0} 个）· 受保护核心/内置/桥接 ${live?.protectedCount ?? 0} 个`,
+      "",
+    ];
+
+    if (state.shieldRules.length > 0) {
+      lines.push(`## 🔪 当前已启用的单点静默规则 (${state.shieldRules.length} 条)`);
+      for (const r of state.shieldRules) {
+        const st = getShieldRuleStatus(r.id);
+        lines.push(
+          `- **${r.owner}** · \`${r.fnName || "(anonymous)"}\` | 状态：${st.status} (${st.reason || "-"}) | 来源：${r.sourcePath || "-"} | 规则ID：\`${r.id}\``
+        );
+      }
+      lines.push("");
+    }
+
+    const thirdPartyItems = (live?.items || []).filter((x) => !x.isCoreScript && !x.isHostBridge);
+    const protectedItems = (live?.items || []).filter((x) => x.isCoreScript || x.isHostBridge);
+
+    lines.push(`## 💣 第三方与酒馆助手 CHAT_CHANGED 监听器 (${thirdPartyItems.length} 个)`);
+    if (thirdPartyItems.length === 0) {
+      lines.push("- 未检测到第三方或酒馆助手的 CHAT_CHANGED 监听器。");
+    } else {
+      for (const it of thirdPartyItems) {
+        const mutedNow = isListenerShieldedById(it.shieldId);
+        const riskStr = it.riskTags?.length ? ` | 风险线索：${it.riskTags.join("、")}` : "";
+        const subStr = it.subScriptHint ? ` | 子脚本：${it.subScriptHint}` : "";
+        const shieldStr = mutedNow
+          ? "已静默"
+          : it.canShield
+            ? "可安全单点静默"
+            : `不可自动静默(${it.shieldBlockReason || it.shieldIdentityStatus})`;
+        lines.push(
+          `- **#${it.index} ${it.guess}**${subStr}${riskStr} | 状态：${shieldStr}`,
+          `  - 来源路径：${it.sourcePath || "(无稳定路径)"} | 可信度：${it.attributionConfidence || "low"} | 函数名：\`${it.fnName}\``,
+          ...(it.sourceEvidence?.length ? [`  - 静态证据：${it.sourceEvidence.join("；")}`] : []),
+          `  - 源码特征：\`${it.snippet || "(空)"}\``
+        );
+      }
+    }
+    lines.push("");
+
+    lines.push(`## 🛡️ 已自动保护的酒馆核心 / 内置扩展 / 助手本体桥接 (${protectedItems.length} 个 · 禁止静默)`);
+    for (const it of protectedItems) {
+      const kind = it.isCoreScript ? "酒馆核心/内置扩展" : "助手本体桥接";
+      lines.push(
+        `- #${it.index} [${kind}] ${it.guess} | 来源：${it.sourcePath || "(原生闭包)"} | 源码特征：\`${String(it.snippet || "").slice(0, 80)}\``
+      );
+    }
+
+    const latestRec = state.records[state.records.length - 1];
+    if (latestRec?.diag?.perfBombs?.length) {
+      lines.push("", `## ⏱️ 最近一次实测 (#${latestRec.index}) 检出的切聊性能炸弹 (${latestRec.diag.perfBombs.length} 个)`);
+      for (const b of latestRec.diag.perfBombs) {
+        lines.push(
+          `- **#${b.index} ${b.owner}**${b.subScriptHint ? ` · 子脚本:${b.subScriptHint}` : ""} | 实测同步 ${fmtShort(b.syncMs)} / 总 ${fmtShort(b.totalMs)} | 标签：${b.tags.join("、")}`,
+          `  - 实测事实：${(b.measuredFacts || []).join("；")}`,
+          ...(b.sourceEvidence?.length ? [`  - 源码证据：${b.sourceEvidence.join("；")}`] : []),
+          ...(b.inferredRisks?.length ? [`  - 静态推断：${b.inferredRisks.join("；")}`] : [])
+        );
+      }
+    }
+
+    return lines.join("\n");
+  }
+
   function renderPanelData() {
     const panel = DOC.getElementById(PANEL_ID);
     const root = panel?.__tiRoot;
     if (!root) return;
+    const shieldBar = root.querySelector(".lt-shield-bar");
+    if (shieldBar) {
+      shieldBar.style.display = "flex";
+      const rulesHtml = state.shieldRules.length
+        ? state.shieldRules
+            .map((r) => {
+              const st = getShieldRuleStatus(r.id);
+              const stText =
+                st.status === "matched"
+                  ? "已生效"
+                  : st.status === "ambiguous"
+                    ? "歧义未静默"
+                    : st.status === "legacy_reconfirm_required"
+                      ? "旧版规则需重确认"
+                      : st.status === "unmatched"
+                        ? "未匹配"
+                        : "待核对";
+              return `<div class="lt-diag-item" style="font-size:12px;">
+                <span><b>${esc(r.owner)}</b>${r.fnName ? ` · ${esc(r.fnName)}` : ""} <span class="lt-dup-pill">${esc(stText)}</span><br><span style="opacity:.75;">${esc(r.sourcePath || r.snippet)}</span></span>
+                <button type="button" class="lt-btn lt-shield-unmute-one" data-shield-id="${esc(r.id)}" style="flex:none;padding:2px 7px;font-size:12px;">恢复</button>
+              </div>`;
+            })
+            .join("")
+        : "";
+
+      const live = state.shieldLiveScan;
+      const visibleItems = live
+        ? (state.shieldShowProtectedCore
+            ? live.items
+            : live.items.filter((x) => !x.isCoreScript && !x.isHostBridge))
+        : [];
+      const liveHtml = live
+        ? `<div class="lt-row" style="margin-top:2px;justify-content:space-between;">
+            <span class="lt-sub-status">最近扫描 (${esc(live.scannedAt)})：第三方/助手脚本 ${live.thirdPartyCount ?? visibleItems.length} 个${live.flaggedCount ? `（🔴 风险线索 ${live.flaggedCount} 个）` : ""} · 已自动保护酒馆核心/内置/桥接 ${live.protectedCount ?? 0} 个</span>
+            <label class="lt-switch-label" style="font-weight:400;font-size:11px;flex:none;">
+              <input type="checkbox" class="lt-shield-show-core" ${state.shieldShowProtectedCore ? "checked" : ""}>
+              <span>显示核心(只读)</span>
+            </label>
+          </div>
+          ${visibleItems.length === 0 ? `<div class="lt-sub-status">未发现可静默的第三方/助手脚本 CHAT_CHANGED 监听器。</div>` : ""}
+          ${visibleItems
+            .slice(0, 15)
+            .map((it) => {
+              const mutedNow = isListenerShieldedById(it.shieldId);
+              const isRisk = it.riskTags.length > 0 && !it.isCoreScript && !it.isHostBridge;
+              const subTxt =
+                it.subScriptHint && !String(it.guess || "").includes(it.subScriptHint)
+                  ? ` · 子脚本:${it.subScriptHint}`
+                  : "";
+              const actionEl = it.canShield
+                ? `<button type="button" class="lt-btn lt-shield-toggle-btn" style="flex:none;padding:2px 7px;font-size:12px;" data-shield-id="${esc(it.shieldId)}" data-owner="${esc(it.guess)}" data-fn="${esc(it.fnName)}" data-src="${esc(it.sourcePath || "")}" data-snip="${esc(it.snippet || "")}">${mutedNow ? "↩ 恢复" : "🚫 单点静默"}</button>`
+                : `<span style="flex:none;font-size:11px;opacity:.72;" title="${esc(it.shieldBlockReason || "")}">${it.isCoreScript ? "酒馆核心·受保护" : it.isHostBridge ? "助手桥接·受保护" : "不可唯一隔离"}</span>`;
+              const rowStyle = isRisk
+                ? "font-size:12px;margin-top:3px;padding:4px 6px;border-radius:6px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.42);"
+                : "font-size:12px;";
+              return `<div class="lt-diag-item" style="${rowStyle}">
+                <span><b>${isRisk ? "💣 " : ""}#${it.index} ${esc(it.guess)}${esc(subTxt)}</b>${it.riskTags.length ? ` <span class="lt-dup-pill">${esc(it.riskTags.join(" · "))}</span>` : ""}<br><span style="opacity:.78;">${esc(it.sourcePath || it.snippet || "(无来源路径)")}</span></span>
+                ${actionEl}
+              </div>`;
+            })
+            .join("")}`
+        : `<div class="lt-sub-status">点击右侧「扫描当前切聊监听」可直接定位第三方与酒馆助手子脚本的 CHAT_CHANGED 回调并单点静默（酒馆核心、内置扩展与助手桥接自动受保护）。</div>`;
+
+      shieldBar.innerHTML = `
+        <div class="lt-row">
+          <span class="lt-section-label">💣 性能炸弹 & 🔪 单点切聊静默 (${state.shieldRules.length})</span>
+          <button type="button" class="lt-btn primary lt-shield-scan-live" style="padding:2px 8px;font-size:12px;">扫描当前切聊监听</button>
+          <button type="button" class="lt-btn lt-shield-copy-btn" style="padding:2px 8px;font-size:12px;">复制报告</button>
+          ${state.shieldRules.length ? `<button type="button" class="lt-btn lt-shield-clear-all" style="padding:2px 7px;font-size:12px;">全部恢复</button>` : ""}
+        </div>
+        ${rulesHtml}
+        ${liveHtml}
+      `;
+    }
 
     const summaryEl = root.querySelector(".lt-summary-box");
     const listEl = root.querySelector(".lt-list");
@@ -10778,6 +13148,7 @@ button.lt-btn.danger {
           : "复制全部报告";
     }
 
+    renderBlackholeRadarUi();
     renderSummaryBox(summaryEl);
     renderDiffBox(root.querySelector(".lt-diff-box"));
     renderAuditBox();
@@ -10853,6 +13224,7 @@ button.lt-btn.danger {
                   : `总楼层 ${rec.totalMes} · 挂载 ${rec.renderedMes} · DOM ${rec.domNodes}${rec.heapMB !== null ? ` · 堆 ${rec.heapMB}MB` : ""} · ${rec.time}`
               }
             </div>
+            ${(rec.diag?.perfBombs || []).length ? `<div style="margin-top:4px;padding:4px 7px;border-radius:6px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.42);font-size:12px;">💣 检出 <b>${rec.diag.perfBombs.length}</b> 个切聊性能炸弹（头号：${esc(rec.diag.perfBombs[0].owner)} · 同步 ${fmtShort(rec.diag.perfBombs[0].syncMs)}）— 展开下方明细可查看原因并单点静默</div>` : ""}
             ${renderDiagHtml(rec)}
           `;
           listEl.appendChild(card);
@@ -11067,10 +13439,26 @@ button.lt-btn.danger {
           stopMeasureWatchers();
           if (!state.running) return;
 
-          const latestCtx = getSTContext();
-          const chatEl = DOC.getElementById("chat");
-          const tEnd = Math.max(tPaint, tSettled);
-          const diag = buildDiagnostics(t0, tEvent, tRaf1, tPaint, tEnd, latestCtx);
+          let latestCtx;
+          let chatEl;
+          let tEnd;
+          let diag;
+          try {
+            latestCtx = getSTContext();
+            chatEl = DOC.getElementById("chat");
+            tEnd = Math.max(tPaint, tSettled);
+            diag = buildDiagnostics(t0, tEvent, tRaf1, tPaint, tEnd, latestCtx);
+          } catch (err) {
+            log("测速结算抛出异常，已强制撤销全部临时探针", err);
+            state.running = false;
+            state.roundtripStage = null;
+            state.roundtripOpenRec = null;
+            state.roundtripOpenEnrichArgs = null;
+            stopListeners();
+            setStatus("测速结算异常，已自动撤销全部临时探针", "err");
+            syncRunButtons();
+            return;
+          }
           const enrichArgs = diag._enrichArgs;
           delete diag._enrichArgs;
 
@@ -11249,7 +13637,7 @@ button.lt-btn.danger {
       return false;
     }
 
-    installEventRegTracker();
+    installEventRegTracker("late-bench");
     resetTraceBuffers();
     installProfilerHooks(ctx);
 
@@ -11568,10 +13956,27 @@ button.lt-btn.danger {
     handleEl.addEventListener("pointercancel", endDrag);
   }
 
+  function getEnabledBoostSummary() {
+    const enabledNames = [];
+    if (state.avatarCacheEnabled) enabledNames.push("人设头像缓存");
+    if (state.wiCacheEnabled) enabledNames.push("世界书缓存");
+    if (state.vListEnabled) enabledNames.push("聊天DOM虚拟化");
+    if (state.presetBoostEnabled) enabledNames.push("大预设加速");
+    if (regexShield?.prefs?.enabled) enabledNames.push("正则防卡死盾");
+    if (uiBoost?.prefs?.enabled) enabledNames.push("界面与切聊加速");
+    if (editorPerf?.prefs?.enabled) enabledNames.push("大文本编辑防卡顿");
+    const hasLib = Boolean(libraryBoost);
+    if (libraryBoost?.prefs?.charPanelBoost) enabledNames.push("角色卡面板加速");
+    if (libraryBoost?.prefs?.wiPanelBoost) enabledNames.push("世界书面板加速");
+    const total = hasLib ? 9 : 7;
+    return { onCount: enabledNames.length, total, enabledNames };
+  }
+
   function updateMinPill() {
     const pill = DOC.getElementById(MIN_PILL_ID);
     if (!pill) return;
     const dot = pill.querySelector(".lt-pill-dot");
+    const countBadge = pill.querySelector(".lt-pill-count");
     const text = pill.querySelector(".lt-pill-text");
     const toggle = pill.querySelector(".lt-pill-toggle");
 
@@ -11579,6 +13984,25 @@ button.lt-btn.danger {
       dot.className = "lt-pill-dot";
       if (state.measuring) dot.classList.add("measuring");
       else if (state.running) dot.classList.add("waiting");
+    }
+
+    if (countBadge) {
+      const { onCount, total, enabledNames } = getEnabledBoostSummary();
+      const rxTrips = regexShield?.getUiSnapshot?.()?.stats?.trippedCount || 0;
+      countBadge.classList.remove("warn");
+      if (state.recoveredCrash) {
+        countBadge.textContent = `🚨 优化 ${onCount}/${total}`;
+        countBadge.classList.add("warn");
+      } else if (rxTrips > 0) {
+        countBadge.textContent = `🔥${rxTrips} · ${onCount}/${total}`;
+        countBadge.classList.add("warn");
+      } else {
+        countBadge.textContent = `⚡ ${onCount}/${total}`;
+      }
+      countBadge.title =
+        enabledNames.length > 0
+          ? `已开启 ${onCount}/${total} 项优化：${enabledNames.join("、")}${state.blackboxEnabled ? "（黑匣子已开）" : ""}`
+          : `当前已开启 0/${total} 项优化${state.blackboxEnabled ? "（黑匣子已开）" : ""}`;
     }
 
     if (toggle) {
@@ -11601,22 +14025,12 @@ button.lt-btn.danger {
 
     if (text) {
       const last = state.records[state.records.length - 1];
-      const marks =
-        (state.recoveredCrash ? "🚨" : "") +
-        (state.blackboxEnabled ? "🛫" : "") +
-        (state.avatarCacheEnabled ? "⚡" : "") +
-        (state.wiCacheEnabled ? "📚" : "") +
-        (state.vListEnabled ? "🧬" : "") +
-        (state.presetBoostEnabled ? "🎛️" : "") +
-        (regexShield?.prefs?.enabled ? "🛡️" : "") +
-        (uiBoost?.prefs?.enabled ? "🖼️" : "") +
-        (editorPerf?.prefs?.enabled ? "📝" : "");
       if (state.measuring) {
         if (state.mode === "preset" && state.presetBench) {
           const b = state.presetBench;
           text.textContent = b.domSynced
-            ? `🎛️ 列表已就位 (${b.prevPromptCount}→${b.expectedCount || "?"}条) 结算中…`
-            : `🎛️ 等渲染 (${b.prevPromptCount}→${b.expectedCount || "?"}条)…`;
+            ? `预设就位 (${b.prevPromptCount}→${b.expectedCount || "?"}) 结算中…`
+            : `等预设渲染 (${b.prevPromptCount}→${b.expectedCount || "?"})…`;
         } else {
           const phaseTxt =
             state.mode === "preset"
@@ -11624,28 +14038,28 @@ button.lt-btn.danger {
               : state.mode === "roundtrip" && state.roundtripStage === "await_close"
                 ? "结算关闭中"
                 : "结算归因中";
-          text.textContent = `⏱️ ${phaseTxt} (#${state.records.length + 1})…`;
+          text.textContent = `${phaseTxt} (#${state.records.length + 1})…`;
         }
       } else if (state.running) {
         if (state.mode === "preset") {
-          text.textContent = `🎛️${marks} 待命 · #${state.records.length + 1} · 去切换预设 (优化:${state.presetBoostEnabled ? "开" : "关"})`;
+          text.textContent = `待命 #${state.records.length + 1} · 去切换预设`;
         } else if (state.mode === "roundtrip") {
           text.textContent =
             state.roundtripStage === "await_close" && state.roundtripOpenRec
-              ? `🔄${marks} 2/2 开${fmtShort(state.roundtripOpenRec.paintMs)} · 请关聊天`
-              : `🔄${marks} 1/2 待命 · 点开聊天`;
+              ? `2/2 开${fmtShort(state.roundtripOpenRec.paintMs)} · 请关聊天`
+              : `1/2 待命 · 点开聊天`;
         } else {
           text.textContent =
             state.mode === "once"
-              ? `⏱️${marks} 待命 · #${state.records.length + 1} · 点进聊天`
-              : `⏱️${marks} 连测中 (${state.batchCapturedCount}次)`;
+              ? `待命 #${state.records.length + 1} · 点进聊天`
+              : `连测中 (${state.batchCapturedCount}次)`;
         }
       } else if (last) {
         text.textContent = last.close
-          ? `⏱️${marks} #${last.index} 开${fmtShort(last.paintMs)}+关${fmtShort(last.close.paintMs)}`
-          : `⏱️${marks} #${last.index} ${fmtShort(last.paintMs)}`;
+          ? `#${last.index} 开${fmtShort(last.paintMs)}+关${fmtShort(last.close.paintMs)}`
+          : `#${last.index} ${fmtShort(last.paintMs)}`;
       } else {
-        text.textContent = `⏱️${marks} 加载计时`;
+        text.textContent = "加载计时待机";
       }
     }
   }
@@ -11658,10 +14072,17 @@ button.lt-btn.danger {
     pill = DOC.createElement("div");
     pill.id = MIN_PILL_ID;
     pill.innerHTML = `
-      <span class="lt-pill-dot"></span>
-      <span class="lt-pill-text">⏱️ 加载计时</span>
-      <button type="button" class="lt-pill-btn lt-pill-toggle primary" title="开始或停止计时">测一次</button>
-      <button type="button" class="lt-pill-btn lt-pill-expand" title="展开计时面板">展开</button>
+      <div class="lt-pill-row lt-pill-row-status">
+        <span class="lt-pill-dot"></span>
+        <span class="lt-pill-text">加载计时待机</span>
+      </div>
+      <div class="lt-pill-row lt-pill-row-actions">
+        <span class="lt-pill-count" title="已开启优化数">⚡ 0/9</span>
+        <span class="lt-pill-btns">
+          <button type="button" class="lt-pill-btn lt-pill-toggle primary" title="开始或停止计时">测一次</button>
+          <button type="button" class="lt-pill-btn lt-pill-expand" title="展开计时面板">展开</button>
+        </span>
+      </div>
     `;
     DOC.body.appendChild(pill);
 
@@ -11758,8 +14179,12 @@ button.lt-btn.danger {
         <div class="lt-head" title="按住此处可拖动面板位置">
           <div class="lt-title">⚡ Freesia Turbo · 加速侠 <span style="font-size:12px;font-weight:400;opacity:.65">v${VERSION}</span></div>
           <div class="lt-head-btns">
-            <button class="lt-icon-btn lt-min" type="button" title="最小化为悬浮胶囊">—</button>
-            <button class="lt-icon-btn lt-close" type="button" title="隐藏面板">×</button>
+            <button class="lt-icon-btn lt-min" type="button" aria-label="最小化为悬浮胶囊" title="最小化为悬浮胶囊">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14"/></svg>
+            </button>
+            <button class="lt-icon-btn lt-close" type="button" aria-label="隐藏面板" title="隐藏面板">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
           </div>
         </div>
 
@@ -11821,6 +14246,17 @@ button.lt-btn.danger {
               </div>
             </div>
 
+            <div class="lt-box lt-blackhole-box">
+              <div class="lt-row">
+                <span class="lt-section-label">🕳️ 脚本与正则性能黑洞雷达</span>
+                <button type="button" class="lt-btn primary lt-bh-scan-btn" style="padding:2px 8px;font-size:12px;">扫描当前脚本包</button>
+                <button type="button" class="lt-btn lt-bh-copy-btn" style="padding:2px 8px;font-size:12px;" title="复制完整体检报告，可直接发给 AI 帮你分析哪些脚本在拖慢速度">复制清单</button>
+              </div>
+              <div class="lt-sub-status lt-bh-status">纯只读体检，绝不自动关脚本。看不懂专业词？扫完点「复制清单」直接发给 AI，让 AI 帮你挑出真正拖慢速度的脚本。</div>
+              <div class="lt-bh-alerts"></div>
+            </div>
+
+            <div class="lt-shield-bar lt-box"></div>
             <div class="lt-summary-box" style="display:none;"></div>
 
             <div class="lt-diff-box"></div>
@@ -11996,6 +14432,24 @@ button.lt-btn.danger {
                 <span class="lt-badge-pill lt-editor-badge">未开启</span>
               </div>
               <div class="lt-sub-status lt-editor-status">关闭状态</div>
+            </div>
+
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <span class="lt-section-label">🗂️ 大型资源库面板加速（默认关闭 · 零改酒馆核心）</span>
+                <span class="lt-badge-pill lt-lib-badge">未开启</span>
+              </div>
+              <div class="lt-row" style="gap:10px;">
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="覆盖 #rm_print_characters_block：新增头像增量懒加载与异步解码 + 自适应行高 content-visibility 渲染隔离（保护拖拽/多选/焦点）">
+                  <input type="checkbox" class="lt-lib-char-chk">
+                  <span>角色卡管理面板加速</span>
+                </label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="覆盖 #WorldInfo / #world_popup_entries_list：折叠条目渲染隔离（展开/Select2 全豁免）+ 大规模世界书快速筛选框 + 复用世界书缓存">
+                  <input type="checkbox" class="lt-lib-wi-chk">
+                  <span>世界书管理面板加速</span>
+                </label>
+              </div>
+              <div class="lt-sub-status lt-lib-status">关闭状态（不改动原生分页、搜索、排序与编辑行为）</div>
             </div>
 
             <div class="lt-box lt-boost-box">
@@ -12207,7 +14661,7 @@ button.lt-btn.danger {
         const out = root.querySelector(".lt-rx-selftest-out");
         if (out) {
           out.textContent = regexShield.runSelfTest();
-          out.style.color = "#4ade80";
+          out.style.color = "color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 42%, #16a34a)";
         }
       });
       root.addEventListener("click", (e) => {
@@ -12456,7 +14910,148 @@ button.lt-btn.danger {
 
     root.querySelector(".lt-close")?.addEventListener("click", closePanel);
 
-    root.querySelector(".lt-list")?.addEventListener("click", (e) => {
+    root.querySelector(".lt-bh-scan-btn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const old = btn.textContent;
+      btn.textContent = "扫描中…";
+      btn.disabled = true;
+      try {
+        state.blackholeReport = await blackholeRadar.scanBlackholes({ recentRecords: state.records });
+        renderBlackholeRadarUi();
+        setStatus(
+          `性能黑洞扫描完成：共查 ${state.blackholeReport.totalScriptsScanned} 个脚本（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
+          "done"
+        );
+      } finally {
+        btn.disabled = false;
+        if (btn.isConnected) btn.textContent = old;
+      }
+    });
+
+    root.querySelector(".lt-bh-copy-btn")?.addEventListener("click", (e) => {
+      const btn = e.currentTarget;
+      copyTextSafe(buildBlackholeMarkdown()).then(() => {
+        const old = btn.textContent;
+        btn.textContent = "已复制 ✔";
+        WIN.setTimeout(() => { if (btn.isConnected) btn.textContent = old; }, 1400);
+      });
+    });
+
+    root.querySelector(".lt-lib-char-chk")?.addEventListener("change", (e) => {
+      libraryBoost?.setPref("charPanelBoost", e.target.checked);
+      updateLibraryBoostUi();
+    });
+
+    root.querySelector(".lt-lib-wi-chk")?.addEventListener("change", (e) => {
+      libraryBoost?.setPref("wiPanelBoost", e.target.checked);
+      updateLibraryBoostUi();
+    });
+
+    root.querySelector(".lt-shield-bar")?.addEventListener("change", (e) => {
+      const chk = e.target.closest?.(".lt-shield-show-core");
+      if (chk) {
+        state.shieldShowProtectedCore = Boolean(chk.checked);
+        renderPanelData();
+      }
+    });
+
+    root.querySelector(".lt-shield-bar")?.addEventListener("click", async (e) => {
+      if (e.target.closest(".lt-shield-scan-live")) {
+        if (!state.blackholeReport) {
+          try { state.blackholeReport = await blackholeRadar.scanBlackholes({ recentRecords: state.records }); } catch (_) {}
+        }
+        const res = scanLiveChatChangedListeners();
+        setStatus(
+          `已扫描当前切聊监听：第三方/助手脚本 ${res.thirdPartyCount} 个（风险线索 ${res.flaggedCount} 个）· 已保护酒馆核心/内置/桥接 ${res.protectedCount} 个`,
+          "done"
+        );
+        renderPanelData();
+        return;
+      }
+      const copyShieldBtn = e.target.closest(".lt-shield-copy-btn");
+      if (copyShieldBtn) {
+        if (!state.blackholeReport) {
+          try { state.blackholeReport = await blackholeRadar.scanBlackholes({ recentRecords: state.records }); } catch (_) {}
+        }
+        if (!state.shieldLiveScan) {
+          scanLiveChatChangedListeners();
+          renderPanelData();
+        }
+        const md = buildShieldLiveScanMarkdown();
+        copyTextSafe(md).then(() => {
+          const old = copyShieldBtn.textContent;
+          copyShieldBtn.textContent = "已复制 ✔";
+          setStatus("已复制性能炸弹与切聊监听诊断报告（Markdown）", "done");
+          WIN.setTimeout(() => { if (copyShieldBtn.isConnected) copyShieldBtn.textContent = old; }, 1400);
+        });
+        return;
+      }
+      if (e.target.closest(".lt-shield-clear-all")) {
+        state.shieldRules = [];
+        saveShieldRules();
+        removeAllListenerShieldHooks();
+        if (state.shieldLiveScan) scanLiveChatChangedListeners();
+        setStatus("已恢复全部单点静默的切聊监听", "done");
+        renderPanelData();
+        return;
+      }
+      const toggleBtn = e.target.closest(".lt-shield-toggle-btn");
+      if (toggleBtn) {
+        const res = toggleListenerShieldRule({
+          id: toggleBtn.getAttribute("data-shield-id") || "",
+          owner: toggleBtn.getAttribute("data-owner") || "",
+          fnName: toggleBtn.getAttribute("data-fn") || "",
+          sourcePath: toggleBtn.getAttribute("data-src") || "",
+          snippet: toggleBtn.getAttribute("data-snip") || "",
+        });
+        if (res.rejected) {
+          setStatus(`单点静默未启用：${res.reason || "身份校验未通过"}`, "err");
+        } else {
+          setStatus(
+            res.active
+              ? "已单点静默该条切聊监听（仅跳过指定切聊回调；同包其他子脚本与新消息照常运行，随时可恢复）"
+              : "已恢复该条切聊监听为原生行为",
+            "done"
+          );
+        }
+        if (state.shieldLiveScan) scanLiveChatChangedListeners();
+        renderPanelData();
+        return;
+      }
+      const oneBtn = e.target.closest(".lt-shield-unmute-one");
+      if (oneBtn) {
+        const id = oneBtn.getAttribute("data-shield-id") || "";
+        toggleListenerShieldRule({ id });
+        if (state.shieldLiveScan) scanLiveChatChangedListeners();
+        setStatus("已恢复该条切聊监听", "done");
+        renderPanelData();
+      }
+    });
+
+        root.querySelector(".lt-list")?.addEventListener("click", (e) => {
+      const shieldBtn = e.target.closest(".lt-shield-toggle-btn");
+      if (shieldBtn) {
+        const res = toggleListenerShieldRule({
+          id: shieldBtn.getAttribute("data-shield-id") || "",
+          owner: shieldBtn.getAttribute("data-owner") || "",
+          fnName: shieldBtn.getAttribute("data-fn") || "",
+          sourcePath: shieldBtn.getAttribute("data-src") || "",
+          snippet: shieldBtn.getAttribute("data-snip") || "",
+        });
+        if (res.rejected) {
+          setStatus(`单点静默未启用：${res.reason || "身份校验未通过"}`, "err");
+        } else {
+          setStatus(
+            res.active
+              ? "已单点静默该条切聊监听（仅跳过指定切聊回调，可能影响其原本切聊功能；同包其他子脚本与新消息照常运行，随时可恢复）"
+              : "已恢复该条切聊监听为原生行为",
+            "done"
+          );
+        }
+        renderPanelData();
+        return;
+      }
+
       const traceBtn = e.target.closest(".lt-card-trace-btn");
       if (traceBtn) {
         const id = traceBtn.getAttribute("data-id");
@@ -12557,6 +15152,7 @@ button.lt-btn.danger {
     updateRegexShieldUi();
     updateUiBoostUi();
     updateEditorPerfUi();
+    updateLibraryBoostUi();
     updateBlackBoxUi();
     updateLiveTleUi();
     setActiveTab(state.activeTab, false);
@@ -12566,7 +15162,6 @@ button.lt-btn.danger {
 
   function openPanel() {
     if (state.cleaned) return;
-    installEventRegTracker();
     const panel = ensurePanel();
     setMinimized(false);
     panel.style.setProperty("display", "flex", "important");
@@ -12580,6 +15175,7 @@ button.lt-btn.danger {
     updateRegexShieldUi();
     updateUiBoostUi();
     updateEditorPerfUi();
+    updateLibraryBoostUi();
     updateBlackBoxUi();
     updateLiveTleUi();
     setActiveTab(state.activeTab, false);
@@ -12625,12 +15221,14 @@ button.lt-btn.danger {
     state.running = false;
     state.avatarCacheEnabled = false;
     state.wiCacheEnabled = false;
+    invalidateWorldInfoCache();
     stopListeners();
     stopVirtualizer();
     state.presetBoostEnabled = false;
     presetEngine.stop();
     clearTokenizerCache();
     uninstallBlackBoxHooks();
+    removeAllListenerShieldHooks();
     removeEventRegTracker();
     uninstallFetchDispatcher();
     closePanel();
@@ -12643,10 +15241,16 @@ button.lt-btn.danger {
   function boot() {
     ensureStyle();
     syncFetchDispatcher();
-    if (!installEventRegTracker()) {
+    if (!installEventRegTracker("boot")) {
       WIN.setTimeout(() => {
-        if (!state.cleaned) installEventRegTracker();
+        if (!state.cleaned) installEventRegTracker("boot");
       }, 1500);
+    }
+    if (state.shieldRules.length > 0) {
+      ensureListenerShieldGuard();
+      WIN.setTimeout(() => {
+        if (!state.cleaned && state.shieldRules.length > 0) ensureListenerShieldGuard();
+      }, 2000);
     }
     checkPreviousCrashOnBoot();
     if (state.blackboxEnabled) {
@@ -12673,6 +15277,15 @@ button.lt-btn.danger {
     if (regexShield) {
       regexShield.onChange(() => {
         updateRegexShieldUi();
+        renderBlackholeRadarUi();
+        updateTabBadges();
+        updateMinPill();
+        try { onStateChange?.(); } catch (_) {}
+      });
+    }
+    if (libraryBoost) {
+      libraryBoost.onChange(() => {
+        updateLibraryBoostUi();
         updateTabBadges();
         updateMinPill();
         try { onStateChange?.(); } catch (_) {}
@@ -12711,6 +15324,86 @@ button.lt-btn.danger {
     setVListEnabled,
     setPresetBoostEnabled,
     setBlackBoxEnabled,
+    _lifecycleTestApi: {
+      installEventRegTracker,
+      removeEventRegTracker,
+      getRegTrackerStatus,
+      installBlackBoxHooks,
+      uninstallBlackBoxHooks,
+      beginBlackBoxStreamSession,
+      stopBlackBoxStreamSession,
+      checkPreviousCrashOnBoot,
+      getBlackBoxState,
+      setBlackBoxEnabled,
+      setDeepAttribution: (v) => { forensic.deep = Boolean(v); saveJsonPref(FORENSIC_PREF, { enabled: forensic.deep }); },
+      getDeepAttributionState: () => ({
+        deep: Boolean(forensic.deep),
+        deepHooksInstalled: Boolean(forensic.deepHooksInstalled),
+        activeDeepHookCount: forensic.hooks.length,
+        unrestoredDeepHookRecords: forensic.unrestoredHooks.slice(),
+        deepRestoreReport: { ...forensic.deepRestoreReport },
+        profilerRestoreReport: { ...state.profilerRestoreReport },
+        analyzersCleanupReport: analyzers.getCleanupReport(),
+        analyzersUnrestoredHookRecords: analyzers.getUnrestoredHookRecords(),
+        analyzersSessionStats: analyzers.getSessionStatsSnapshot(),
+        analyzersActiveHookCount: analyzers.getActiveHookCount(),
+        fetchHookActive: Boolean(state.fetchHookActive),
+        fetchRestoreSkipped: Boolean(state.fetchRestoreSkipped),
+      }),
+      startListeners,
+      stopListeners,
+      beginEvidence,
+      discardEvidence,
+      identifyListenerFunction,
+      computeListenerShieldFingerprint,
+      analyzePerformanceBombs,
+      scanLiveChatChangedListeners,
+      applyListenerShieldRules,
+      toggleListenerShieldRule,
+      ensureListenerShieldGuard,
+      removeListenerShieldGuardOnly,
+      restoreShieldHooksByRuleId,
+      removeAllListenerShieldHooks,
+      getShieldState: () => ({
+        rules: state.shieldRules.slice(),
+        statuses: { ...state.shieldRuleStatuses },
+        activeHookCount: state.shieldActiveHooks.length,
+        guardActive: Boolean(state.shieldGuardSub && state.shieldGuardToken?.alive),
+        retiredGuardsCount: state.shieldRetiredGuards.length,
+        lastRestoreReport: { ...state.shieldLastRestoreReport },
+      }),
+      flushBlackBoxPulse,
+      analyzeCrashAutopsy,
+      setWiCacheEnabled,
+      clearWiCacheEntries,
+      invalidateWorldInfoCache,
+      pruneWorldInfoCache,
+      utf8ByteLength,
+      getWiCacheState: () => ({
+        enabled: Boolean(state.wiCacheEnabled),
+        gen: state.wiCacheGen,
+        size: state.wiCacheMap.size,
+        totalBytes: state.wiCacheTotalBytes,
+        inFlightSize: state.wiInFlightMap.size,
+        hitCount: state.wiHitCount,
+        keys: Array.from(state.wiCacheMap.keys()),
+        entries: Array.from(state.wiCacheMap.entries()).map(([k, v]) => ({
+          key: k,
+          name: v.name,
+          byteLength: v.byteLength,
+          text: v.text,
+          expiresAt: v.expiresAt,
+        })),
+      }),
+      scanBlackholes: (opts) => blackholeRadar.scanBlackholes(opts),
+      buildBlackholeMarkdown,
+      buildShieldLiveScanMarkdown,
+      getRegexTrippedAlerts: () => blackholeRadar.getRegexTrippedAlerts(),
+      setBlackholeReportForTest: (rep) => { state.blackholeReport = rep; },
+      getRecoveredCrash: () => state.recoveredCrash,
+      getLastGenHealth: () => state.lastGenHealth,
+      getShieldRules: () => state.shieldRules.slice(),
+    },
     getSummaryState: () => ({
       avatar: state.avatarCacheEnabled,
       wi: state.wiCacheEnabled,
@@ -12720,6 +15413,8 @@ button.lt-btn.danger {
       regex: Boolean(regexShield?.prefs?.enabled),
       uiBoost: Boolean(uiBoost?.prefs?.enabled),
       editorPerf: Boolean(editorPerf?.prefs?.enabled),
+      charPanelBoost: Boolean(libraryBoost?.prefs?.charPanelBoost),
+      wiPanelBoost: Boolean(libraryBoost?.prefs?.wiPanelBoost),
       records: state.records.length,
     }),
   };

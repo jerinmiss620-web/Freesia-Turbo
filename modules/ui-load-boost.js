@@ -1,15 +1,19 @@
-// Freesia Turbo · modules/ui-load-boost.js (v1.2.7)
+// Freesia Turbo · modules/ui-load-boost.js (v1.3.1)
 // 界面与切聊加速模块：
 //   1) 人设头像墙懒加载：覆盖 innerHTML / setAttribute('src') / img.src 三条路径，兼容 User%20Avatars/ 编码与 TLE 抽屉容器；
 //      抽屉折叠时拦截 #user_avatar_block 的 20MB+ 隐藏高清 PNG，借 IntersectionObserver 展开瞬间 1ms 无缝恢复
 //   2) 最近聊天 /api/chats/recent 微任务缓存 + 空闲预热（专治关聊回主页 welcome-screen.js 755ms 卡顿）
-//   3) 背景墙与角色列表渲染隔离（content-visibility: auto + 异步图片解码）
+//   3) 背景墙与角色列表渲染隔离（共享去重图片观察协调器，绝不与大型资源面板加速重复扫描）
+
+import { getSharedPanelImageObserver } from "./panel-image-observer.js";
 
 export function createUiLoadBoost({ settingsStore } = {}) {
   let forcedLayoutReader = null;
   let virtualizerActiveReader = null;
   const WIN = window;
   const DOC = document;
+  const panelImageCoord = getSharedPanelImageObserver(WIN, DOC);
+  const PANEL_IMG_CONSUMER = "uiLoadBoost";
   const STORAGE_KEY = "freesia-turbo-01-opt-ui-boost";
   const BLANK_GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
   const RECENT_CACHE_TTL_MS = 120 * 1000;
@@ -86,6 +90,13 @@ export function createUiLoadBoost({ settingsStore } = {}) {
     visibilityObserver: null,
     observedTarget: null,
     bgObserver: null,
+    bgObservedEl: null,
+    bgPendingNodes: new Set(),
+    bgBatchHandle: null,
+    rmCharObserver: null,
+    rmCharObservedEl: null,
+    rmCharPendingNodes: new Set(),
+    rmCharBatchHandle: null,
     clickAbort: null,
     stEventUnsubs: [],
     bgDeferHook: null, // { bucket, wrappedFn, origFn, index }
@@ -500,41 +511,34 @@ export function createUiLoadBoost({ settingsStore } = {}) {
     state.clickAbort = null;
   }
 
-  function tagPanelImagesLazy(container) {
-    if (!container) return;
-    try {
-      const imgs = container.querySelectorAll("img:not([data-ft-opt-img])");
-      for (let i = 0; i < imgs.length; i++) {
-        const img = imgs[i];
-        img.setAttribute("data-ft-opt-img", "1");
-        if (!img.getAttribute("loading")) img.loading = "lazy";
-        if (!img.getAttribute("decoding")) img.decoding = "async";
-        stats.bgLazyTagged += 1;
-      }
-    } catch (_) {}
+  function disconnectPanelImageObservers() {
+    panelImageCoord.release("bg_menu_content", PANEL_IMG_CONSUMER);
+    panelImageCoord.release("rm_print_characters_block", PANEL_IMG_CONSUMER);
+    state.bgObserver = null;
+    state.bgObservedEl = null;
+    state.rmCharObserver = null;
+    state.rmCharObservedEl = null;
   }
 
   function syncBgPanelOpt() {
-    const active = Boolean(prefs.enabled && prefs.bgPanelOpt);
-    DOC.documentElement?.classList.toggle("ft-ui-panel-opt", active);
+    const active = Boolean(!state.cleaned && prefs.enabled && prefs.bgPanelOpt);
+    DOC.documentElement?.classList?.toggle("ft-ui-panel-opt", active);
 
-    if (state.bgObserver) {
-      try { state.bgObserver.disconnect(); } catch (_) {}
-      state.bgObserver = null;
+    if (!active) {
+      disconnectPanelImageObservers();
+      return;
     }
-    if (!active) return;
 
-    const bgEl = DOC.getElementById("bg_menu_content");
-    const rmEl = DOC.getElementById("rm_print_characters_block");
-    if (bgEl) tagPanelImagesLazy(bgEl);
-    if (rmEl) tagPanelImagesLazy(rmEl);
+    const onTagged = (count) => {
+      if (count > 0) stats.bgLazyTagged += count;
+    };
+    panelImageCoord.acquire("bg_menu_content", PANEL_IMG_CONSUMER, onTagged);
+    panelImageCoord.acquire("rm_print_characters_block", PANEL_IMG_CONSUMER, onTagged);
 
-    if (bgEl && typeof WIN.MutationObserver === "function") {
-      state.bgObserver = new WIN.MutationObserver(() => {
-        tagPanelImagesLazy(bgEl);
-      });
-      state.bgObserver.observe(bgEl, { childList: true });
-    }
+    const bgSt = panelImageCoord.getContainerState("bg_menu_content");
+    const rmSt = panelImageCoord.getContainerState("rm_print_characters_block");
+    state.bgObservedEl = bgSt.observedEl;
+    state.rmCharObservedEl = rmSt.observedEl;
   }
 
   /* ── 背景切换延迟：解除 backgrounds.js 在 CHAT_CHANGED 中 95ms+ 同步样式回流阻塞 ── */
@@ -1436,6 +1440,9 @@ export function createUiLoadBoost({ settingsStore } = {}) {
       if (state.cleaned) return;
       if (state.stEventUnsubs.length === 0) bindSTEvents();
       ensureVisibilityObserver();
+      if (prefs.enabled && prefs.bgPanelOpt) {
+        syncBgPanelOpt();
+      }
       if (!state.styleDedupObserver && prefs.enabled && prefs.styleDedup) {
         syncStyleDedupObserver();
       }
@@ -1463,10 +1470,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
     detachPersonaDrawerWatchers();
     restoreDeferredPersonaImages(DOC);
     DOC.documentElement?.classList.remove("ft-ui-panel-opt");
-    if (state.bgObserver) {
-      try { state.bgObserver.disconnect(); } catch (_) {}
-      state.bgObserver = null;
-    }
+    disconnectPanelImageObservers();
     if (state.styleDedupObserver) {
       try { state.styleDedupObserver.disconnect(); } catch (_) {}
       state.styleDedupObserver = null;
@@ -1510,6 +1514,21 @@ export function createUiLoadBoost({ settingsStore } = {}) {
     handleFetch,
     clearRecentCache,
     restoreDeferredPersonaImages,
+    syncBgPanelOpt,
+    getPanelObserverState: () => {
+      const bgSt = panelImageCoord.getContainerState("bg_menu_content");
+      const rmSt = panelImageCoord.getContainerState("rm_print_characters_block");
+      return {
+        bgObserverActive: bgSt.active,
+        bgObservedEl: bgSt.observedEl,
+        bgConsumers: bgSt.consumers,
+        rmCharObserverActive: rmSt.active,
+        rmCharObservedEl: rmSt.observedEl,
+        rmCharConsumers: rmSt.consumers,
+        rmCharTaggedTotal: rmSt.taggedCount,
+        bgLazyTagged: stats.bgLazyTagged,
+      };
+    },
     ensureBgDeferHook,
     ensureDeferredHooks,
     dedupChatStyles,

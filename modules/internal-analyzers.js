@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/internal-analyzers.js (v1.2.7)
+// Freesia Turbo · modules/internal-analyzers.js (v1.2.8)
 // 统一时间轴三路内部分析器：
 //   A. 聊天加载分析器 (chatLoad) — IndexedDB(waitMs + 真实业务回调 + 回调后微任务/任务排空) / LocalForage(createInstance/config/getItem + 定向 Promise 链追踪，零全局 Promise 包装) / JSON解析 / 消息DOM创建 / 图片加载解码 / CHAT_CHANGED(排队/同步/异步分离)
 //   B. 虚拟化分析器   (virtualizer) — 仅在深度归因开启时激活，纯时间与计数埋点，零算法干预，结束自动撤销
@@ -161,6 +161,22 @@ export function createInternalAnalyzers({
 
   let session = null;
   let deepHooks = [];
+  let deepSessionGen = 0;
+  let activeHookToken = null;
+  const unrestoredHookRecords = [];
+  let lastCleanupReport = { restoredCount: 0, skippedThirdParty: [], totalRetiredUnrestored: 0 };
+
+  function isTokenActive(token) {
+    return Boolean(
+      token &&
+      token.alive &&
+      session &&
+      session === token.session &&
+      session.active &&
+      session.deep &&
+      session.gen === token.gen
+    );
+  }
   let imgAbort = null;
   let paintObserver = null;
   let frameRafId = null;
@@ -232,6 +248,7 @@ export function createInternalAnalyzers({
 
   function makeEmptySession(t0, deep) {
     return {
+      gen: ++deepSessionGen,
       active: true,
       deep: Boolean(deep),
       t0,
@@ -478,39 +495,39 @@ export function createInternalAnalyzers({
      § 安全原型钩子工具（支持原型继承属性隔离定义与 100% 精准还原）
   ══════════════════════════════════════════════════════════════════ */
 
-  function hookMethod(obj, key, wrapperFactory, allowInherited = false) {
+  function hookMethod(obj, key, wrapperFactory, allowInherited = false, token = activeHookToken) {
     if (!obj) return false;
     try {
       const ownDesc = Object.getOwnPropertyDescriptor(obj, key);
       if (ownDesc) {
         if (!ownDesc.configurable || typeof ownDesc.value !== "function") return false;
-        const wrapped = wrapperFactory(ownDesc.value);
+        const wrapped = wrapperFactory(ownDesc.value, token);
         const next = { ...ownDesc, value: wrapped };
         Object.defineProperty(obj, key, next);
-        deepHooks.push({ obj, key, desc: ownDesc, next, isAccessor: false, wasOwn: true });
+        deepHooks.push({ obj, key, desc: ownDesc, next, isAccessor: false, wasOwn: true, gen: token?.gen || 0, token });
         return true;
       }
       if (!allowInherited) return false;
       const inheritedFn = obj[key];
       if (typeof inheritedFn !== "function") return false;
-      const wrapped = wrapperFactory(inheritedFn);
+      const wrapped = wrapperFactory(inheritedFn, token);
       const next = { configurable: true, writable: true, enumerable: false, value: wrapped };
       Object.defineProperty(obj, key, next);
-      deepHooks.push({ obj, key, desc: null, next, isAccessor: false, wasOwn: false });
+      deepHooks.push({ obj, key, desc: null, next, isAccessor: false, wasOwn: false, gen: token?.gen || 0, token });
       return true;
     } catch (_) {
       return false;
     }
   }
 
-  function hookAccessor(obj, key, accessorFactory) {
+  function hookAccessor(obj, key, accessorFactory, token = activeHookToken) {
     if (!obj) return false;
     try {
       const desc = Object.getOwnPropertyDescriptor(obj, key);
       if (!desc || !desc.configurable || (typeof desc.get !== "function" && typeof desc.set !== "function")) {
         return false;
       }
-      const patched = accessorFactory(desc);
+      const patched = accessorFactory(desc, token);
       if (!patched) return false;
       const next = {
         configurable: true,
@@ -519,7 +536,7 @@ export function createInternalAnalyzers({
         set: patched.set || desc.set,
       };
       Object.defineProperty(obj, key, next);
-      deepHooks.push({ obj, key, desc, next, isAccessor: true, wasOwn: true });
+      deepHooks.push({ obj, key, desc, next, isAccessor: true, wasOwn: true, gen: token?.gen || 0, token });
       return true;
     } catch (_) {
       return false;
@@ -718,11 +735,11 @@ export function createInternalAnalyzers({
     });
   }
 
-  function installLocalForageHooks() {
-    if (!session || !session.deep) return;
+  function installLocalForageHooks(token) {
+    if (!isTokenActive(token)) return;
     const lf = win.localforage;
     if (!lf || typeof lf !== "object") {
-      session.localForage.status = "not-found";
+      token.session.localForage.status = "not-found";
       return;
     }
 
@@ -730,17 +747,18 @@ export function createInternalAnalyzers({
     const installed = [];
 
     // 记录默认 localforage 实例配置
-    ensureLfInstanceRecord(lf, session, false, null);
+    ensureLfInstanceRecord(lf, token.session, false, null);
 
     const wrapCreateInstance = (origCreate) => function (...args) {
       const inst = origCreate.apply(this, args);
-      if (session && session.active && session.deep && inst) {
+      if (isTokenActive(token) && inst) {
+        const curSess = token.session;
         try {
           const tp0 = now();
           const st = evidenceStack().slice(0, 10);
-          session.probeCostMs += now() - tp0;
+          curSess.probeCostMs += now() - tp0;
           const opt = args[0] && typeof args[0] === "object" ? args[0] : {};
-          const rec = ensureLfInstanceRecord(inst, session, true, st);
+          const rec = ensureLfInstanceRecord(inst, curSess, true, st);
           if (rec) {
             if (!rec.dbName && opt.name) rec.dbName = String(opt.name);
             if (!rec.storeName && opt.storeName) rec.storeName = String(opt.storeName);
@@ -753,17 +771,18 @@ export function createInternalAnalyzers({
 
     const wrapConfig = (origConfig) => function (...args) {
       const res = origConfig.apply(this, args);
-      if (session && session.active && session.deep) {
+      if (isTokenActive(token)) {
+        const curSess = token.session;
         try {
           const tp0 = now();
           const st = evidenceStack().slice(0, 8);
           const loc = classifyStackLocation(st);
-          session.probeCostMs += now() - tp0;
-          const rec = ensureLfInstanceRecord(this, session, false, null);
+          curSess.probeCostMs += now() - tp0;
+          const rec = ensureLfInstanceRecord(this, curSess, false, null);
           if (rec) rec.configCalls += 1;
           const opt = args[0] && typeof args[0] === "object" ? args[0] : {};
-          if (session.localForage.configCalls.length < 60) {
-            session.localForage.configCalls.push({
+          if (curSess.localForage.configCalls.length < 60) {
+            curSess.localForage.configCalls.push({
               startAt: now(),
               instanceId: rec?.id || "",
               dbName: String(opt.name || rec?.dbName || ""),
@@ -780,10 +799,10 @@ export function createInternalAnalyzers({
     };
 
     const wrapGetItem = (origGetItem) => function (key, callback, ...rest) {
-      if (!session || !session.active || !session.deep) {
+      if (!isTokenActive(token)) {
         return origGetItem.apply(this, arguments);
       }
-      const curSess = session;
+      const curSess = token.session;
       const tCall0 = now();
       const tp0 = now();
       const callStack = evidenceStack().slice(0, 10);
@@ -878,14 +897,18 @@ export function createInternalAnalyzers({
     removeDeepAnalyzerHooks();
     if (!session || !session.deep) return;
 
+    const token = { gen: session.gen, session, alive: true };
+    activeHookToken = token;
+
     idbReqMeta = new WeakMap();
     idbPropOrig = new WeakMap();
     idbListenerWrappers = new WeakMap();
     lfInstanceMeta = new WeakMap();
 
-    // 1. JSON.parse 探针
+    // 1. JSON.parse 探针（强绑定本轮 session generation，旧轮次结束后永久直通失效）
     hookMethod(win.JSON, "parse", (origParse) => function (...args) {
-      if (!session || !session.active || !session.deep) return origParse.apply(this, args);
+      if (!isTokenActive(token)) return origParse.apply(this, args);
+      const curSess = token.session;
       const raw = args[0];
       const byteLen = typeof raw === "string" ? raw.length : 0;
       const t0 = now();
@@ -893,7 +916,7 @@ export function createInternalAnalyzers({
         return origParse.apply(this, args);
       } finally {
         const dur = now() - t0;
-        const jp = session.jsonParse;
+        const jp = curSess.jsonParse;
         jp.calls += 1;
         jp.totalBytes += byteLen;
         jp.totalMs += dur;
@@ -903,14 +926,14 @@ export function createInternalAnalyzers({
           if (jp.entries.length < 150) {
             const tp0 = now();
             const st = dur >= 2 || byteLen >= 65536 ? evidenceStack().slice(0, 8) : [];
-            session.probeCostMs += now() - tp0;
+            curSess.probeCostMs += now() - tp0;
             jp.entries.push({ startAt: t0, durationMs: dur, bytes: byteLen, stack: st });
           } else {
             jp.dropped += 1;
           }
         }
       }
-    });
+    }, false, token);
 
     // 2. IndexedDB 深度归因（严格修正微任务测量顺序：在业务回调 return 之后入队微任务 + 宏任务边界）
     const idbCaps = session.idb.trackingCapabilities;
@@ -922,7 +945,7 @@ export function createInternalAnalyzers({
 
       const wrapped = function (...evArgs) {
         const curSess = meta.sess;
-        if (!curSess || !curSess.active) {
+        if (!isTokenActive(token) || curSess !== token.session) {
           return isObjectListener
             ? origHandler.handleEvent.apply(origHandler, evArgs)
             : origHandler.apply(this, evArgs);
@@ -1012,8 +1035,11 @@ export function createInternalAnalyzers({
               return origDesc.get ? origDesc.get.call(this) : null;
             },
             set(fn) {
+              if (!isTokenActive(token)) {
+                return origDesc.set.call(this, fn);
+              }
               const meta = idbReqMeta.get(this);
-              if (!meta || !meta.sess?.active || typeof fn !== "function") {
+              if (!meta || meta.sess !== token.session || !meta.sess?.active || typeof fn !== "function") {
                 const saved = idbPropOrig.get(this);
                 if (saved) delete saved[propName];
                 return origDesc.set.call(this, fn);
@@ -1049,16 +1075,14 @@ export function createInternalAnalyzers({
         "addEventListener",
         (origAdd) => function (type, listener, options) {
           if (
-            !session ||
-            !session.active ||
-            !session.deep ||
+            !isTokenActive(token) ||
             (type !== "success" && type !== "error") ||
             !listener
           ) {
             return origAdd.call(this, type, listener, options);
           }
           const meta = idbReqMeta.get(this);
-          if (!meta || !meta.sess?.active || listener.__ftIdbPassiveProbe) {
+          if (!meta || meta.sess !== token.session || !meta.sess?.active || listener.__ftIdbPassiveProbe) {
             return origAdd.call(this, type, listener, options);
           }
           const isFn = typeof listener === "function";
@@ -1115,11 +1139,11 @@ export function createInternalAnalyzers({
 
     const wrapIdbRead = (opName) => (origFn) => function (...args) {
       const req = origFn.apply(this, args);
-      if (!session || !session.active || !session.deep || !req || typeof req.addEventListener !== "function") {
+      if (!isTokenActive(token) || !req || typeof req.addEventListener !== "function") {
         return req;
       }
       try {
-        const curSess = session;
+        const curSess = token.session;
         const tStart = now();
         let storeName = "";
         let dbName = "";
@@ -1197,13 +1221,13 @@ export function createInternalAnalyzers({
     }
 
     // 3. 定向 LocalForage 实例 & getItem Promise 链追踪
-    installLocalForageHooks();
+    installLocalForageHooks(token);
 
     // 4. 图片解码探针
     if (win.HTMLImageElement?.prototype) {
       hookMethod(win.HTMLImageElement.prototype, "decode", (origDecode) => function (...args) {
-        if (!session || !session.active || !session.deep) return origDecode.apply(this, args);
-        const curSess = session;
+        if (!isTokenActive(token)) return origDecode.apply(this, args);
+        const curSess = token.session;
         const t0 = now();
         const src = evidenceUrl(this?.currentSrc || this?.src || "");
         curSess.images.decodeCalls += 1;
@@ -1249,13 +1273,14 @@ export function createInternalAnalyzers({
       imgAbort = new win.AbortController();
       const sig = { capture: true, passive: true, signal: imgAbort.signal };
       const onImgDone = (ok) => (e) => {
-        if (!session || !session.active) return;
+        if (!isTokenActive(token)) return;
+        const curSess = token.session;
         const t = e.target;
         if (!t || t.nodeType !== 1 || t.tagName !== "IMG") return;
-        if (ok) session.images.domLoadedCount += 1;
-        else session.images.domErrorCount += 1;
-        if (session.images.domLoadEntries.length < 120) {
-          session.images.domLoadEntries.push({
+        if (ok) curSess.images.domLoadedCount += 1;
+        else curSess.images.domErrorCount += 1;
+        if (curSess.images.domLoadEntries.length < 120) {
+          curSess.images.domLoadEntries.push({
             at: now(),
             ok,
             src: evidenceUrl(t.currentSrc || t.src || ""),
@@ -1270,23 +1295,46 @@ export function createInternalAnalyzers({
   }
 
   function removeDeepAnalyzerHooks() {
+    if (activeHookToken) {
+      activeHookToken.alive = false;
+      activeHookToken = null;
+    }
+    const skippedThirdParty = [];
+    let restoredCount = 0;
     for (let i = deepHooks.length - 1; i >= 0; i--) {
-      const { obj, key, desc, next, isAccessor, wasOwn } = deepHooks[i];
+      const h = deepHooks[i];
+      if (h.token) h.token.alive = false;
+      const { obj, key, desc, next, isAccessor, wasOwn, gen } = h;
       try {
         const cur = Object.getOwnPropertyDescriptor(obj, key);
         if (!cur) continue;
         const matches = isAccessor
           ? cur.get === next.get && cur.set === next.set
           : cur.value === next.value;
-        if (!matches) continue;
+        if (!matches) {
+          const rec = { key, gen, reason: "third-party-wrapper-detected", retiredAt: Date.now() };
+          skippedThirdParty.push(rec);
+          unrestoredHookRecords.push(rec);
+          continue;
+        }
         if (wasOwn && desc) {
           Object.defineProperty(obj, key, desc);
         } else {
           delete obj[key];
         }
-      } catch (_) {}
+        restoredCount += 1;
+      } catch (_) {
+        const rec = { key, gen, reason: "restore-error", retiredAt: Date.now() };
+        skippedThirdParty.push(rec);
+        unrestoredHookRecords.push(rec);
+      }
     }
     deepHooks = [];
+    lastCleanupReport = {
+      restoredCount,
+      skippedThirdParty,
+      totalRetiredUnrestored: unrestoredHookRecords.length,
+    };
     if (imgAbort) {
       try { imgAbort.abort(); } catch (_) {}
       imgAbort = null;
@@ -1351,8 +1399,9 @@ export function createInternalAnalyzers({
      § 零重入 DOM / STYLE / Forced Reflow 深度操作采集
   ══════════════════════════════════════════════════════════════════ */
 
-  function onDeepDomOp(label, startAt, durationMs, target, argNodes = null, receiverNode = null) {
+  function onDeepDomOp(label, startAt, durationMs, target, argNodes = null, receiverNode = null, expectedGen = null) {
     if (inDomOpProbe || !session || !session.active || !session.deep) return;
+    if (expectedGen !== null && session.gen !== expectedGen) return;
     inDomOpProbe = true;
     try {
       // 1. STYLE 注入与修改（排除纯读取 style.textContent:get，使用原生 getter 防重入死循环！）
@@ -2414,6 +2463,10 @@ export function createInternalAnalyzers({
         styleRecalc: s.styleRecalcOps.dropped,
         forensic: forensicEvidence?.dropped || {},
       },
+      cleanupReport: {
+        restoredCount: lastCleanupReport.restoredCount,
+        skippedThirdParty: lastCleanupReport.skippedThirdParty.slice(),
+      },
       timingSemantics: {
         noNestedDoubleCount: true,
         waitVsCpuVsAsyncSeparated: true,
@@ -2451,6 +2504,30 @@ export function createInternalAnalyzers({
     onDeepDomOp,
     finalizeSession,
     getCurrentForcedLayoutMs: () => (session ? session.forcedReflow.totalMs : null),
+    getCleanupReport: () => ({
+      restoredCount: lastCleanupReport.restoredCount,
+      skippedThirdParty: lastCleanupReport.skippedThirdParty.slice(),
+      totalRetiredUnrestored: unrestoredHookRecords.length,
+    }),
+    getUnrestoredHookRecords: () => unrestoredHookRecords.slice(),
+    getCurrentSessionGen: () => (session ? session.gen : null),
+    getSessionStatsSnapshot: () => {
+      if (!session) return null;
+      return {
+        gen: session.gen,
+        active: Boolean(session.active),
+        deep: Boolean(session.deep),
+        jsonParseCalls: session.jsonParse.calls,
+        idbCalls: session.idb.calls,
+        localForageGetItemCalls: session.localForage.getItemCalls,
+        imageDecodeCalls: session.images.decodeCalls,
+        domLoadedCount: session.images.domLoadedCount,
+        domErrorCount: session.images.domErrorCount,
+        domStyleOps: session.domOps.styleOps,
+        forcedReflowCalls: session.forcedReflow.calls,
+      };
+    },
+    getActiveHookCount: () => deepHooks.length,
     isActive: () => Boolean(session && session.active),
   };
 }

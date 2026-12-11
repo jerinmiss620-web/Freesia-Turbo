@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-10T22:50:00Z",
+  "policy": "仅当脚本实际源码 UTF-8 字节的 SHA-256 与记录完全一致时生效；不允许仅凭脚本名称永久豁免。若源码发生任何变化，原已核验记录自动失效并重新进入完整检测与待核验流程。",
+  "records": [
+    {
+      "scriptName": "Freesia Regex Manager · 正则侠 v1.4.1",
+      "version": "1.4.1",
+      "sha256": "56877ab53ccc6e7dbfff6bd296f090db8feecbc0178b43dc51d1817527bc57de",
+      "conclusion": "verified_normal",
+      "conclusionLabel": "已核验正常（无明显性能负担）",
+      "basis": "经 Gemini 独立源码核验：1) 菜单挂载观察器 this.menuObserver 监听 doc.body 仅等待 #extensionsMenu 挂载完成后立即 disconnect()，并带有 15s 超时自动断开兜底；2) 主题同步观察器仅监听 documentElement/body 自身 style/class 属性，未启用 subtree: true；3) CHAT_CHANGED 等事件订阅仅在管理窗口可见 (this.window.visible) 时经 180ms 防抖刷新面板，未执行全聊扫描或热路径 DOM 重写；4) backdrop-filter 均为 none，无常驻 setInterval 轮询。",
+      "verifiedAt": "2026-12-10T21:38:00Z",
+      "scope": "仅适用于 Freesia Regex Manager · 正则侠 v1.4.1 且实际源码 SHA-256 完全匹配的版本；源码变更后自动重新进入待核验与完整检测流程。"
+    },
+    {
+      "scriptName": "正则管理 · 原生界面版 v2.10",
+      "version": "2.10",
+      "sha256": "038a491bc4cc175d4a2af7159644b54de06a6dafe27e3701dbc59bb340e10453",
+      "conclusion": "verified_normal",
+      "conclusionLabel": "已核验正常（无明显性能负担）",
+      "basis": "经 Gemini 独立源码核验：1) 启动期状态提示 watcher 仅用于等待 #regex_container 出现，初始化完成后在 finishStatus() 立即 disconnect()；2) 常驻 observer 虽监听 document.body(subtree:true)，但回调严格过滤仅与 #regex_container 相关的 DOM 变更（排除自身 UI 及聊天区变动），经 100ms 防抖调度 renderExisting() 并在渲染前主动 disconnect() 防重入，卸载时完整清理；3) 不监听 CHAT_CHANGED（仅手动修改数据且无活动聊天时 emit），无常驻 setInterval 与毛玻璃开销。",
+      "verifiedAt": "2026-12-10T21:38:00Z",
+      "scope": "仅适用于 正则管理 · 原生界面版 v2.10 且实际源码 SHA-256 完全匹配的版本；源码变更后自动重新进入待核验与完整检测流程。"
+    },
+    {
+      "scriptName": "Freesia CSS Editor · CodeMirror 6 文档页签版",
+      "version": "CodeMirror 6 文档页签版",
+      "sha256": "943c29626cb47687f372709c2195dc43dad58fcc4480ba54147113c5980aebae",
+      "conclusion": "verified_normal",
+      "conclusionLabel": "已核验正常（无明显性能负担）",
+      "basis": "经 Gemini 独立源码核验：1) 唯一 setInterval(..., 50) 来自 CodeMirror 6 内置拖选边缘自动滚屏 setScrollSpeed()，仅在鼠标按住拖选滑出编辑器边界时临时启动，松手或离开边缘立即 clearInterval()，常态零运行；2) 菜单挂载观察器在挂载 #extensionsMenu 后立即 disconnect() 并带 10s 超时兜底；3) 样式同步观察器仅监听 head 并过滤 #custom-style；4) 不监听 CHAT_CHANGED，无常驻毛玻璃开销。",
+      "verifiedAt": "2026-12-10T22:50:00Z",
+      "scope": "仅适用于 Freesia CSS Editor · CodeMirror 6 文档页签版 且实际源码 SHA-256 完全匹配的版本；源码变更后自动重新进入待核验与完整检测流程。"
+    }
+  ]
+}

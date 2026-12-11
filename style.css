@@ -1,29 +1,4 @@
-/* Freesia Turbo · 加速侠 v1.2.7 — 原生扩展主样式（实色主题融合 · 零毛玻璃 · 字号≥12px） */
-
-#freesia-turbo-fab {
-  position: fixed;
-  right: 18px;
-  bottom: 186px;
-  z-index: 1800;
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  border: 1px solid var(--SmartThemeBorderColor, rgba(127, 127, 127, .45));
-  background: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
-  color: var(--SmartThemeBodyColor, #f4f4f5);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, .28);
-  cursor: pointer;
-  font-family: var(--mainFontFamily, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif);
-  font-size: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-}
-
-#freesia-turbo-fab:hover {
-  border-color: var(--SmartThemeQuoteColor, #4a76a8);
-}
+/* Freesia Turbo · 加速侠 v1.3.13 — 原生扩展主样式（实色主题融合 · 零毛玻璃 · 字号≥12px） */
 
 #freesia-turbo-batch-bar {
   position: fixed;
@@ -111,19 +86,79 @@ html.ft-regex-list-opt #saved_preset_scripts > .regex-script-label.ui-sortable-h
   line-height: 1.45;
 }
 
-/* 界面与切聊加速：背景墙、角色列表与人设抽屉渲染隔离（零毛玻璃） */
+/* 界面与切聊加速：背景墙与人设抽屉渲染隔离（零毛玻璃） */
 html.ft-ui-panel-opt #bg_menu_content,
-html.ft-ui-panel-opt #rm_print_characters_block,
 html.ft-ui-panel-opt #user_avatar_block {
   contain: layout style;
   overflow-anchor: none;
 }
 
 html.ft-ui-panel-opt #bg_menu_content .bg_example,
-html.ft-ui-panel-opt #rm_print_characters_block .character_select,
-html.ft-ui-panel-opt #rm_print_characters_block .group_select,
 html.ft-ui-panel-opt #user_avatar_block .avatar_container {
   content-visibility: auto;
   contain-intrinsic-size: auto 84px;
   contain: layout style;
+}
+
+/* 原有界面加速的角色列表规则：仅在未开启「角色卡管理面板加速」时生效，避免与新动态行高规则互相覆盖冲突 */
+html.ft-ui-panel-opt:not(.ft-char-lib-opt) #rm_print_characters_block {
+  contain: layout style;
+  overflow-anchor: none;
+}
+
+html.ft-ui-panel-opt:not(.ft-char-lib-opt) #rm_print_characters_block .character_select,
+html.ft-ui-panel-opt:not(.ft-char-lib-opt) #rm_print_characters_block .group_select {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 84px;
+  contain: layout style;
+}
+
+/* 大型资源库面板加速：角色卡管理面板（独立开关 · 角色卡与分组分别使用独立动态行高变量） */
+html.ft-char-lib-opt #rm_print_characters_block {
+  contain: layout style;
+  overflow-anchor: none;
+}
+
+html.ft-char-lib-opt #rm_print_characters_block .character_select {
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--ft-char-item-h, 84px);
+  contain: layout style;
+}
+
+html.ft-char-lib-opt #rm_print_characters_block .group_select {
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--ft-group-item-h, 84px);
+  contain: layout style;
+}
+
+/* 角色卡与分组的拖拽/多选/焦点保护（两套规则均严格豁免） */
+html:is(.ft-ui-panel-opt, .ft-char-lib-opt) #rm_print_characters_block .character_select.ui-sortable-helper,
+html:is(.ft-ui-panel-opt, .ft-char-lib-opt) #rm_print_characters_block .character_select.ui-sortable-placeholder,
+html:is(.ft-ui-panel-opt, .ft-char-lib-opt) #rm_print_characters_block .character_select:focus-within,
+html:is(.ft-ui-panel-opt, .ft-char-lib-opt) #rm_print_characters_block .character_select.selected,
+html:is(.ft-ui-panel-opt, .ft-char-lib-opt) #rm_print_characters_block .group_select.ui-sortable-helper,
+html:is(.ft-ui-panel-opt, .ft-char-lib-opt) #rm_print_characters_block .group_select.ui-sortable-placeholder,
+html:is(.ft-ui-panel-opt, .ft-char-lib-opt) #rm_print_characters_block .group_select:focus-within,
+html:is(.ft-ui-panel-opt, .ft-char-lib-opt) #rm_print_characters_block .group_select.selected {
+  content-visibility: visible !important;
+  contain: none !important;
+}
+
+/* 大型资源库面板加速：世界书管理面板（独立默认关闭开关 · 仅隔离折叠条目，展开/Select2/聚焦全豁免） */
+html.ft-wi-lib-opt #world_popup_entries_list {
+  contain: layout style;
+  overflow-anchor: none;
+}
+
+html.ft-wi-lib-opt #world_popup_entries_list > .world_entry {
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--ft-wi-entry-h, 52px);
+  contain: layout style;
+}
+
+html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.open,
+html.ft-wi-lib-opt #world_popup_entries_list > .world_entry:focus-within,
+html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
+  content-visibility: visible !important;
+  contain: none !important;
 }

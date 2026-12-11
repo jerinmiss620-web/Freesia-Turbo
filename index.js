@@ -1,12 +1,13 @@
-// Freesia Turbo · 加速侠 (v1.0.0) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.3.13) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
+import { createLibraryPanelBoost } from "./modules/library-panel-boost.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
 
 const EXT_KEY = "freesia_turbo";
-const VERSION = "1.2.7";
-const FAB_ID = "freesia-turbo-fab";
+const VERSION = "1.3.13";
+const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
 
@@ -69,31 +70,20 @@ let suite = null;
 let regexShield = null;
 let uiBoost = null;
 let editorPerf = null;
+let libraryBoost = null;
 
-function isFabVisible() {
-  const v = settingsStore.get("uiShowFab");
-  return v === undefined ? true : Boolean(v);
-}
-
-function syncFabVisibility() {
-  let fab = document.getElementById(FAB_ID);
-  if (isFabVisible()) {
-    if (!fab) {
-      fab = document.createElement("button");
-      fab.id = FAB_ID;
-      fab.type = "button";
-      fab.title = "打开 Freesia Turbo · 加速侠";
-      fab.textContent = "⚡";
-      fab.addEventListener("click", () => suite?.togglePanel());
-      document.body.appendChild(fab);
-    }
-    fab.style.display = "flex";
-  } else if (fab) {
-    fab.style.display = "none";
-  }
-}
+// 当前扩展实例的入口生命周期。destroy 后，任何排队中的 UI 初始化任务都必须失效。
+let instanceDestroyed = false;
+let uiRetryTimer = null;
+let uiMountGeneration = 0;
+let domReadyHandler = null;
+let appReadyEventSource = null;
+let appReadyEventName = null;
+let appReadyHandler = null;
+let appReadyUnsubscribe = null;
 
 function mountExtensionsMenuEntry() {
+  if (instanceDestroyed) return false;
   if (document.getElementById(MENU_ITEM_ID)) return true;
   const menu = document.getElementById("extensionsMenu");
   if (!menu) return false;
@@ -122,18 +112,32 @@ function syncSettingsDrawer() {
   setChk(".ft-d-regex", st.regex);
   setChk(".ft-d-uiboost", st.uiBoost);
   setChk(".ft-d-editor", st.editorPerf);
-  setChk(".ft-d-fab", isFabVisible());
+  setChk(".ft-d-lib-char", st.charPanelBoost);
+  setChk(".ft-d-lib-wi", st.wiPanelBoost);
+  setChk(".ft-d-blackbox", st.blackbox);
 
-  const onCount = [st.avatar, st.wi, st.vlist, st.preset, st.regex, st.uiBoost, st.editorPerf].filter(Boolean).length;
+  const onCount = [
+    st.avatar,
+    st.wi,
+    st.vlist,
+    st.preset,
+    st.regex,
+    st.uiBoost,
+    st.editorPerf,
+    st.charPanelBoost,
+    st.wiPanelBoost,
+  ].filter(Boolean).length;
   const statusEl = drawer.querySelector(".ft-drawer-status");
   if (statusEl) {
     const rxSnap = regexShield?.getUiSnapshot?.();
     const wasmTag = rxSnap?.wasmReady ? " · 🦀WASM就绪" : "";
-    statusEl.textContent = `已启用 ${onCount}/7 项性能加速${wasmTag} · 测速记录 ${st.records} 条`;
+    const bbTag = st.blackbox ? " · 🛫崩溃监测中" : "";
+    statusEl.textContent = `已启用 ${onCount}/9 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
   }
 }
 
 function mountExtensionsSettingsDrawer() {
+  if (instanceDestroyed) return false;
   if (document.getElementById(DRAWER_ID)) {
     syncSettingsDrawer();
     return true;
@@ -165,8 +169,9 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死与加速盾（含开关合并）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊加速（人设懒加载 · 近聊缓存 · 背景延迟）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-editor"><span>📝 大文本编辑器防卡顿（≥16KB 禁折行/拼检）</span></label>
-          <hr>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-fab"><span>显示右下角 ⚡ 快捷悬浮按钮</span></label>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-lib-char"><span>🃏 角色卡管理面板加速（大型资源库懒加载 · 渲染隔离）</span></label>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-lib-wi"><span>📖 世界书管理面板加速（折叠隔离 · 大库快速筛选）</span></label>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-blackbox"><span>🛫 流式崩溃监测（极轻量 · 仅抓凶手）</span></label>
         </div>
       </div>
     </div>
@@ -181,30 +186,85 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-regex")?.addEventListener("change", (e) => regexShield?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-uiboost")?.addEventListener("change", (e) => uiBoost?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-editor")?.addEventListener("change", (e) => editorPerf?.setEnabled(e.currentTarget.checked));
-  wrap.querySelector(".ft-d-fab")?.addEventListener("change", (e) => {
-    settingsStore.set("uiShowFab", Boolean(e.currentTarget.checked));
-    syncFabVisibility();
-  });
+  wrap.querySelector(".ft-d-lib-char")?.addEventListener("change", (e) => libraryBoost?.setPref("charPanelBoost", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-lib-wi")?.addEventListener("change", (e) => libraryBoost?.setPref("wiPanelBoost", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-blackbox")?.addEventListener("change", (e) => suite?.setBlackBoxEnabled(e.currentTarget.checked));
 
   syncSettingsDrawer();
   return true;
 }
 
 function mountUiWithRetry() {
-  syncFabVisibility();
+  if (instanceDestroyed) return;
+  document.getElementById(LEGACY_FAB_ID)?.remove();
+  if (uiRetryTimer !== null) {
+    window.clearTimeout(uiRetryTimer);
+    uiRetryTimer = null;
+  }
+  const generation = ++uiMountGeneration;
   let tries = 0;
   const tick = () => {
+    if (instanceDestroyed || generation !== uiMountGeneration) return;
     const okMenu = mountExtensionsMenuEntry();
     const okDrawer = mountExtensionsSettingsDrawer();
     settingsStore.syncPendingToExtensionSettings();
     if ((!okMenu || !okDrawer) && ++tries < 25) {
-      window.setTimeout(tick, 400);
+      uiRetryTimer = window.setTimeout(() => {
+        uiRetryTimer = null;
+        tick();
+      }, 400);
     }
   };
   tick();
 }
 
+function removeAppReadyListener() {
+  if (typeof appReadyUnsubscribe === "function") {
+    try { appReadyUnsubscribe(); } catch (_) {}
+    appReadyUnsubscribe = null;
+  } else if (appReadyEventSource && appReadyEventName && appReadyHandler) {
+    const removeFn = appReadyEventSource.removeListener || appReadyEventSource.off;
+    if (typeof removeFn === "function") {
+      try { removeFn.call(appReadyEventSource, appReadyEventName, appReadyHandler); } catch (_) {}
+    }
+  }
+  appReadyEventSource = null;
+  appReadyEventName = null;
+  appReadyHandler = null;
+}
+
+function destroyInstance() {
+  if (instanceDestroyed) return;
+  instanceDestroyed = true;
+  uiMountGeneration += 1;
+
+  if (uiRetryTimer !== null) {
+    window.clearTimeout(uiRetryTimer);
+    uiRetryTimer = null;
+  }
+  if (domReadyHandler) {
+    document.removeEventListener("DOMContentLoaded", domReadyHandler);
+    domReadyHandler = null;
+  }
+  removeAppReadyListener();
+
+  const cleanup = (fn) => {
+    try { fn?.(); } catch (error) {
+      console.warn("[Freesia Turbo] 子系统清理异常：", error);
+    }
+  };
+  cleanup(() => libraryBoost?.destroy());
+  cleanup(() => editorPerf?.destroy());
+  cleanup(() => uiBoost?.destroy());
+  cleanup(() => regexShield?.destroy());
+  cleanup(() => suite?.cleanup());
+  cleanup(() => document.getElementById(LEGACY_FAB_ID)?.remove());
+  cleanup(() => document.getElementById(MENU_ITEM_ID)?.remove());
+  cleanup(() => document.getElementById(DRAWER_ID)?.remove());
+}
+
 async function main() {
+  if (instanceDestroyed) return;
   if (window.FreesiaTurbo && typeof window.FreesiaTurbo.destroy === "function") {
     try { window.FreesiaTurbo.destroy(); } catch (_) {}
   }
@@ -216,55 +276,59 @@ async function main() {
 
   uiBoost = createUiLoadBoost({ settingsStore });
   editorPerf = createEditorPerformanceController({ settingsStore });
+  libraryBoost = createLibraryPanelBoost({ settingsStore });
 
   suite = createTurboSuite({
     regexShield,
     uiBoost,
     editorPerf,
+    libraryBoost,
     settingsStore,
     onStateChange: syncSettingsDrawer,
   });
 
-  // 尽早挂载网络、界面懒加载、大文本编辑防护与正则拦截层，不错过启动后的早期请求
   uiBoost.boot();
   editorPerf.boot();
+  libraryBoost.boot();
   suite.boot();
   void regexShield.boot();
 
   const ctx = getSTContext();
   const appReadyEv = ctx?.event_types?.APP_READY || "app_ready";
   if (ctx?.eventSource?.on) {
-    ctx.eventSource.on(appReadyEv, () => {
+    appReadyEventSource = ctx.eventSource;
+    appReadyEventName = appReadyEv;
+    appReadyHandler = () => {
+      if (instanceDestroyed) return;
       settingsStore.syncPendingToExtensionSettings();
       uiBoost?.ensureDeferredHooks?.({ silentFallback: false });
       mountUiWithRetry();
-    });
+    };
+    const unsubscribe = ctx.eventSource.on(appReadyEv, appReadyHandler);
+    if (typeof unsubscribe === "function") appReadyUnsubscribe = unsubscribe;
   }
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", mountUiWithRetry, { once: true });
+    domReadyHandler = () => {
+      domReadyHandler = null;
+      mountUiWithRetry();
+    };
+    document.addEventListener("DOMContentLoaded", domReadyHandler, { once: true });
   } else {
     mountUiWithRetry();
   }
 
   window.FreesiaTurbo = {
     version: VERSION,
-    open: () => suite?.openPanel(),
-    close: () => suite?.closePanel(),
-    toggle: () => suite?.togglePanel(),
+    open: () => instanceDestroyed ? false : suite?.openPanel(),
+    close: () => instanceDestroyed ? false : suite?.closePanel(),
+    toggle: () => instanceDestroyed ? false : suite?.togglePanel(),
     regexShield,
     uiBoost,
     editorPerf,
+    libraryBoost,
     suite,
-    destroy: () => {
-      editorPerf?.destroy();
-      uiBoost?.destroy();
-      regexShield?.destroy();
-      suite?.cleanup();
-      document.getElementById(FAB_ID)?.remove();
-      document.getElementById(MENU_ITEM_ID)?.remove();
-      document.getElementById(DRAWER_ID)?.remove();
-    },
+    destroy: destroyInstance,
   };
 
   console.log(`[Freesia Turbo · 加速侠 v${VERSION}] 原生扩展已加载`);
