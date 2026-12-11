@@ -32,14 +32,15 @@ function contextState(win,context,settings,version) {
   };
 }
 function sceneChecks(scene,events) {
-  const {counts:c,actions,scrollEvents,inputs}=events;
+  const {counts:c,actions,scrollEvents,inputs,generation}=events;
   if (isStartup(scene) || scene==="daily") return [];
   if (scene==="idle") return (actions.length || scrollEvents || inputs || Object.keys(c).length) ? ["not-idle"] : [];
   if (scene==="scroll") return scrollEvents ? [] : ["no-signal"];
   if (scene==="chat") return c.CHAT_CHANGED ? [] : ["no-signal"];
   if (scene==="generation") {
-    if (!c.GENERATION_STARTED && !c.STREAM_TOKEN_RECEIVED) return ["no-signal"];
-    if (!c.GENERATION_STARTED || (c.GENERATION_ENDED||0)+(c.GENERATION_STOPPED||0)<c.GENERATION_STARTED) return ["incomplete-generation"];
+    if (!generation?.startedCount) return generation?.streamEventCount ? ["incomplete-generation"] : ["no-signal"];
+    if (generation.active || !generation.completedCount ||
+        generation.completedCount + generation.interruptedCount < generation.startedCount) return ["incomplete-generation"];
     return [];
   }
   const seen=actions.filter(a=>a.kind===scene);
