@@ -1,10 +1,23 @@
 # ⚡ Freesia Turbo · 加速侠
 
-**作者**：小松鼠 & Gemini · **版本**：`v1.3.15`
+**作者**：小松鼠 & Gemini · **版本**：`v1.3.16`
 
 专为 **SillyTavern** 打造的原生第三方性能优化与全链路诊断扩展——**零修改酒馆核心文件、零 iframe 额外开销、各项优化独立开关、默认全部关闭、关闭即还原原生行为**。
 
 > **关于性能数据的诚实口径说明（v1.3.0 校准）**：不同设备、浏览器、酒馆版本、聊天楼层数、扩展组合以及冷/热缓存状态下的提速幅度差异显著。本仓库未随包附带可供独立复核的 1800 楼实机原始多轮日志，因此自 `v1.3.0` 起不再在 README 顶部引用未经原始日志佐证的固定百分比数字；请在你的实际环境中直接使用内置测速与「大型资源库基准采集器」在**冷缓存 / 热缓存**状态下各重复测速 ≥ 3 次，以中位数与 P95 为准。任何自动化模拟测试结果均不代表 SillyTavern / TauriTavern 实机兼容或实机提速结论。
+
+---
+
+## 🎯 v1.3.16 前端协同加速套件（零核心改动 · 加载提早 · 重叠检测）
+
+* **更早的启动介入时机**：`manifest.json` 的 `loading_order` 调整为 `-1000`，确保网络调度与模板预标记在绝大多数第三方扩展之前就位，不错过早期请求与首次模板克隆。
+* **新增 `modules/frontend-boosts.js` 五项纯前端零侵入辅助（默认全部关闭，关闭即还原）**：
+  * **🏷️ 头像模板预标记**：启动期直接为 `#character_template` / `#user_avatar_template` / `#inline_avatar_template` 中的 `<img>` 预标 `loading="lazy"` 与 `decoding="async"`，减少观察器回调开销；关闭或卸载时精准还原原始属性。
+  * **📦 设置保存串行队列**：在统一 `fetch` 调度器中将并发 `POST /api/settings/save` 按 FIFO 顺序串行执行，保留每次调用的真实返回值，消除多扩展并发写盘竞态。
+  * **🚀 背景与文件夹并发预取**：请求 `/api/backgrounds/all` 时自动并发预取 `/api/backgrounds/folders`（双向对称，10s 单次消费槽，背景写操作自动失效），减少首次打开背景面板的串行等待。
+  * **🔥 MVU 框架外链空闲 HTTP 预热**：严格限制在官方 jsDelivr / GitHub Raw 的 `MagVarUpdate` HTTPS 白名单内，仅在酒馆空闲期只读预热进浏览器缓存，绝不执行脚本代码、绝不修改角色卡。
+  * **🧹 柏宝箱离屏 Sortable 回收（可选兼容项）**：局部监听 `#completion_prompt_manager`，在非拖拽期间自动回收切预设后脱离 DOM 的旧 Sortable 实例。
+* **🧭 同类优化扩展只读重叠检测**：自动识别页面中同时运行的 `TavernSprint`、柏宝箱、柏宝库、轻酒馆、`TauriTavern` 与小白X，并在「性能优化」页顶部给出温和避让提示，减少同类优化叠开冲突。
 
 ---
 
@@ -139,7 +152,7 @@
 
 ### 方法二：手动下载安装
 
-1. 下载 `Freesia-Turbo-v1.3.15-installable.zip` 并解压。
+1. 下载 `Freesia-Turbo-v1.3.16-installable.zip` 并解压。
 2. 将 `Freesia-Turbo` 文件夹放入：`SillyTavern/public/scripts/extensions/third-party/Freesia-Turbo/`（确认目录下直接包含 `manifest.json` 和 `index.js`）。
 3. 重启或硬刷新 SillyTavern 页面即可。
 

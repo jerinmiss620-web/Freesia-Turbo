@@ -1,11 +1,11 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.3.15)
+// Freesia Turbo · modules/turbo-suite.js (v1.3.16)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar } from "./blackhole-radar.js";
 
-export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoost, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -28,7 +28,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.3.15";
+  const VERSION = "1.3.16";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -572,7 +572,8 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       state.avatarCacheEnabled ||
       state.wiCacheEnabled ||
       state.presetBoostEnabled ||
-      uiBoost?.isRecentChatsCacheActive?.()
+      uiBoost?.isRecentChatsCacheActive?.() ||
+      frontendBoosts?.needsFetchHook?.()
     );
   }
 
@@ -860,6 +861,19 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
             init,
             nativeFetch: (...fArgs) => nativeFetch.apply(WIN, fArgs),
             makeFastJsonResponse,
+          });
+        } catch (_) {}
+      }
+
+      // 2D-2. 设置保存串行队列与背景/文件夹并发预取（前端网络辅助）
+      if (!resPromise && frontendBoosts) {
+        try {
+          resPromise = frontendBoosts.handleFetch({
+            pathname,
+            method,
+            input,
+            init,
+            nativeFetch: (...fArgs) => nativeFetch.apply(WIN, fArgs),
           });
         } catch (_) {}
       }
@@ -5413,6 +5427,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
     if (Array.isArray(state.presetSubList) && state.presetSubList.some((x) => x[1] === real)) return true;
     if (uiBoost?.isOwnListener?.(real)) return true;
     if (libraryBoost?.isOwnListener?.(real)) return true;
+    if (frontendBoosts?.isOwnListener?.(real)) return true;
     if (state.shieldGuardSub && state.shieldGuardSub[1] === real) return true;
     return false;
   }
@@ -13058,6 +13073,69 @@ button.lt-btn.danger {
     return lines.join("\n");
   }
 
+  function updateFrontendBoostsUi() {
+    const panel = DOC.getElementById(PANEL_ID);
+    const root = panel?.__tiRoot;
+    if (!root || !frontendBoosts) return;
+    const snap = frontendBoosts.getUiSnapshot();
+    const p = snap.prefs;
+    const s = snap.stats;
+
+    const setC = (sel, val) => { const el = root.querySelector(sel); if (el) el.checked = Boolean(val); };
+    setC(".lt-fb-tpl-chk", p.avatarTemplateHints);
+    setC(".lt-fb-saveq-chk", p.saveQueue);
+    setC(".lt-fb-bgpar-chk", p.parallelBackgrounds);
+    setC(".lt-fb-mvu-chk", p.mvuPreload);
+    setC(".lt-fb-sortable-chk", p.sortableLeakCleanup);
+
+    const onCount = [
+      p.avatarTemplateHints,
+      p.saveQueue,
+      p.parallelBackgrounds,
+      p.mvuPreload,
+      p.sortableLeakCleanup,
+    ].filter(Boolean).length;
+    const badge = root.querySelector(".lt-fb-badge");
+    if (badge) {
+      badge.textContent = onCount > 0 ? `已开启 ${onCount}/5` : "未开启";
+      badge.classList.toggle("on", onCount > 0);
+    }
+
+    const status = root.querySelector(".lt-fb-status");
+    if (status) {
+      if (onCount === 0) {
+        status.textContent = "关闭状态（零核心改动 · 勾选任意子项即生效，关闭即还原原生行为）";
+      } else {
+        const parts = [];
+        if (p.avatarTemplateHints) parts.push(`模板预标 ${s.avatarTemplatesTagged} 处`);
+        if (p.saveQueue) parts.push(`保存排队 ${s.saveQueuedTotal} 次(防冲突${s.saveWaitedCount})`);
+        if (p.parallelBackgrounds) parts.push(`背景并发命中 ${s.bgPrefetchHits}/${s.bgPrefetchFired}`);
+        if (p.mvuPreload) parts.push(`MVU预热 ${s.mvuPreloaded}/${s.mvuDiscovered} (${s.mvuPhase})`);
+        if (p.sortableLeakCleanup) parts.push(`回收离屏Sortable ${s.sortablesReclaimed} 个`);
+        status.textContent = parts.join(" · ");
+      }
+    }
+
+    const overlapBox = root.querySelector(".lt-overlap-banner");
+    if (overlapBox) {
+      const overlaps = Array.isArray(snap.overlaps) ? snap.overlaps : [];
+      if (overlaps.length === 0) {
+        overlapBox.style.display = "none";
+        overlapBox.innerHTML = "";
+      } else {
+        overlapBox.style.display = "block";
+        overlapBox.innerHTML =
+          `<b>🧭 检测到同类优化环境/扩展（只读提示 · 避免重叠开启）：</b>` +
+          overlaps
+            .map(
+              (o) =>
+                `<div style="margin-top:3px;"><span class="lt-pill-info" style="margin-left:0;">${esc(o.name)}</span> ${esc(o.advice)}</div>`
+            )
+            .join("");
+      }
+    }
+  }
+
   function renderPanelData() {
     const panel = DOC.getElementById(PANEL_ID);
     const root = panel?.__tiRoot;
@@ -13972,7 +14050,12 @@ button.lt-btn.danger {
     const hasLib = Boolean(libraryBoost);
     if (libraryBoost?.prefs?.charPanelBoost) enabledNames.push("角色卡面板加速");
     if (libraryBoost?.prefs?.wiPanelBoost) enabledNames.push("世界书面板加速");
-    const total = hasLib ? 9 : 7;
+    const hasFb = Boolean(frontendBoosts);
+    const fbp = frontendBoosts?.prefs;
+    if (fbp && (fbp.avatarTemplateHints || fbp.saveQueue || fbp.parallelBackgrounds || fbp.mvuPreload || fbp.sortableLeakCleanup)) {
+      enabledNames.push("前端协同加速");
+    }
+    const total = 7 + (hasLib ? 2 : 0) + (hasFb ? 1 : 0);
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
@@ -14275,8 +14358,9 @@ button.lt-btn.danger {
           <!-- ═══ 标签页 2：性能优化 ═══ -->
           <div class="lt-tab-pane" data-pane="boost">
             <div class="lt-info-tip">
-              七项优化均直接运行在酒馆主进程（零 iframe 损耗）并自动同步设置；头像与世界书采用微任务直出，修改原数据时自动刷新。
+              所有优化均纯前端运行、零修改酒馆核心、默认全部关闭，关闭即还原原生行为。
             </div>
+            <div class="lt-info-tip lt-overlap-banner" style="display:none;"></div>
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
@@ -14458,6 +14542,40 @@ button.lt-btn.danger {
                 </label>
               </div>
               <div class="lt-sub-status lt-lib-status">关闭状态（不改动原生分页、搜索、排序与编辑行为）</div>
+            </div>
+
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <span class="lt-section-label">✨ 前端网络与模板协同加速（默认关闭 · 零改酒馆核心）</span>
+                <span class="lt-badge-pill lt-fb-badge">未开启</span>
+              </div>
+              <div class="lt-row" style="gap:8px;">
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="启动时直接给 #character_template / #user_avatar_template / #inline_avatar_template 里的 img 打上 loading=lazy 与 decoding=async，克隆天生带懒加载、零观察器开销">
+                  <input type="checkbox" class="lt-fb-tpl-chk">
+                  <span>🏷️ 头像模板预标记</span>
+                </label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="将并发的 POST /api/settings/save 严格按顺序串行排队，防止多扩展同时写盘互相覆盖">
+                  <input type="checkbox" class="lt-fb-saveq-chk">
+                  <span>📦 设置保存串行队列</span>
+                </label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="请求背景列表时同步并发预取背景文件夹列表，缩短首次打开背景面板的等待时间">
+                  <input type="checkbox" class="lt-fb-bgpar-chk">
+                  <span>🚀 背景与文件夹并发预取</span>
+                </label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="仅从已启用助手脚本中提取官方白名单 MVU 框架 URL，在酒馆空闲时预热进浏览器 HTTP 缓存（绝不执行代码、绝不修改角色卡）">
+                  <input type="checkbox" class="lt-fb-mvu-chk">
+                  <span>🔥 MVU 外链空闲预热</span>
+                </label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="仅在同时使用柏宝箱(ST-BaiBai-Tools)管理大预设时按需开启：自动回收切预设后脱离 DOM 的旧 Sortable 实例，不影响正在进行的拖拽">
+                  <input type="checkbox" class="lt-fb-sortable-chk">
+                  <span>🧹 柏宝箱离屏 Sortable 回收</span>
+                </label>
+              </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn lt-fb-mvu-now" style="padding:2px 8px;font-size:12px;" title="立即执行一次 MVU 白名单只读预热（仅在勾选 MVU 外链空闲预热时生效）">立即预热 MVU</button>
+                <button type="button" class="lt-btn lt-fb-refresh-overlap" style="padding:2px 8px;font-size:12px;" title="重新检测页面中同时启用的同类优化扩展">刷新同类扩展检测</button>
+              </div>
+              <div class="lt-sub-status lt-fb-status">关闭状态</div>
             </div>
 
             <div class="lt-box lt-boost-box">
@@ -14977,6 +15095,51 @@ button.lt-btn.danger {
       updateLibraryBoostUi();
     });
 
+    if (frontendBoosts) {
+      root.querySelector(".lt-fb-tpl-chk")?.addEventListener("change", (e) => {
+        frontendBoosts.setPref("avatarTemplateHints", e.target.checked);
+      });
+      root.querySelector(".lt-fb-saveq-chk")?.addEventListener("change", (e) => {
+        frontendBoosts.setPref("saveQueue", e.target.checked);
+      });
+      root.querySelector(".lt-fb-bgpar-chk")?.addEventListener("change", (e) => {
+        frontendBoosts.setPref("parallelBackgrounds", e.target.checked);
+      });
+      root.querySelector(".lt-fb-mvu-chk")?.addEventListener("change", (e) => {
+        frontendBoosts.setPref("mvuPreload", e.target.checked);
+      });
+      root.querySelector(".lt-fb-sortable-chk")?.addEventListener("change", (e) => {
+        frontendBoosts.setPref("sortableLeakCleanup", e.target.checked);
+      });
+      root.querySelector(".lt-fb-mvu-now")?.addEventListener("click", async (e) => {
+        if (!frontendBoosts.prefs.mvuPreload) {
+          setStatus("请先勾选「🔥 MVU 外链空闲预热」再点击立即预热", "err");
+          return;
+        }
+        const btn = e.currentTarget;
+        const old = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "预热中…";
+        try {
+          const r = await frontendBoosts.runMvuPreloadNow();
+          setStatus(`MVU 预热完成：发现 ${r.discovered} 个白名单地址，本次成功预热 ${r.preloaded} 个`, "done");
+        } finally {
+          btn.disabled = false;
+          if (btn.isConnected) btn.textContent = old;
+        }
+      });
+      root.querySelector(".lt-fb-refresh-overlap")?.addEventListener("click", () => {
+        updateFrontendBoostsUi();
+        const ov = frontendBoosts.detectOverlappingExtensions();
+        setStatus(
+          ov.length > 0
+            ? `已检测到 ${ov.length} 个同类优化环境/扩展：${ov.map((x) => x.name).join("、")}`
+            : "当前未检测到会产生功能重叠的同类优化扩展",
+          "done"
+        );
+      });
+    }
+
     root.querySelector(".lt-shield-bar")?.addEventListener("change", (e) => {
       const chk = e.target.closest?.(".lt-shield-show-core");
       if (chk) {
@@ -15183,6 +15346,7 @@ button.lt-btn.danger {
     updateUiBoostUi();
     updateEditorPerfUi();
     updateLibraryBoostUi();
+    updateFrontendBoostsUi();
     updateBlackBoxUi();
     updateLiveTleUi();
     setActiveTab(state.activeTab, false);
@@ -15206,6 +15370,7 @@ button.lt-btn.danger {
     updateUiBoostUi();
     updateEditorPerfUi();
     updateLibraryBoostUi();
+    updateFrontendBoostsUi();
     updateBlackBoxUi();
     updateLiveTleUi();
     setActiveTab(state.activeTab, false);
@@ -15338,6 +15503,15 @@ button.lt-btn.danger {
         try { onStateChange?.(); } catch (_) {}
       });
     }
+    if (frontendBoosts) {
+      frontendBoosts.onChange(() => {
+        syncFetchDispatcher();
+        updateFrontendBoostsUi();
+        updateTabBadges();
+        updateMinPill();
+        try { onStateChange?.(); } catch (_) {}
+      });
+    }
     log(`Freesia Turbo 核心引擎 v${VERSION} 已就绪`);
   }
 
@@ -15445,6 +15619,11 @@ button.lt-btn.danger {
       editorPerf: Boolean(editorPerf?.prefs?.enabled),
       charPanelBoost: Boolean(libraryBoost?.prefs?.charPanelBoost),
       wiPanelBoost: Boolean(libraryBoost?.prefs?.wiPanelBoost),
+      avatarTemplateHints: Boolean(frontendBoosts?.prefs?.avatarTemplateHints),
+      saveQueue: Boolean(frontendBoosts?.prefs?.saveQueue),
+      parallelBackgrounds: Boolean(frontendBoosts?.prefs?.parallelBackgrounds),
+      mvuPreload: Boolean(frontendBoosts?.prefs?.mvuPreload),
+      sortableLeakCleanup: Boolean(frontendBoosts?.prefs?.sortableLeakCleanup),
       records: state.records.length,
     }),
   };

@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/blackhole-risk-classifier.js (v1.3.15)
+// Freesia Turbo · modules/blackhole-risk-classifier.js (v1.3.16)
 // 性能黑洞雷达诊断校准与风险分类引擎：
 //   - 任务 1：基于实际源码 SHA-256 的已核验评估记录（verified-assessments.json）匹配与源码变更失效重检
 //   - 任务 2：MutationObserver 四维诊断（监听范围 / 回调执行成本 / 调度方式 / 生命周期 + 重复扫描识别）

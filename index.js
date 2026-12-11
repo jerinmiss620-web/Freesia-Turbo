@@ -1,12 +1,13 @@
-// Freesia Turbo · 加速侠 (v1.3.15) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.3.16) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
 import { createLibraryPanelBoost } from "./modules/library-panel-boost.js";
+import { createFrontendBoosts } from "./modules/frontend-boosts.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
 
 const EXT_KEY = "freesia_turbo";
-const VERSION = "1.3.15";
+const VERSION = "1.3.16";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -71,6 +72,7 @@ let regexShield = null;
 let uiBoost = null;
 let editorPerf = null;
 let libraryBoost = null;
+let frontendBoosts = null;
 
 // 当前扩展实例的入口生命周期。destroy 后，任何排队中的 UI 初始化任务都必须失效。
 let instanceDestroyed = false;
@@ -114,6 +116,10 @@ function syncSettingsDrawer() {
   setChk(".ft-d-editor", st.editorPerf);
   setChk(".ft-d-lib-char", st.charPanelBoost);
   setChk(".ft-d-lib-wi", st.wiPanelBoost);
+  setChk(".ft-d-tpl-hints", st.avatarTemplateHints);
+  setChk(".ft-d-save-queue", st.saveQueue);
+  setChk(".ft-d-bg-parallel", st.parallelBackgrounds);
+  setChk(".ft-d-mvu-preload", st.mvuPreload);
   setChk(".ft-d-blackbox", st.blackbox);
 
   const onCount = [
@@ -126,13 +132,14 @@ function syncSettingsDrawer() {
     st.editorPerf,
     st.charPanelBoost,
     st.wiPanelBoost,
+    Boolean(st.avatarTemplateHints || st.saveQueue || st.parallelBackgrounds || st.mvuPreload || st.sortableLeakCleanup),
   ].filter(Boolean).length;
   const statusEl = drawer.querySelector(".ft-drawer-status");
   if (statusEl) {
     const rxSnap = regexShield?.getUiSnapshot?.();
     const wasmTag = rxSnap?.wasmReady ? " · 🦀WASM就绪" : "";
     const bbTag = st.blackbox ? " · 🛫崩溃监测中" : "";
-    statusEl.textContent = `已启用 ${onCount}/9 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
+    statusEl.textContent = `已启用 ${onCount}/10 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
   }
 }
 
@@ -171,6 +178,10 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label"><input type="checkbox" class="ft-d-editor"><span>📝 大文本与底栏粘贴防卡顿（4千字保换行 · ≥32KB极速防冻）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-lib-char"><span>🃏 角色卡管理面板加速（大型资源库懒加载 · 渲染隔离）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-lib-wi"><span>📖 世界书管理面板加速（折叠隔离 · 大库快速筛选）</span></label>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-tpl-hints"><span>🏷️ 头像模板预标记（克隆前即懒加载）</span></label>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-save-queue"><span>📦 设置保存串行队列（防并发写盘覆盖）</span></label>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-bg-parallel"><span>🚀 背景与文件夹并发预取</span></label>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-mvu-preload"><span>🔥 MVU 框架外链空闲预热（纯缓存不执行）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-blackbox"><span>🛫 流式崩溃监测（极轻量 · 仅抓凶手）</span></label>
         </div>
       </div>
@@ -188,6 +199,10 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-editor")?.addEventListener("change", (e) => editorPerf?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-lib-char")?.addEventListener("change", (e) => libraryBoost?.setPref("charPanelBoost", e.currentTarget.checked));
   wrap.querySelector(".ft-d-lib-wi")?.addEventListener("change", (e) => libraryBoost?.setPref("wiPanelBoost", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-tpl-hints")?.addEventListener("change", (e) => frontendBoosts?.setPref("avatarTemplateHints", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-save-queue")?.addEventListener("change", (e) => frontendBoosts?.setPref("saveQueue", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-bg-parallel")?.addEventListener("change", (e) => frontendBoosts?.setPref("parallelBackgrounds", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-mvu-preload")?.addEventListener("change", (e) => frontendBoosts?.setPref("mvuPreload", e.currentTarget.checked));
   wrap.querySelector(".ft-d-blackbox")?.addEventListener("change", (e) => suite?.setBlackBoxEnabled(e.currentTarget.checked));
 
   syncSettingsDrawer();
@@ -253,6 +268,7 @@ function destroyInstance() {
       console.warn("[Freesia Turbo] 子系统清理异常：", error);
     }
   };
+  cleanup(() => frontendBoosts?.destroy());
   cleanup(() => libraryBoost?.destroy());
   cleanup(() => editorPerf?.destroy());
   cleanup(() => uiBoost?.destroy());
@@ -277,16 +293,19 @@ async function main() {
   uiBoost = createUiLoadBoost({ settingsStore });
   editorPerf = createEditorPerformanceController({ settingsStore });
   libraryBoost = createLibraryPanelBoost({ settingsStore });
+  frontendBoosts = createFrontendBoosts({ settingsStore });
 
   suite = createTurboSuite({
     regexShield,
     uiBoost,
     editorPerf,
     libraryBoost,
+    frontendBoosts,
     settingsStore,
     onStateChange: syncSettingsDrawer,
   });
 
+  frontendBoosts.boot();
   uiBoost.boot();
   editorPerf.boot();
   libraryBoost.boot();
@@ -327,6 +346,7 @@ async function main() {
     uiBoost,
     editorPerf,
     libraryBoost,
+    frontendBoosts,
     suite,
     destroy: destroyInstance,
   };

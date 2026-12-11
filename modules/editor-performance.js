@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/editor-performance.js (v1.3.15)
+// Freesia Turbo · modules/editor-performance.js (v1.3.16)
 // 大文本编辑器与聊天底栏两级防卡顿：
 //   - 代码/正则/大弹窗编辑框（>= 16 KB）：关闭折行、拼写检查与自动伸缩，保留原生输入、撤销与 Vue 双向绑定
 //   - 聊天底栏 (#send_textarea) 与楼层编辑框 (.edit_textarea)：
