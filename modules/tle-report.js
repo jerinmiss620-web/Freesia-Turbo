@@ -13,18 +13,10 @@ const fields = (v, keys) => Object.fromEntries(keys.split(" ").map(k => [k, roun
 const ids = (v, keys) => Object.fromEntries(keys.split(" ").map(k => [k, code(v?.[k])]));
 const bool = v => typeof v === "boolean" ? v : null;
 
-export function health(live) {
-  if (!live?.core) return "no-core";
-  if (live.core.ready !== true) return "not-ready";
-  if (!live.packages?.length) return "unknown-packages";
-  if (!live.packages.every(p => p.enabled === false || p.status === "active")) return "inactive-package";
-  return "ready";
-}
-
 export function versionSnapshot(live) {
   return {
     version: code(live?.core?.version), api: round(live?.core?.apiVersion),
-    ready: bool(live?.core?.ready), health: health(live),
+    ready: bool(live?.core?.ready), health: code(live?.health) || "no-core",
     loader: code(live?.loader?.version), channel: code(live?.loader?.channel),
     packages: list(live?.packages).slice(0,100).map(p => ({
       ...ids(p, "id version status"), enabled: bool(p.enabled),
@@ -105,6 +97,7 @@ export function summarize(run) {
   const {scene, environment:e, before, after, page, startup:s, runtime:r, events, issues} = run;
   const seconds = run.durationMs / 1000;
   const rate = v => Number.isFinite(v) && seconds > 0 ? round(v / seconds) : null;
+  const opens=events.actions.filter(x=>x.kind===scene && x.state==="open");
   const metrics = {
     coreReadyMs: s?.totalToCoreReadyMs ?? null, restoreMs: s?.restoreMs ?? null,
     yieldWaitMs: s?.yieldWaitMs ?? null,
@@ -113,13 +106,20 @@ export function summarize(run) {
     blockingMsPerSec: rate(page.longFrame?.blockingMs),
     maxFrameGapMs: page.maxFrameGapMs, maxInteractionMs: page.interaction?.maxMs ?? null,
     observerCallsPerSec: r ? rate(r.observers.reduce((v,o)=>v+o.calls,0)) : null,
-    panelMedianMs: median(events.actions.filter(x=>x.kind===scene && x.state==="open").map(x=>x.transitionMs)),
+    panelMedianMs: median(opens.map(x=>x.transitionMs)),
+    firstOpenInRunMs: opens[0]?.transitionMs ?? null,
+    repeatOpenMedianMs: median(opens.slice(1).map(x=>x.transitionMs)),
+    panelLastChangeMs: median(opens.map(x=>x.lastPanelChangeMs)),
+    frameGapsOver50PerSec: Number.isFinite(page.maxFrameGapMs) && page.frames ? rate(page.frameGapsOver50) : null,
+    generationActiveMs: r?.generation?.activeDurationMs ?? null,
+    generationFrameMs: r?.generation?.longAnimationFrameDurationDuringGenerationMs ?? null,
+    forcedLayoutMsPerSec: r?.attribution?.status && r.attribution.status!=="loaf-unavailable" ? rate(r.attribution.forcedStyleAndLayoutMs) : null,
   };
   // Separate evidence quality and workloads. A matching group is never a causal claim.
   const group = JSON.stringify([scene, run.requestedSeconds, e, after, before?.version,
     s?.restoreMode, s?.startSource, !!s?.stages.some(t=>t.name==="core.startup-performance-sampler.start"),
-    !!r, !!page.longtask, !!page.longFrame, !!page.interaction]);
-  return {id:run.id, scene, group, version:after.version, metrics, issues, durationMs:run.durationMs};
+    !!r, !!page.longtask, !!page.longFrame, !!page.interaction, run.control]);
+  return {id:run.id, scene, group, version:run.control ? "关闭对照" : after.version, metrics, issues, durationMs:run.durationMs};
 }
 
 export function compareGroups(rows) {

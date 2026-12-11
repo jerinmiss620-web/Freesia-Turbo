@@ -1,11 +1,13 @@
-import { SCENES, round, code, health, versionSnapshot, startupReport, runtimeReport, summarize, compareGroups } from "./tle-report.js";
+import { SCENES, round, versionSnapshot, startupReport, runtimeReport, summarize, compareGroups } from "./tle-report.js";
 import { startProbe } from "./tle-probe.js";
 
 const ARM = "freesia.tle.next.v1", HISTORY = "freesia.tle.history.v1";
 const CORE = "__TAVERN_LAYOUT_ENGINE_V02__";
 const isStartup = scene => scene==="reload" || scene==="enable";
 const ms = n => Number.isFinite(n) ? n+" ms" : "—";
+const canControl = scene=>["daily","idle","scroll","chat","generation"].includes(scene);
 const messages = {
+  "tle-present":"检测到 TLE 实例或界面", "incomplete-generation":"未观察到生成结束",
   "no-core":"未检测到 Core", "not-ready":"Core 未就绪", "inactive-package":"有功能包异常",
   "unknown-packages":"功能包状态未知", "host-change":"版本、开关或实例发生变化",
   hidden:"页面进入后台", short:"提前结束", timeout:"等待超时", incomplete:"启动阶段不全",
@@ -16,9 +18,11 @@ const labels = issues => issues.map(k=>messages[k]||k).join("、");
 function contextState(win,context,settings,version) {
   const nav=win.navigator;
   const ua=nav.userAgent || "";
-  const chat=context()?.chat;
+  const ctx=context();
+  const chat=ctx?.chat;
+  const stVersion=String(ctx?.version || win.SillyTavern?.version || "").match(/\b\d+\.\d+\.\d+\b/)?.[0] || null;
   return {
-    turbo:version, platform:win.__TAURITAVERN__ ? "TT" : "ST / web",
+    turbo:version, stVersion, platform:win.__TAURITAVERN__ ? "TT" : "ST / web",
     browser:ua.match(/(?:Chrome|Firefox|Edg|Version)\/\d+/)?.[0] || "unknown",
     os:ua.match(/Windows|Android|iPhone|iPad|Macintosh|Linux/)?.[0] || "unknown",
     width:win.innerWidth,height:win.innerHeight,dpr:round(win.devicePixelRatio),
@@ -33,7 +37,11 @@ function sceneChecks(scene,events) {
   if (scene==="idle") return (actions.length || scrollEvents || inputs || Object.keys(c).length) ? ["not-idle"] : [];
   if (scene==="scroll") return scrollEvents ? [] : ["no-signal"];
   if (scene==="chat") return c.CHAT_CHANGED ? [] : ["no-signal"];
-  if (scene==="generation") return c.GENERATION_STARTED || c.STREAM_TOKEN_RECEIVED ? [] : ["no-signal"];
+  if (scene==="generation") {
+    if (!c.GENERATION_STARTED && !c.STREAM_TOKEN_RECEIVED) return ["no-signal"];
+    if (!c.GENERATION_STARTED || (c.GENERATION_ENDED||0)+(c.GENERATION_STOPPED||0)<c.GENERATION_STARTED) return ["incomplete-generation"];
+    return [];
+  }
   const seen=actions.filter(a=>a.kind===scene);
   if (!seen.length) return ["no-signal"];
   return seen.some(a=>a.state==="timeout" || a.state==="pending") ? ["unsettled"] : [];
@@ -44,6 +52,13 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   let status="按场景记录，结束后在此查看。仅在本标签页保存最近 30 次摘要。";
   const now = () => win.performance.now();
   const $ = name => root.querySelector("[data-lab="+name+"]");
+  function hasTle() {
+    const core=win[CORE];
+    return (core && core.state?.destroyed!==true) ||
+      [win.__TLE_REMOTE_LOADER_TEST_V1__,win.__TLE_REMOTE_LOADER_STABLE_V1__].some(loader=>
+        loader?.diagnostics?.activeVersion && !loader.diagnostics.destroyed) ||
+      !!win.document.querySelector('[data-tle-runtime-root="3"], #tle-nav-entry, #tle-mobile-hamburger');
+  }
   function history() {
     if (rows) return rows;
     try {
@@ -140,7 +155,10 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const end=now();
     const measured=s.freeze?.(end);
     const raw=releaseSampler(s);
-    if (reason==="discard" || destroyed) return;
+    if (reason==="discard" || destroyed) {
+      if (!destroyed) update("采样已中止。");
+      return;
+    }
     if (!measured) { update("已取消本轮采样。"); return; }
     try {
       const {page,events}=measured;
@@ -154,7 +172,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       if (startup && current && current===s.observed && current.state?.ready===true) {
         try { trace=startupReport(current.diagnostics?.collectReport?.()?.startupPerformance); } catch {}
       }
-      if (after.health!=="ready") issues.push(after.health);
+      if (s.control) {
+        if (hasTle() || current!==s.core) issues.push("tle-present");
+      } else if (after.health!=="ready") issues.push(after.health);
       if (page.hidden) issues.push("hidden");
       if (reason==="manual") issues.push("short");
       if (reason==="timeout") issues.push("timeout");
@@ -165,7 +185,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       if (!startup && (s.core!==current || JSON.stringify(s.before)!==JSON.stringify(after) ||
           JSON.stringify(s.env.boosts)!==JSON.stringify(envAfter.boosts))) issues.push("host-change");
       issues.push(...sceneChecks(scene,events));
-      const run={id:new Date(s.epoch).toISOString(),scene,requestedSeconds:s.seconds,
+      const run={id:new Date(s.epoch).toISOString(),scene,control:s.control,requestedSeconds:s.seconds,
         durationMs:round(end-s.start),environment:startup ? envAfter : s.env,
         before:s.before, after, endFloors:envAfter.floors,endMounted:envAfter.mounted,
         page, events, startup:trace, runtime, issues,
@@ -205,7 +225,12 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     if (destroyed || session || !Object.hasOwn(SCENES,scene)) return;
     if (busy()) { update("请先结束「测速归因」里的计时，避免两次采样互相干扰。"); return; }
     const startup=isStartup(scene);
-    const s=session={scene,seconds,issues:[],exit:()=>finish("discard"), core:win[CORE]};
+    const control=canControl(scene) && !!root && $("control").checked===true;
+    if (control && hasTle()) {
+      update("当前仍有 TLE 实例或界面，请先关闭 TLE，或取消勾选关闭对照。");
+      return;
+    }
+    const s=session={scene,control,seconds,issues:[],exit:()=>finish("discard"), core:win[CORE]};
     win.addEventListener("pagehide",s.exit,{once:true});
     const start=()=>{
       if (session!==s) return;
@@ -218,12 +243,13 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         s.epoch=Date.now();
         s.start=now();
         s.freeze=startProbe({win,context,own,start:s.start,daily:!startup});
-        if (!startup) attachSampler(s);
+        if (!startup && !control) attachSampler(s);
+        if (control && hasTle()) s.issues.push("tle-present");
         s.timer=win.setTimeout(()=>finish(startup?"timeout":"timer"),seconds*1000);
         if (startup) waitForCore(s);
       } catch { finish("discard"); update("当前环境无法开启采样，已清理监听。"); }
     };
-    update(startup ? "等待新实例就绪，最长 45 秒。请在酒馆助手中重新启用 TLE。" :
+    update(startup ? (scene==="reload" ? "正在记录本次刷新，最长 45 秒。" : "等待新实例就绪，最长 45 秒。请在酒馆助手中重新启用 TLE。") :
       SCENES[scene]+"采样中，"+seconds+" 秒后自动停止。");
     if (scene!=="reload") minimize();
     if (startup) start();
@@ -232,6 +258,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   function render() {
     const running=!!session;
     const records=history(), latest=records.at(-1)?.detail;
+    $("scene").disabled=running;
+    $("length").disabled=running;
+    $("control").disabled=running || !canControl($("scene").value);
     $("start").disabled=running || armed;
     $("reload").disabled=running;
     $("reload").textContent=armed?"取消预约":"记录下次刷新";
@@ -241,8 +270,11 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     $("clear").disabled=running || !records.length;
     $("status").textContent=status+(saved?"":" 存储空间不足，请在刷新前导出。");
     $("count").textContent=records.length+" 轮";
+    $("count").title="本标签保留最近 30 轮摘要，明细按容量滚动淘汰。请及时导出。";
     $("results").replaceChildren();
     if (!records.length) return;
+    const retained=records.filter(r=>r.detail).length;
+    if (retained<records.length) $("count").textContent=records.length+" 轮 · "+retained+" 份明细";
     const line=(parent,str)=>{
       const el=win.document.createElement("div");
       el.textContent=str;
@@ -259,7 +291,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     };
     if (latest) {
       const {page:p,events:e,runtime:r,startup:t,after,scene}=latest;
-      const main=block("最近一次 · "+SCENES[scene]+" · "+(after.version || "版本未知"),true);
+      const main=block("最近一次 · "+SCENES[scene]+" · "+(latest.control ? "关闭对照" : after.version || "版本未知"),true);
       if (latest.issues.length) line(main,"未纳入统计 · "+labels(latest.issues));
       if (t) {
         line(main,"Loader → Core 入口 "+ms(t.loaderToCoreEntryMs)+" · Core 就绪累计 "+ms(t.totalToCoreReadyMs));
@@ -270,12 +302,12 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       line(main,"页面长任务 "+summary(p.longtask)+" · 长帧 "+summary(p.longFrame));
       if (!isStartup(scene)) {
         line(main,"最长帧间隔 "+ms(p.maxFrameGapMs)+" · 聊天滚动 "+e.scrollEvents+" 次 · 流式事件 "+(e.counts.STREAM_TOKEN_RECEIVED||0)+" 次");
-        if (!r) line(main,"本轮仅有页面观测，未获得独立的 TLE 内部报告。");
+        if (!r && !latest.control) line(main,"本轮仅有页面观测，未获得独立的 TLE 内部报告。");
         if (e.actions.length) {
           const a=block("操作时间线 · "+e.actions.length);
           for (const x of e.actions) {
             const state=({open:"展开",closed:"收起",event:"",timeout:"超时",pending:"未完成"})[x.state];
-            line(a,"+"+ms(x.offsetMs)+" · "+(SCENES[x.kind] || x.kind)+" "+state+" · 下一帧 "+ms(x.nextFrameMs)+" · 状态变化 "+ms(x.transitionMs));
+            line(a,"+"+ms(x.offsetMs)+" · "+(SCENES[x.kind] || x.kind)+" "+state+" · 下一帧 "+ms(x.nextFrameMs)+" · 状态变化 "+ms(x.transitionMs)+(x.panelEnd==="quiet"?" · 最后变动 "+ms(x.lastPanelChangeMs):""));
           }
         }
         if (r) {
@@ -292,7 +324,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     line(box,"同场景、版本与采样条件分组。仅列中位数，异常或提前结束的记录只保留明细。");
     for (const g of groups.reverse()) {
       const m=g.stats;
-      line(box,SCENES[g.scene]+" · "+g.version+" · "+g.ids.length+" 轮 · "+g.ids.at(-1).slice(0,16).replace("T"," ")+" UTC");
+      line(box,SCENES[g.scene]+" · "+(g.version||"版本未知")+" · "+g.ids.length+" 轮 · "+g.conditions[1]+" 秒 · "+(g.conditions[2]?.floors??"—")+" 楼");
       if (m.coreReadyMs) line(box,"就绪 "+ms(m.coreReadyMs.median)+" · 恢复 "+ms(m.restoreMs?.median));
       if (m.panelMedianMs) line(box,"展开 "+ms(m.panelMedianMs.median));
       line(box,"每秒长任务 "+ms(m.longTaskMsPerSec?.median)+" · 最长帧 "+ms(m.maxLongFrameMs?.median));
@@ -303,7 +335,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     root.innerHTML=`
       <style>
         .lt-lab {min-width:0;overflow-wrap:anywhere}
-        .lt-lab select {max-width:100%;min-width:0;flex:1}
+        .lt-lab select {max-width:100%;min-width:0;flex:1 1 88px}
+        .lt-lab select[data-lab=scene] {flex-basis:132px}
+        .lt-lab [data-lab=results]:empty {display:none}
         .lt-lab button.lt-btn {white-space:nowrap}
         .lt-lab button[hidden] {display:none}
         .lt-lab summary {cursor:pointer;font-weight:600;padding:5px 0}
@@ -320,7 +354,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         <button class="lt-btn primary" data-lab="start" type="button">开始采样</button>
         <button class="lt-btn danger" data-lab="stop" type="button">停止</button>
       </div>
-      <div class="lt-sub-status">选择场景后照常操作。静置时请勿操作。测试中可在最小化胶囊上停止。</div>
+      <label style="display:flex;align-items:center;gap:5px"><input data-lab="control" type="checkbox">已手动关闭 TLE，记录酒馆对照组</label>
+      <div class="lt-sub-status">选择场景后照常操作，静置时请勿操作。对照组仅限前五项，插件不会开关 TLE。可在最小化胶囊上停止。</div>
       <div class="lt-row">
         <button class="lt-btn" data-lab="reload" type="button">记录下次刷新</button>
         <button class="lt-btn" data-lab="enable" type="button">记录重新启用</button>
@@ -334,6 +369,10 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     for (const [id,label] of Object.entries(SCENES)) {
       if (!isStartup(id)) $("scene").add(new win.Option(label,id));
     }
+    $("scene").onchange=()=>{
+      if (!canControl($("scene").value)) $("control").checked=false;
+      $("control").disabled=!canControl($("scene").value);
+    };
     $("start").onclick=()=>begin($("scene").value,Number($("length").value));
     $("reload").onclick=arm;
     $("enable").onclick=()=>begin("enable",45);

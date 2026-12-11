@@ -1,11 +1,17 @@
 // Freesia Turbo · modules/turbo-suite.js (v1.3.17)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
-import { createTleDiagnostics } from "./tle-diagnostics.js";
-import { health as tleHealth } from "./tle-report.js";
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar } from "./blackhole-radar.js";
+
+export function tleHealth(live) {
+  if (!live?.core) return "no-core";
+  if (live.core.ready !== true) return "not-ready";
+  if (!live.packages?.length) return "unknown-packages";
+  if (!live.packages.every(p => p.enabled === false || p.status === "active")) return "inactive-package";
+  return "ready";
+}
 
 export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, settingsStore, onStateChange } = {}) {
 
@@ -8224,6 +8230,7 @@ button.lt-btn.danger {
     }} catch (_) {}
     try { if (loader && loader.diagnostics?.destroyed !== true) out.loader={version:loader.version,channel:loader.channel,activeVersion:loader.diagnostics?.activeVersion??null,global:loader === WIN.__TLE_REMOTE_LOADER_TEST_V1__ ? "__TLE_REMOTE_LOADER_TEST_V1__" : "__TLE_REMOTE_LOADER_STABLE_V1__"};
       else if (diagnostics && diagnostics.destroyed !== true) out.loader={version:diagnostics.version,channel:diagnostics.channel,activeVersion:diagnostics.activeVersion??null,global:"__TLE_REMOTE_LOADER_DIAGNOSTICS__"}; } catch (_) {}
+    out.health = tleHealth(out);
     return out;
   }
   function applyLiveTleContract(snapshot) {
@@ -13377,6 +13384,9 @@ button.lt-btn.danger {
       pane.classList.toggle("active", pane.getAttribute("data-pane") === valid);
     });
 
+    const actions = root.querySelector(".lt-actions");
+    if (actions) actions.style.display = valid === "tle" ? "none" : "";
+    if (valid === "tle") loadTleLab(root.querySelector(".lt-lab"));
     const bodyEl = root.querySelector(".lt-body");
     if (bodyEl) bodyEl.scrollTop = 0;
   }
@@ -13903,7 +13913,7 @@ button.lt-btn.danger {
   function setRunning(active, options = {}) {
     const next = Boolean(active);
     const autoMinimize = options.autoMinimize !== false;
-    if (next && tleLab.active()) {
+    if (next && tleLab?.active()) {
       setStatus("请先停止 TLE 专项采样。", "warn");
       return;
     }
@@ -14093,17 +14103,38 @@ button.lt-btn.danger {
     };
   }
 
-  const tleLab = createTleDiagnostics({
-    win: WIN, version: VERSION, context: getSTContext, live: captureLiveTleContract,
-    own: isOwnUiEvent, busy: () => state.running || state.measuring,
-    minimize: () => setMinimized(true), changed: updateMinPill,
-    settings: () => {
-      const {records, ...flags} = getSummaryState();
-      return { ...flags, shieldRules: state.shieldRules.length, deep: forensic.deep,
-        avatarTTL: state.avatarCacheTtlSec, wiTTL: state.wiCacheTtlSec,
-        overscan: state.vListOverscan };
-    },
-  });
+  // No extra module requests on ordinary startup or when using other tabs.
+  let tleLab = null, labLoading = null, labNode = null;
+  function loadTleLab(node = null) {
+    if (node) labNode = node;
+    if (tleLab) {
+      if (node && !node.firstChild) tleLab.mount(node);
+      return;
+    }
+    if (labLoading) return;
+    labLoading = import("./tle-diagnostics.js").then(({ createTleDiagnostics }) => {
+      if (state.cleaned) return;
+      tleLab = createTleDiagnostics({
+        win: WIN, version: VERSION, context: getSTContext, live: captureLiveTleContract,
+        own: isOwnUiEvent, busy: () => state.running || state.measuring,
+        minimize: () => setMinimized(true), changed: updateMinPill,
+        settings: () => {
+          const {records, ...flags} = getSummaryState();
+          return { ...flags, shieldRules: state.shieldRules.length, deep: forensic.deep,
+            avatarTTL: state.avatarCacheTtlSec, wiTTL: state.wiCacheTtlSec,
+            overscan: state.vListOverscan };
+        },
+      });
+      tleLab.boot();
+      if (labNode) tleLab.mount(labNode);
+    }).catch(error => {
+      tleLab?.destroy();
+      tleLab = null;
+      labLoading = null;
+      if (labNode) labNode.textContent = "专项诊断未能载入，请检查扩展文件是否完整。";
+      log("TLE 专项诊断加载失败", error);
+    });
+  }
 
   function updateMinPill() {
     const pill = DOC.getElementById(MIN_PILL_ID);
@@ -14113,7 +14144,7 @@ button.lt-btn.danger {
     const text = pill.querySelector(".lt-pill-text");
     const toggle = pill.querySelector(".lt-pill-toggle");
 
-    if (tleLab.active()) {
+    if (tleLab?.active()) {
       if (dot) dot.className = "lt-pill-dot measuring";
       if (toggle) { toggle.classList.remove("primary"); toggle.classList.add("danger"); toggle.textContent = "停止"; }
       if (text) text.textContent = tleLab.label();
@@ -14232,7 +14263,7 @@ button.lt-btn.danger {
 
     pill.querySelector(".lt-pill-toggle")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (tleLab.active()) { tleLab.stop(); setMinimized(false); return; }
+      if (tleLab?.active()) { tleLab.stop(); setMinimized(false); return; }
       setRunning(!state.running);
     });
 
@@ -14707,7 +14738,6 @@ button.lt-btn.danger {
       });
     });
 
-    tleLab.mount(root.querySelector(".lt-lab"));
     const noteInput = root.querySelector(".lt-run-note");
     const floorSelect = root.querySelector(".lt-floor-select");
     const avatarChk = root.querySelector(".lt-avatar-chk");
@@ -15468,7 +15498,8 @@ button.lt-btn.danger {
   function cleanup() {
     if (state.cleaned) return;
     state.cleaned = true;
-    tleLab.destroy();
+    tleLab?.destroy();
+    labNode = null;
     state.running = false;
     state.avatarCacheEnabled = false;
     state.wiCacheEnabled = false;
@@ -15490,7 +15521,7 @@ button.lt-btn.danger {
   }
 
   function boot() {
-    tleLab.boot();
+    try { if (WIN.sessionStorage.getItem("freesia.tle.next.v1")) loadTleLab(); } catch {}
     ensureStyle();
     syncFetchDispatcher();
     if (!installEventRegTracker("boot")) {

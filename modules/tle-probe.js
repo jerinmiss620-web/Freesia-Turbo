@@ -7,13 +7,13 @@ const targets = [
   ["session","#tle-chat-tools-toggle","#tle-chat-tools-panel"],
   ["search","#tle-workspace-search","#tle-global-search-panel"],
   ["navigation","#tle-mobile-hamburger","body[data-tle-overlay=open]"],
-  ["info","#tle-sidebar-info, .tle-sidebar-info","#tle-quick-picker"],
+  ["info",".tle-sidebar-info .tle-info-copy","#tle-quick-picker"],
 ];
 const controls = [
-  ["floor","[data-tle-quick-hide], [data-tle-hidden-range], [data-tle-chat-tools-actions], #tle-chat-tools-range-hint"],
+  ["floor",'[data-chat-tools-page="session.floor"], [data-tle-quick-hide], [data-tle-hidden-range], [data-tle-chat-tools-actions], #tle-chat-tools-range-hint'],
   ["organizer","#tle-organizer-panel, .tle-quick-manager"],
   ["hub","#tle-control-panel"], ["session","#tle-chat-tools-panel, #tle-chat-shortcut"],
-  ["search","#tle-global-search-panel"], ["info","#tle-quick-picker"],
+  ["search","#tle-global-search-panel"], ["info","#tle-quick-picker, .tle-sidebar-info"],
   ["navigation","#tle-navigation-dock-toggle, #tle-drawer-back, #top-settings-holder"],
   ["scroll","#tle-scroll-bottom, #chat"], ["composer","#send_form"],
 ];
@@ -51,7 +51,7 @@ export function startProbe({win, context, own, start, daily}) {
       const at = now();
       for (const x of entries) {
         if (x.startTime < start || x.startTime >= end || !Number.isFinite(x.duration)) continue;
-        if (key==="interaction" && own({target:x.target})) continue;
+        if (key==="interaction" && (own({target:x.target}) || x.target?.getRootNode?.()?.host?.closest?.("#freesia-turbo-01-panel"))) continue;
         stats.count++;
         stats.totalMs += x.duration;
         stats.maxMs = Math.max(stats.maxMs, x.duration);
@@ -82,6 +82,29 @@ export function startProbe({win, context, own, start, daily}) {
       observers.push({obs,consume});
     } catch { /* unsupported is null, not zero */ }
   }
+  // Record a narrow mutation window only on the panel the user just opened.
+  // A quiet DOM is a separate observation, not proof that async data is complete.
+  let panel=null;
+  function endPanel(reason) {
+    if (!panel) return;
+    panel.observer.disconnect();
+    panel.row.panelEnd=reason;
+    panel=null;
+  }
+  function monitorPanel(selector,row,at) {
+    if (!win.MutationObserver || selector.startsWith("body")) return;
+    const target=doc.querySelector(selector);
+    if (!target) return;
+    const observer=new win.MutationObserver(records=>{
+      if (panel?.row!==row) return;
+      panel.last=now();
+      row.panelMutations+=records.length;
+    });
+    try { observer.observe(target,{childList:true,subtree:true,characterData:true}); }
+    catch { return; }
+    row.panelMutations=0;
+    panel={observer,row,at,last:now(),target};
+  }
   function tick(ts) {
     if (closed) return;
     if (lastFrame !== null && !doc.hidden) {
@@ -91,9 +114,18 @@ export function startProbe({win, context, own, start, daily}) {
       if (gap > 50) page.frameGapsOver50++;
     }
     lastFrame = ts;
+    if (panel) {
+      if (!panel.target.isConnected) endPanel("removed");
+      else if (now()-panel.at>4000) endPanel("timeout");
+      else if (now()-panel.last>=180) {
+        panel.row.lastPanelChangeMs=round(panel.last-panel.at);
+        panel.row.quietConfirmedMs=round(now()-panel.at);
+        endPanel("quiet");
+      }
+    }
     if (pending) {
       const {row,selector,initial,at} = pending;
-      if (ts>=at && row.nextFrameMs===null) row.nextFrameMs = round(now()-at);
+      if (row.nextFrameMs===null) row.nextFrameMs = round(now()-at);
       if (!selector) pending=null;
       else if (now()-at>2500) { row.state="timeout"; pending=null; }
       else if (now()>=pending.checkAt) {
@@ -101,6 +133,7 @@ export function startProbe({win, context, own, start, daily}) {
         if (current!==initial) {
           row.state=current?"open":"closed";
           row.transitionMs=round(now()-at);
+          if (current) monitorPanel(selector,row,at);
           pending=null;
         } else pending.checkAt=now()+50;
       }
@@ -109,6 +142,7 @@ export function startProbe({win, context, own, start, daily}) {
   }
   function mark(kind,selector) {
     const at = now();
+    endPanel("interrupted");
     if (pending) pending.row.interrupted=true;
     pending=null;
     if (events.actions.length>=maxDetails) { events.dropped++; return; }
@@ -151,6 +185,7 @@ export function startProbe({win, context, own, start, daily}) {
     if (closed) return null;
     end=at;
     closed=true;
+    endPanel("stopped");
     for (const fn of clean) { try { fn(); } catch {} }
     if (frame) win.cancelAnimationFrame(frame);
     for (const {obs,consume} of observers) {
