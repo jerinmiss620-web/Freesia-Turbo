@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {tleHealth} from "../modules/turbo-suite.js";
+import {generationConsistency} from "../modules/tle-metrics.js";
 import {compareGroups, runtimeReport, startupReport} from "../modules/tle-report.js";
 
 import {host,arm,key} from "./helpers/host.mjs";
@@ -15,6 +16,37 @@ test("TLE readiness is independent of version",()=>{
   assert.equal(tleHealth(c),"inactive-package");
   c.packages[0].enabled=false;
   assert.equal(tleHealth(c),"ready");
+});
+
+test("ST third-argument dry runs retain raw counts without creating unfinished generations",()=>{
+  const h=host();h.load();h.start("generation");
+  h.ctx.eventSource.emit("gen","normal",{quiet_prompt:"secret-message"},false);
+  h.ctx.eventSource.emit("stream","secret-message");h.ctx.eventSource.emit("end");
+  h.ctx.eventSource.emit("gen","normal",{},true);
+  h.ctx.eventSource.emit("gen","quiet",{},false);
+  h.tick(15000);h.clean();const r=h.last();
+  assert.equal(r.events.counts.GENERATION_STARTED,3);
+  assert.equal(r.events.generation.completed,1);
+  assert.equal(r.events.generation.incomplete,false);
+  assert.deepEqual(r.events.excludedStarts,{dryRun:1,quiet:1,impersonate:0});
+  const c=generationConsistency(r.events.counts,{startedCount:1,endedCount:1,stoppedCount:0,streamEventCount:1},r.events.excludedStarts);
+  assert.equal(c.status,"explained-filter-difference");assert.equal(c.differences[0].delta,2);
+  assert.ok(!JSON.stringify(r).includes("secret-message"));
+});
+
+test("refresh retains workload metadata and legacy history never enters comparisons",async()=>{
+  const h=host();h.load();
+  h.controls.device.value="pc-a";h.controls.workload.value="startup-a";
+  h.controls.cache.value="cold";h.controls.reload.onclick();
+  const lab=h.load();h.tick(1300);
+  assert.equal(h.last().environment.workload.deviceId,"pc-a");
+  assert.equal(h.last().environment.workload.taskId,"startup-a");
+  lab.destroy();
+  const old=JSON.parse(h.store.get(key));delete old[0].detail.schemaVersion;
+  h.store.set(key,JSON.stringify(old));h.load();
+  const bundle=await h.exported();
+  assert.equal(bundle.summaries[0].comparisonEligible,false);
+  assert.ok(bundle.summaries[0].issues.includes("legacy-schema"));
 });
 test("daily run captures only counters, drains observer queues and releases listeners",async()=>{
   const h=host();h.load();h.clean();

@@ -59,7 +59,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       const data=JSON.parse(win.sessionStorage.getItem(HISTORY) || "[]");
       if (Array.isArray(data) && data.every(x=>x?.summary && Array.isArray(x.summary.issues) &&
           Object.hasOwn(SCENES,x.summary.scene) && Array.isArray(JSON.parse(x.summary.group)))) {
-        return rows=data.slice(-30);
+        return rows=data.slice(-30).map(row=>row.detail?.schemaVersion===2 ? row :
+          {...row,summary:{...row.summary,comparisonEligible:false,issues:[...new Set([...row.summary.issues,"legacy-schema"])]}});
       }
     } catch {}
     return rows=[];
@@ -107,17 +108,18 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   function arm() {
     try {
       if (armed) win.sessionStorage.removeItem(ARM);
-      else win.sessionStorage.setItem(ARM,String(Date.now()+600000));
+      else win.sessionStorage.setItem(ARM,JSON.stringify({until:Date.now()+600000,workload:readWorkload()}));
       armed=!armed;
       update(armed ? "已预约。请在 10 分钟内刷新本标签页一次，自动保存启动记录。" : "已取消下次刷新记录。");
     } catch { update("浏览器禁止本标签页存储，无法预约。可使用重新启用记录。"); }
   }
   function boot() {
     try {
-      const until=Number(win.sessionStorage.getItem(ARM));
+      const value=JSON.parse(win.sessionStorage.getItem(ARM)||"null");
+      const until=typeof value==="number" ? value : value?.until;
       if (!until) return;
       win.sessionStorage.removeItem(ARM);
-      if (until>Date.now() && until<=Date.now()+600000) begin("reload",45);
+      if (until>Date.now() && until<=Date.now()+600000) begin("reload",45,value?.workload||{});
     } catch { /* disabled storage must not block the extension */ }
   }
   function attachSampler(s) {
@@ -197,7 +199,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         loaderStartEpochMs:Number.isFinite(s.loaderEpoch) ? s.loaderEpoch : null,
       };
       run.schemaVersion=2;
-      run.generationConsistency=generationConsistency(events.counts,runtime?.generation);
+      run.generationConsistency=generationConsistency(events.counts,runtime?.generation,events.excludedStarts);
       if (run.generationConsistency.status==="mismatch") issues.push("generation-mismatch");
       if (events.generation?.dropped || page.interaction?.overflowEvents) issues.push("detail-overflow");
       run.quality=quality(run);
@@ -232,7 +234,11 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     }
     s.poll=win.setTimeout(()=>waitForCore(s),100);
   }
-  function begin(scene,seconds) {
+  function readWorkload() {
+    return root ? {deviceId:$("device")?.value,taskId:$("workload")?.value,
+      resourceScale:$("scale")?.value,cache:$("cache")?.value} : {};
+  }
+  function begin(scene,seconds,restoredWorkload) {
     if (destroyed || session || !Object.hasOwn(SCENES,scene)) return;
     if (busy()) { update("请先结束「测速归因」里的计时，避免两次采样互相干扰。"); return; }
     const startup=isStartup(scene);
@@ -242,8 +248,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       return;
     }
     seconds=Math.min(1800,Math.max(5,Number(seconds)||30));
-    const workload=root ? {deviceId:$("device")?.value,taskId:$("workload")?.value,
-      resourceScale:$("scale")?.value,cache:$("cache")?.value} : {};
+    const workload=restoredWorkload||readWorkload();
     const s=session={scene,control,seconds,workload,issues:[],exit:()=>finish("discard"), core:win[CORE]};
     win.addEventListener("pagehide",s.exit,{once:true});
     const start=()=>{
@@ -310,7 +315,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       const main=block("最近一次 · "+SCENES[scene]+" · "+(latest.control ? "关闭对照" : after.version || "版本未知"),true);
       line(main,"样本质量 · "+({complete:"完整",partial:"部分有效",invalid:"无效"}[latest.quality?.status]||"旧版")+" · 实际 "+ms(latest.durationMs));
       if (latest.issues.length) line(main,"提示 · "+labels(latest.issues));
-      if (latest.generationConsistency?.status==="mismatch") for (const d of latest.generationConsistency.differences.filter(x=>x.delta)) line(main,d.event+" · Host "+d.host+" / Core "+d.core);
+      for (const d of latest.generationConsistency?.differences?.filter(x=>x.delta) || []) line(main,d.event+" · Host "+d.host+" / Core "+d.core+(d.excluded?" · 已识别预演/非对话开始 "+d.excluded:""));
       const env=latest.environment;
       line(main,(env.platform||"未知宿主")+" · ST "+(env.stVersion||"未知")+" · TT "+(env.ttVersion||"未接入")+" · "+env.browser+" · "+env.floors+" 楼");
       const coverage=r?.attribution?.coverage;

@@ -17,7 +17,7 @@ calls totalDurationMs maxDurationMs forcedStyleAndLayoutMs records addedNodes re
 framesProcessed framesWithScriptEvidence sourceIdentityOverflowEntries longTaskObserverProcessingMs longFrameObserverProcessingMs blockingDurationMs renderPhaseMs styleAndLayoutPhaseMs longFrames scriptMs attributedMs unknownMs percent framesWithScripts executionOffsetMs
 longTaskCount longTaskDurationMs longTaskMaxDurationMs longAnimationFrameCount longAnimationFrameDurationMs longAnimationFrameMaxDurationMs memoryDeltaBytes tleActivityDetailsDropped duringGeneration overlapDurationMs
 eventsObserved streamEventTrackingAvailable startedCount endedCount stoppedCount interruptedCount activeDurationMs streamEventCount firstStreamEventOffsetMs lastStreamEventOffsetMs longTasksDuringGeneration longTaskDurationDuringGenerationMs longAnimationFramesDuringGeneration longAnimationFrameDurationDuringGenerationMs
-GENERATION_STARTED GENERATION_ENDED GENERATION_STOPPED STREAM_TOKEN_RECEIVED CHAT_CHANGED MESSAGE_SENT MESSAGE_RECEIVED MESSAGE_DELETED MESSAGE_SWIPED CHARACTER_MESSAGE_RENDERED USER_MESSAGE_RENDERED`).split(/\s+/));
+excludedStarts dryRun quiet impersonate GENERATION_STARTED GENERATION_ENDED GENERATION_STOPPED STREAM_TOKEN_RECEIVED CHAT_CHANGED MESSAGE_SENT MESSAGE_RECEIVED MESSAGE_DELETED MESSAGE_SWIPED CHARACTER_MESSAGE_RENDERED USER_MESSAGE_RENDERED`).split(/\s+/));
 
 function project(value,key="",depth=0,budget={n:0}) {
   if(++budget.n>250000 || depth>18) throw Error("Report structure exceeds import limit");
@@ -54,7 +54,7 @@ export function readReportBundle(text) {
     run.events.counts ??= {};run.issues=Array.isArray(run.issues)?run.issues.filter(Boolean):[];
     run.schemaVersion=2;
     if(input.schemaVersion===1) run.issues.push("legacy-schema");
-    run.generationConsistency=generationConsistency(run.events.counts,run.runtime?.generation);
+    run.generationConsistency=generationConsistency(run.events.counts,run.runtime?.generation,run.events.excludedStarts);
     run.quality=quality(run);run.timeline=buildTimeline(run);run.sections=reportSections(run);
     records.push({summary:summarize(run),detail:run});
   }

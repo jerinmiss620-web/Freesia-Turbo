@@ -54,7 +54,7 @@ export function startProbe({win, context, own, start, daily}) {
     frameGapsOver50:0, frames:0, hidden:doc.hidden, samplingMs:0, failures:0,
     capabilities:{}, panelAdapter:{platform:win.__TAURITAVERN__ || win.__TAURI_INTERNALS__ || win.__TAURI__ ? "TT":"ST",
       evidence:"observed-dom-selectors",dataCompletion:"not-connected"}};
-  const events = {counts:{}, subscriptions:[], firstMs:{}, lastMs:{}, actions:[], dropped:0, scrollEvents:0, inputs:0};
+  const events = {counts:{}, excludedStarts:{dryRun:0,quiet:0,impersonate:0}, subscriptions:[], firstMs:{}, lastMs:{}, actions:[], dropped:0, scrollEvents:0, inputs:0};
   let closed = false, end = Infinity, lastFrame = null, frame = 0, pending = null;
   const on = (obj, name, fn) => {
     fn=measured(fn);
@@ -223,13 +223,17 @@ export function startProbe({win, context, own, start, daily}) {
     for (const key of signals) {
       const name = types?.[key];
       if (!name) continue;
-      const handler = measured((type,dryRun) => {
+      const handler = measured((type,_details,dryRun) => {
         if (closed) return;
         const t=now()-start;
         events.counts[key]=(events.counts[key]||0)+1;
         events.firstMs[key] ??= t;
         events.lastMs[key]=t;
-        generations.event(key,t,{dryRun:dryRun===true});
+        // ST's contract is (type, options, dryRun); never retain options/prompt payloads.
+        const excluded=key==="GENERATION_STARTED" ? (dryRun===true ? "dryRun" :
+          type==="quiet" || type==="impersonate" ? type : null) : null;
+        if(excluded) events.excludedStarts[excluded]++;
+        generations.event(key,t,{dryRun:!!excluded});
         if (key!=="STREAM_TOKEN_RECEIVED") timeline.add({kind:key,offsetMs:t,durationMs:0,correlation:1});
         if (key==="CHAT_CHANGED") mark("chat");
       });

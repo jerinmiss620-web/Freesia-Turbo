@@ -137,13 +137,16 @@ export function unionMs(rows) {
   return rounded(total);
 }
 
-export function generationConsistency(host, core) {
+export function generationConsistency(host, core, excludedStarts={}) {
   const pairs = [["GENERATION_STARTED","startedCount"],["GENERATION_ENDED","endedCount"],
     ["GENERATION_STOPPED","stoppedCount"],["STREAM_TOKEN_RECEIVED","streamEventCount"]];
+  const excluded=["dryRun","quiet","impersonate"].reduce((n,k)=>n+(Number.isFinite(excludedStarts[k])?excludedStarts[k]:0),0);
   const differences = pairs.map(([event,metric])=>({event,host:host[event] || 0,core:number(core?.[metric]),
+    excluded:event==="GENERATION_STARTED"?excluded:0,
     delta:Number.isFinite(core?.[metric]) ? (host[event] || 0)-core[metric] : null}));
-  return {status:differences.some(x=>x.delta!==null && x.delta!==0) ? "mismatch" :
-    differences.every(x=>x.delta!==null) ? "consistent" : "unavailable", differences,
+  for(const d of differences) d.comparableDelta=d.delta===null?null:d.delta-d.excluded;
+  return {status:differences.some(x=>x.comparableDelta!==null && x.comparableDelta!==0) ? "mismatch" :
+    differences.every(x=>x.delta!==null) ? (differences.some(x=>x.delta)?"explained-filter-difference":"consistent") : "unavailable", differences,
     note:"Raw event counts have different filters/windows; a mismatch is evidence, not a correction."};
 }
 
