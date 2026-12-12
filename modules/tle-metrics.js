@@ -8,7 +8,7 @@ export class TopK {
     this.limit = Math.max(8, limit);
     const n = this.limit - 2, small = Math.floor(n / 6);
     this.buckets = [["durationMs", n - small * 3], ["blockingMs", small],
-      ["forcedLayoutMs", small], ["correlation", small]].map(([key, size]) => ({key, size, rows:[]}));
+      ["forcedLayoutMs", small], ["correlation", small]].map(([key, size]) => ({key, size, rows:[], low:0, threshold:Infinity}));
     this.count = 0; this.totalMs = 0; this.maxMs = 0; this.blockingMs = 0; this.forcedLayoutMs = 0;
   }
   add(row) {
@@ -20,11 +20,16 @@ export class TopK {
     this.forcedLayoutMs += row.forcedLayoutMs || 0;
     for (const b of this.buckets) {
       const score = row[b.key] || 0;
-      if (b.rows.length < b.size) b.rows.push(row);
-      else {
-        let low = 0;
-        for (let i = 1; i < b.rows.length; i++) if ((b.rows[i][b.key] || 0) < (b.rows[low][b.key] || 0)) low = i;
-        if (score > (b.rows[low][b.key] || 0)) b.rows[low] = row;
+      if (b.rows.length < b.size) {
+        if(score<b.threshold) {b.low=b.rows.length;b.threshold=score;}
+        b.rows.push(row);
+      } else if(score>b.threshold) {
+        // Most entries cannot enter a full bucket. Scan only after a replacement.
+        b.rows[b.low]=row;b.low=0;b.threshold=b.rows[0][b.key]||0;
+        for(let i=1;i<b.rows.length;i++) {
+          const value=b.rows[i][b.key]||0;
+          if(value<b.threshold) {b.low=i;b.threshold=value;}
+        }
       }
     }
   }
