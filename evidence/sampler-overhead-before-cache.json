@@ -1,0 +1,39 @@
+{
+  "evidence": "60-second-node-synthetic-entry-replay",
+  "realHost": false,
+  "node": "v24.22.0",
+  "platform": "win32",
+  "architecture": "x64",
+  "durationMs": 60009.725099999996,
+  "batches": 551,
+  "counts": {
+    "longtasks": 27550,
+    "longFrames": 2204,
+    "events": 27550,
+    "streams": 27550
+  },
+  "overhead": {
+    "callbacksMs": 303.85960000008583,
+    "setupMs": 0.3119000000000014,
+    "cleanupMs": 68.65550000000076,
+    "callbackCount": 31373,
+    "totalMs": 372.79960000008754,
+    "scope": "Turbo setup, callbacks and cleanup; Core and report serialization separate",
+    "ratio": 0.006212319742822611
+  },
+  "targetRatio": 0.005,
+  "meetsTargetInThisHarness": false,
+  "serializedBytes": 28434,
+  "interactionOverflowEvents": 11166,
+  "cleanup": {
+    "listeners": 0,
+    "raf": 0,
+    "busListeners": 0,
+    "allObserversDisconnected": true
+  },
+  "limitations": [
+    "Synthetic entries, no native browser or TLE Core",
+    "Real-host measurements are reported separately; TT not tested",
+    "Timer callback overhead from test harness excluded"
+  ]
+}

@@ -1,0 +1,43 @@
+✔ verified functions populate source mapping without double counting source and functions (2.1858ms)
+✔ conflicting source identities remain unknown and malicious source text is discarded (0.4328ms)
+✔ capabilities distinguish unconnected from observed zero with partial instrumentation (0.6959ms)
+✔ timeline joins concurrent module evidence and generations on monotonic offsets (0.5816ms)
+✔ TLE readiness is independent of version (1.6785ms)
+✔ ST third-argument dry runs retain raw counts without creating unfinished generations (8.0678ms)
+✔ refresh retains workload metadata and legacy history never enters comparisons (2.9286ms)
+✔ daily run captures only counters, drains observer queues and releases listeners (1.9064ms)
+✔ panel timing is click-to-observed-state, missed signals do not score (3.5323ms)
+✔ never stop a pre-existing or replaced TLE sampler (1.1433ms)
+✔ hidden, unhealthy or unfinished runs stay out of grouped stats (1.3223ms)
+✔ destroy and pagehide release owned sampler, pending start and timers (0.5448ms)
+✔ refresh is tab-local, expires and is consumed once; re-enable waits for new Core (3.4952ms)
+✔ missing capabilities are null, retained details are bounded (2.5791ms)
+✔ module evidence is allow-listed; parallel phases do not inflate readiness (0.4048ms)
+✔ split scenarios; exclude invalid records and small-sample P95 (0.2663ms)
+✔ a control requires explicit opt-in, refuses a live Core and never toggles it (1.4641ms)
+✔ empty generation and unfinished streaming do not qualify (1.0634ms)
+✔ suite loads the lab on first TLE tab activation only (33.2726ms)
+✔ panel observer is scoped, settles after changes and disconnects (1.4841ms)
+✔ quota failure preserves export and provides a warning (1.5866ms)
+✔ completed generations survive an unfinished later run and manual stop (0.8275ms)
+✔ late slow details and grouped interactions are retained without secrets (5.0256ms)
+✔ failed performance observers are explicit and do not prevent other cleanup (0.8392ms)
+✔ generation-time tasks include delayed observer delivery after generation ended (0.8486ms)
+✔ Top-K keeps late worst duration, blocking, layout and endpoints under pressure (8.5682ms)
+✔ generation duplicates, stop/end, consecutive and superseded sessions are distinct (1.851ms)
+✔ generation bounds and unavailable consistency do not fabricate zero (1.254ms)
+✔ interaction IDs remain deduplicated across batches; overflow is explicit (0.7855ms)
+✔ overlapping durations use interval union and partial runs keep valid generations (0.3884ms)
+✔ ST version fallback and TT version absence are independently reported (2.0866ms)
+✔ version/settings/module comparisons only relax their declared dimension (1.7903ms)
+✔ legacy JSON remains readable but cannot silently become a formal comparison (1.146ms)
+✔ schema 2 roundtrip preserves comparison conditions and rejects unknown schema (1.2732ms)
+✔ report DOM growth does not split identical workload groups (0.3453ms)
+ℹ tests 35
+ℹ suites 0
+ℹ pass 35
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 196.1939

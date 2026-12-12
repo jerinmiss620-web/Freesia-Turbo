@@ -1,0 +1,1080 @@
+{
+  "format": "Freesia Turbo / TLE",
+  "schemaVersion": 2,
+  "turboVersion": "1.3.17",
+  "generatedAt": "2026-12-12T04:18:36.528Z",
+  "summaries": [
+    {
+      "id": "2026-12-12T04:18:36.527Z",
+      "scene": "generation",
+      "group": "[\"generation\",15,{\"turbo\":\"1.3.17\",\"stVersion\":\"1.13.0\",\"ttVersion\":null,\"hostVersionStatus\":\"available\",\"platform\":\"ST / web\",\"browser\":\"Chrome/158\",\"os\":\"unknown\",\"devicePlatform\":null,\"cpuCores\":null,\"deviceMemoryGiB\":null,\"screenWidth\":null,\"screenHeight\":null,\"width\":400,\"height\":800,\"dpr\":1,\"floors\":1,\"mounted\":3,\"characterCount\":null,\"worldbookCount\":null,\"resourceCountStatus\":{\"characters\":\"not-connected\",\"worldbooks\":\"not-connected\"},\"boosts\":{},\"workload\":{\"deviceId\":\"fixture-device\",\"taskId\":\"fixture-task\",\"resourceScale\":null,\"cache\":\"unknown\",\"declaration\":\"user-supplied-test-identifiers-not-content\"}},{\"version\":\"0.3.463\",\"api\":3,\"ready\":true,\"health\":\"ready\",\"loader\":\"0.3.12\",\"channel\":\"test\",\"bootstrap\":null,\"packages\":[{\"id\":\"session.floor\",\"version\":\"1.0.11\",\"status\":\"active\",\"enabled\":true}]},\"0.3.463\",null,null,false,true,true,true,true,false]",
+      "version": "0.3.463",
+      "metrics": {
+        "coreReadyMs": null,
+        "restoreMs": null,
+        "yieldWaitMs": null,
+        "longTaskMsPerSec": 8,
+        "maxLongTaskMs": 120,
+        "longFrameMsPerSec": 0,
+        "maxLongFrameMs": 0,
+        "blockingMsPerSec": 0,
+        "maxFrameGapMs": null,
+        "maxInteractionMs": 0,
+        "observerCallsPerSec": null,
+        "panelMedianMs": null,
+        "firstOpenInRunMs": null,
+        "repeatOpenMedianMs": null,
+        "panelLastChangeMs": null,
+        "frameGapsOver50PerSec": null,
+        "generationActiveMs": null,
+        "generationFrameMs": null,
+        "forcedLayoutMsPerSec": null
+      },
+      "issues": [],
+      "durationMs": 15000,
+      "quality": "complete",
+      "comparisonEligible": true,
+      "comparisonReasons": []
+    }
+  ],
+  "groups": [
+    {
+      "scene": "generation",
+      "version": "0.3.463",
+      "conditions": [
+        "generation",
+        15,
+        {
+          "turbo": "1.3.17",
+          "stVersion": "1.13.0",
+          "ttVersion": null,
+          "hostVersionStatus": "available",
+          "platform": "ST / web",
+          "browser": "Chrome/158",
+          "os": "unknown",
+          "devicePlatform": null,
+          "cpuCores": null,
+          "deviceMemoryGiB": null,
+          "screenWidth": null,
+          "screenHeight": null,
+          "width": 400,
+          "height": 800,
+          "dpr": 1,
+          "floors": 1,
+          "mounted": 3,
+          "characterCount": null,
+          "worldbookCount": null,
+          "resourceCountStatus": {
+            "characters": "not-connected",
+            "worldbooks": "not-connected"
+          },
+          "boosts": {},
+          "workload": {
+            "deviceId": "fixture-device",
+            "taskId": "fixture-task",
+            "resourceScale": null,
+            "cache": "unknown",
+            "declaration": "user-supplied-test-identifiers-not-content"
+          }
+        },
+        {
+          "version": "0.3.463",
+          "api": 3,
+          "ready": true,
+          "health": "ready",
+          "loader": "0.3.12",
+          "channel": "test",
+          "bootstrap": null,
+          "packages": [
+            {
+              "id": "session.floor",
+              "version": "1.0.11",
+              "status": "active",
+              "enabled": true
+            }
+          ]
+        },
+        "0.3.463",
+        null,
+        null,
+        false,
+        true,
+        true,
+        true,
+        true,
+        false
+      ],
+      "ids": [
+        "2026-12-12T04:18:36.527Z"
+      ],
+      "stats": {
+        "longTaskMsPerSec": {
+          "n": 1,
+          "median": 8,
+          "max": 8,
+          "p95": null
+        },
+        "maxLongTaskMs": {
+          "n": 1,
+          "median": 120,
+          "max": 120,
+          "p95": null
+        },
+        "longFrameMsPerSec": {
+          "n": 1,
+          "median": 0,
+          "max": 0,
+          "p95": null
+        },
+        "maxLongFrameMs": {
+          "n": 1,
+          "median": 0,
+          "max": 0,
+          "p95": null
+        },
+        "blockingMsPerSec": {
+          "n": 1,
+          "median": 0,
+          "max": 0,
+          "p95": null
+        },
+        "maxInteractionMs": {
+          "n": 1,
+          "median": 0,
+          "max": 0,
+          "p95": null
+        }
+      }
+    }
+  ],
+  "comparisons": {
+    "version": [],
+    "settings": [],
+    "modules": []
+  },
+  "reports": [
+    {
+      "id": "2026-12-12T04:18:36.527Z",
+      "scene": "generation",
+      "control": false,
+      "requestedSeconds": 15,
+      "durationMs": 15000,
+      "environment": {
+        "turbo": "1.3.17",
+        "stVersion": "1.13.0",
+        "ttVersion": null,
+        "hostVersionStatus": "available",
+        "platform": "ST / web",
+        "browser": "Chrome/158",
+        "os": "unknown",
+        "devicePlatform": null,
+        "cpuCores": null,
+        "deviceMemoryGiB": null,
+        "screenWidth": null,
+        "screenHeight": null,
+        "width": 400,
+        "height": 800,
+        "dpr": 1,
+        "floors": 1,
+        "mounted": 3,
+        "mountedDom": null,
+        "characterCount": null,
+        "worldbookCount": null,
+        "resourceCountStatus": {
+          "characters": "not-connected",
+          "worldbooks": "not-connected"
+        },
+        "boosts": {},
+        "workload": {
+          "deviceId": "fixture-device",
+          "taskId": "fixture-task",
+          "resourceScale": null,
+          "cache": "unknown",
+          "declaration": "user-supplied-test-identifiers-not-content"
+        }
+      },
+      "before": {
+        "version": "0.3.463",
+        "api": 3,
+        "ready": true,
+        "health": "ready",
+        "loader": "0.3.12",
+        "channel": "test",
+        "bootstrap": null,
+        "packages": [
+          {
+            "id": "session.floor",
+            "version": "1.0.11",
+            "status": "active",
+            "enabled": true
+          }
+        ]
+      },
+      "after": {
+        "version": "0.3.463",
+        "api": 3,
+        "ready": true,
+        "health": "ready",
+        "loader": "0.3.12",
+        "channel": "test",
+        "bootstrap": null,
+        "packages": [
+          {
+            "id": "session.floor",
+            "version": "1.0.11",
+            "status": "active",
+            "enabled": true
+          }
+        ]
+      },
+      "endFloors": 1,
+      "endMounted": 3,
+      "page": {
+        "longtask": {
+          "count": 1,
+          "totalMs": 120,
+          "maxMs": 120,
+          "blockingMs": 0,
+          "forcedLayoutMs": 0,
+          "details": [
+            {
+              "offsetMs": 50,
+              "durationMs": 120,
+              "correlation": 1
+            }
+          ],
+          "dropped": 0,
+          "limit": 64,
+          "retention": "top-k-multi-criteria-first-last"
+        },
+        "longFrame": {
+          "count": 0,
+          "totalMs": 0,
+          "maxMs": 0,
+          "blockingMs": 0,
+          "forcedLayoutMs": 0,
+          "details": [],
+          "dropped": 0,
+          "limit": 64,
+          "retention": "top-k-multi-criteria-first-last"
+        },
+        "interaction": {
+          "count": 0,
+          "totalMs": 0,
+          "maxMs": 0,
+          "blockingMs": 0,
+          "forcedLayoutMs": 0,
+          "details": [],
+          "dropped": 0,
+          "limit": 64,
+          "retention": "top-k-multi-criteria-first-last",
+          "observedUniqueLowerBound": 0,
+          "eventCount": 0,
+          "unidentifiedEvents": 0,
+          "overflowEvents": 0,
+          "status": "available",
+          "identityLimit": 16384
+        },
+        "maxFrameGapMs": null,
+        "frameGapsOver50": 0,
+        "frames": 0,
+        "hidden": false,
+        "samplingMs": 0,
+        "failures": 0,
+        "capabilities": {
+          "longtask": {
+            "status": "available"
+          },
+          "longFrame": {
+            "status": "available"
+          },
+          "interaction": {
+            "status": "available"
+          }
+        },
+        "panelAdapter": {
+          "platform": "ST",
+          "evidence": "observed-dom-selectors",
+          "dataCompletion": "not-connected"
+        },
+        "eventTiming": {
+          "count": 0,
+          "totalMs": 0,
+          "maxMs": 0,
+          "blockingMs": 0,
+          "forcedLayoutMs": 0,
+          "details": [],
+          "dropped": 0,
+          "limit": 64,
+          "retention": "top-k-multi-criteria-first-last"
+        },
+        "memory": {
+          "status": "unsupported",
+          "beforeBytes": null,
+          "afterBytes": null,
+          "deltaBytes": null
+        },
+        "overhead": {
+          "callbacksMs": 0,
+          "setupMs": 0,
+          "cleanupMs": 0,
+          "callbackCount": 55,
+          "totalMs": 0,
+          "scope": "Turbo setup, callbacks and cleanup; Core and report serialization separate",
+          "ratio": 0
+        }
+      },
+      "events": {
+        "counts": {
+          "GENERATION_STARTED": 1,
+          "STREAM_TOKEN_RECEIVED": 50,
+          "GENERATION_ENDED": 1
+        },
+        "excludedStarts": {
+          "dryRun": 0,
+          "quiet": 0,
+          "impersonate": 0
+        },
+        "subscriptions": [
+          "CHAT_CHANGED",
+          "GENERATION_STARTED",
+          "GENERATION_ENDED",
+          "STREAM_TOKEN_RECEIVED"
+        ],
+        "firstMs": {
+          "GENERATION_STARTED": 0,
+          "STREAM_TOKEN_RECEIVED": 20,
+          "GENERATION_ENDED": 1000
+        },
+        "lastMs": {
+          "GENERATION_STARTED": 0,
+          "STREAM_TOKEN_RECEIVED": 1000,
+          "GENERATION_ENDED": 1000
+        },
+        "actions": [],
+        "dropped": 0,
+        "scrollEvents": 0,
+        "inputs": 0,
+        "generation": {
+          "sessions": [
+            {
+              "id": 1,
+              "startMs": 0,
+              "firstStreamMs": 20,
+              "lastStreamMs": 1000,
+              "endMs": 1000,
+              "status": "completed",
+              "streamEvents": 50,
+              "maxStreamGapMs": 20,
+              "startObserved": true,
+              "observedUntilMs": 1000,
+              "activeMs": 1000,
+              "streamHz": 50,
+              "longtaskCount": 1,
+              "longtaskOverlapMs": 120,
+              "longFrameCount": 0,
+              "longFrameOverlapMs": 0
+            }
+          ],
+          "started": 1,
+          "completed": 1,
+          "stopped": 0,
+          "interrupted": 0,
+          "duplicateStarts": 0,
+          "orphanEnds": 0,
+          "orphanStreams": 0,
+          "dropped": 0,
+          "limit": 256,
+          "incomplete": false
+        },
+        "actionStats": {
+          "count": 0,
+          "totalMs": 0,
+          "maxMs": 0,
+          "blockingMs": 0,
+          "forcedLayoutMs": 0,
+          "details": [],
+          "dropped": 0,
+          "limit": 64,
+          "retention": "top-k-multi-criteria-first-last"
+        },
+        "timeline": {
+          "count": 2,
+          "totalMs": 0,
+          "maxMs": 0,
+          "blockingMs": 0,
+          "forcedLayoutMs": 0,
+          "details": [
+            {
+              "kind": "GENERATION_STARTED",
+              "offsetMs": 0,
+              "durationMs": 0,
+              "correlation": 1
+            },
+            {
+              "kind": "GENERATION_ENDED",
+              "offsetMs": 1000,
+              "durationMs": 0,
+              "correlation": 1
+            }
+          ],
+          "dropped": 0,
+          "limit": 128,
+          "retention": "top-k-multi-criteria-first-last"
+        }
+      },
+      "startup": null,
+      "runtime": {
+        "coreVersion": null,
+        "durationMs": 15000,
+        "timing": {
+          "longTaskCount": null,
+          "longTaskDurationMs": null,
+          "longTaskMaxDurationMs": null,
+          "longAnimationFrameCount": null,
+          "longAnimationFrameDurationMs": null,
+          "longAnimationFrameMaxDurationMs": null,
+          "memoryDeltaBytes": null,
+          "tleActivityDetailsDropped": null
+        },
+        "generation": {
+          "eventsObserved": null,
+          "streamEventTrackingAvailable": null,
+          "startedCount": null,
+          "endedCount": null,
+          "stoppedCount": null,
+          "interruptedCount": null,
+          "activeDurationMs": null,
+          "streamEventCount": null,
+          "firstStreamEventOffsetMs": null,
+          "lastStreamEventOffsetMs": null,
+          "longTasksDuringGeneration": null,
+          "longTaskDurationDuringGenerationMs": null,
+          "longAnimationFramesDuringGeneration": null,
+          "longAnimationFrameDurationDuringGenerationMs": null
+        },
+        "observers": [],
+        "operations": [
+          {
+            "kind": null,
+            "label": "module.session.floor",
+            "moduleId": null,
+            "moduleVersion": null,
+            "observerType": null,
+            "operation": null,
+            "calls": 2,
+            "totalDurationMs": null,
+            "maxDurationMs": null,
+            "forcedStyleAndLayoutMs": null,
+            "records": null,
+            "addedNodes": null,
+            "removedNodes": null,
+            "p95Ms": null,
+            "registered": null,
+            "active": null,
+            "disconnected": null,
+            "cleanupCount": null,
+            "averageMs": null,
+            "durationMs": null,
+            "forcedLayoutMs": null
+          }
+        ],
+        "capabilities": {
+          "operations": {
+            "status": "available",
+            "activity": "observed",
+            "scope": "explicitly-instrumented-callbacks-only",
+            "coverage": "partial-module-instrumentation",
+            "calls": 2,
+            "totalMs": 0,
+            "maxMs": 0,
+            "details": [
+              {
+                "kind": null,
+                "label": "module.session.floor",
+                "moduleId": null,
+                "moduleVersion": null,
+                "observerType": null,
+                "operation": null,
+                "calls": 2,
+                "totalDurationMs": null,
+                "maxDurationMs": null,
+                "forcedStyleAndLayoutMs": null,
+                "records": null,
+                "addedNodes": null,
+                "removedNodes": null,
+                "p95Ms": null,
+                "registered": null,
+                "active": null,
+                "disconnected": null,
+                "cleanupCount": null,
+                "averageMs": null,
+                "durationMs": null,
+                "forcedLayoutMs": null
+              }
+            ],
+            "retention": {
+              "count": 1,
+              "totalMs": 0,
+              "maxMs": 0,
+              "blockingMs": 0,
+              "forcedLayoutMs": 0,
+              "details": [
+                {
+                  "kind": null,
+                  "label": "module.session.floor",
+                  "moduleId": null,
+                  "moduleVersion": null,
+                  "observerType": null,
+                  "operation": null,
+                  "calls": 2,
+                  "totalDurationMs": null,
+                  "maxDurationMs": null,
+                  "forcedStyleAndLayoutMs": null,
+                  "records": null,
+                  "addedNodes": null,
+                  "removedNodes": null,
+                  "p95Ms": null,
+                  "registered": null,
+                  "active": null,
+                  "disconnected": null,
+                  "cleanupCount": null,
+                  "averageMs": null,
+                  "durationMs": null,
+                  "forcedLayoutMs": null
+                }
+              ],
+              "dropped": 0,
+              "limit": 64,
+              "retention": "top-k-multi-criteria-first-last"
+            },
+            "unavailableFields": [
+              "module-version-unless-provided",
+              "p95-unless-provided",
+              "observer-registration-lifecycle",
+              "scheduler-lifecycle"
+            ]
+          },
+          "observers": {
+            "status": "not-connected",
+            "activity": null,
+            "scope": "explicitly-instrumented-callbacks-only",
+            "coverage": "partial-module-instrumentation",
+            "calls": null,
+            "totalMs": null,
+            "maxMs": null,
+            "details": [],
+            "retention": {
+              "count": 0,
+              "totalMs": 0,
+              "maxMs": 0,
+              "blockingMs": 0,
+              "forcedLayoutMs": 0,
+              "details": [],
+              "dropped": 0,
+              "limit": 64,
+              "retention": "top-k-multi-criteria-first-last"
+            },
+            "unavailableFields": [
+              "module-version-unless-provided",
+              "p95-unless-provided",
+              "observer-registration-lifecycle",
+              "scheduler-lifecycle"
+            ]
+          },
+          "scheduler": {
+            "status": "not-connected",
+            "details": null
+          },
+          "observerLifecycle": {
+            "status": "not-connected",
+            "details": null
+          }
+        },
+        "synchronous": [],
+        "attribution": {
+          "status": null,
+          "framesProcessed": null,
+          "framesWithScriptEvidence": null,
+          "forcedStyleAndLayoutMs": null,
+          "blockingDurationMs": null,
+          "renderPhaseMs": null,
+          "styleAndLayoutPhaseMs": null,
+          "sourceIdentityOverflowEntries": null,
+          "longTaskObserverProcessingMs": null,
+          "longFrameObserverProcessingMs": null,
+          "owners": [],
+          "sources": [
+            {
+              "sourceId": null,
+              "moduleId": null,
+              "moduleVersion": null,
+              "function": null,
+              "evidence": "opaque-blob-identity",
+              "extensionId": null,
+              "owner": "unknown",
+              "sourceCharPosition": null,
+              "sourceLineNumber": null,
+              "sourceColumnNumber": null,
+              "calls": null,
+              "totalDurationMs": null,
+              "maxDurationMs": null,
+              "forcedStyleAndLayoutMs": null
+            }
+          ],
+          "functions": [],
+          "verifiedModules": [],
+          "identities": [],
+          "retention": {
+            "sources": {
+              "count": 1,
+              "totalMs": 0,
+              "maxMs": 0,
+              "blockingMs": 0,
+              "forcedLayoutMs": 0,
+              "details": [
+                {
+                  "sourceId": null,
+                  "moduleId": null,
+                  "moduleVersion": null,
+                  "function": null,
+                  "evidence": "opaque-blob-identity",
+                  "extensionId": null,
+                  "owner": "unknown",
+                  "sourceCharPosition": null,
+                  "sourceLineNumber": null,
+                  "sourceColumnNumber": null,
+                  "calls": null,
+                  "totalDurationMs": null,
+                  "maxDurationMs": null,
+                  "forcedStyleAndLayoutMs": null
+                }
+              ],
+              "dropped": 0,
+              "limit": 64,
+              "retention": "top-k-multi-criteria-first-last"
+            },
+            "functions": {
+              "count": 0,
+              "totalMs": 0,
+              "maxMs": 0,
+              "blockingMs": 0,
+              "forcedLayoutMs": 0,
+              "details": [],
+              "dropped": 0,
+              "limit": 80,
+              "retention": "top-k-multi-criteria-first-last"
+            },
+            "modules": {
+              "count": 0,
+              "totalMs": 0,
+              "maxMs": 0,
+              "blockingMs": 0,
+              "forcedLayoutMs": 0,
+              "details": [],
+              "dropped": 0,
+              "limit": 64,
+              "retention": "top-k-multi-criteria-first-last"
+            }
+          },
+          "longFrames": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0,
+            "blockingMs": 0,
+            "forcedLayoutMs": 0,
+            "details": [],
+            "dropped": 0,
+            "limit": 64,
+            "retention": "top-k-multi-criteria-first-last"
+          },
+          "coverage": {
+            "scope": "browser-exposed-script-duration",
+            "scriptMs": null,
+            "attributedMs": null,
+            "unknownMs": null,
+            "percent": null,
+            "frames": null,
+            "framesWithScripts": null,
+            "note": "Not CPU utilization. Frames without scripts and browser/renderer work remain unassigned."
+          }
+        },
+        "longTasks": []
+      },
+      "issues": [],
+      "coreSampler": {
+        "status": "available"
+      },
+      "browserStartEpochMs": 350,
+      "coreObservedMs": null,
+      "samplerStartedAt": "ours",
+      "coreClock": {
+        "offsetMs": 0,
+        "uncertaintyMs": 0
+      },
+      "loaderStartEpochMs": null,
+      "schemaVersion": 2,
+      "generationConsistency": {
+        "status": "unavailable",
+        "differences": [
+          {
+            "event": "GENERATION_STARTED",
+            "host": 1,
+            "core": null,
+            "excluded": 0,
+            "delta": null,
+            "comparableDelta": null
+          },
+          {
+            "event": "GENERATION_ENDED",
+            "host": 1,
+            "core": null,
+            "excluded": 0,
+            "delta": null,
+            "comparableDelta": null
+          },
+          {
+            "event": "GENERATION_STOPPED",
+            "host": 0,
+            "core": null,
+            "excluded": 0,
+            "delta": null,
+            "comparableDelta": null
+          },
+          {
+            "event": "STREAM_TOKEN_RECEIVED",
+            "host": 50,
+            "core": null,
+            "excluded": 0,
+            "delta": null,
+            "comparableDelta": null
+          }
+        ],
+        "note": "Raw event counts have different filters/windows; a mismatch is evidence, not a correction."
+      },
+      "quality": {
+        "status": "complete",
+        "issues": [],
+        "duration": {
+          "requestedMs": 15000,
+          "actualMs": 15000,
+          "early": false
+        },
+        "generation": {
+          "completed": 1,
+          "stopped": 0,
+          "incomplete": false
+        },
+        "formalComparison": true
+      },
+      "timeline": {
+        "clock": "sample-relative-monotonic-ms",
+        "rows": [
+          {
+            "kind": "GENERATION_STARTED",
+            "offsetMs": 0,
+            "durationMs": 0,
+            "correlation": 1
+          },
+          {
+            "kind": "generation",
+            "id": 1,
+            "offsetMs": 0,
+            "durationMs": 1000,
+            "status": "completed"
+          },
+          {
+            "offsetMs": 50,
+            "durationMs": 120,
+            "correlation": 1,
+            "kind": "longtask"
+          },
+          {
+            "kind": "GENERATION_ENDED",
+            "offsetMs": 1000,
+            "durationMs": 0,
+            "correlation": 1
+          }
+        ],
+        "correlations": [
+          {
+            "index": 2,
+            "related": [
+              {
+                "index": 1,
+                "overlapMs": 120
+              }
+            ]
+          }
+        ],
+        "retainedBusyUnionMs": 120,
+        "complete": false,
+        "note": "Bounded retained evidence only. Overlap is not causation; durations across categories must not be summed."
+      },
+      "sections": {
+        "startup": null,
+        "mainThread": {
+          "count": 1,
+          "totalMs": 120,
+          "maxMs": 120,
+          "blockingMs": 0,
+          "forcedLayoutMs": 0,
+          "details": [
+            {
+              "offsetMs": 50,
+              "durationMs": 120,
+              "correlation": 1
+            }
+          ],
+          "dropped": 0,
+          "limit": 64,
+          "retention": "top-k-multi-criteria-first-last"
+        },
+        "framesAndInteraction": {
+          "frames": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0,
+            "blockingMs": 0,
+            "forcedLayoutMs": 0,
+            "details": [],
+            "dropped": 0,
+            "limit": 64,
+            "retention": "top-k-multi-criteria-first-last"
+          },
+          "interaction": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0,
+            "blockingMs": 0,
+            "forcedLayoutMs": 0,
+            "details": [],
+            "dropped": 0,
+            "limit": 64,
+            "retention": "top-k-multi-criteria-first-last",
+            "observedUniqueLowerBound": 0,
+            "eventCount": 0,
+            "unidentifiedEvents": 0,
+            "overflowEvents": 0,
+            "status": "available",
+            "identityLimit": 16384
+          }
+        },
+        "sources": [
+          {
+            "sourceId": null,
+            "moduleId": null,
+            "moduleVersion": null,
+            "function": null,
+            "evidence": "opaque-blob-identity",
+            "extensionId": null,
+            "owner": "unknown",
+            "sourceCharPosition": null,
+            "sourceLineNumber": null,
+            "sourceColumnNumber": null,
+            "calls": null,
+            "totalDurationMs": null,
+            "maxDurationMs": null,
+            "forcedStyleAndLayoutMs": null
+          }
+        ],
+        "modules": [],
+        "background": {
+          "operations": {
+            "status": "available",
+            "activity": "observed",
+            "scope": "explicitly-instrumented-callbacks-only",
+            "coverage": "partial-module-instrumentation",
+            "calls": 2,
+            "totalMs": 0,
+            "maxMs": 0,
+            "details": [
+              {
+                "kind": null,
+                "label": "module.session.floor",
+                "moduleId": null,
+                "moduleVersion": null,
+                "observerType": null,
+                "operation": null,
+                "calls": 2,
+                "totalDurationMs": null,
+                "maxDurationMs": null,
+                "forcedStyleAndLayoutMs": null,
+                "records": null,
+                "addedNodes": null,
+                "removedNodes": null,
+                "p95Ms": null,
+                "registered": null,
+                "active": null,
+                "disconnected": null,
+                "cleanupCount": null,
+                "averageMs": null,
+                "durationMs": null,
+                "forcedLayoutMs": null
+              }
+            ],
+            "retention": {
+              "count": 1,
+              "totalMs": 0,
+              "maxMs": 0,
+              "blockingMs": 0,
+              "forcedLayoutMs": 0,
+              "details": [
+                {
+                  "kind": null,
+                  "label": "module.session.floor",
+                  "moduleId": null,
+                  "moduleVersion": null,
+                  "observerType": null,
+                  "operation": null,
+                  "calls": 2,
+                  "totalDurationMs": null,
+                  "maxDurationMs": null,
+                  "forcedStyleAndLayoutMs": null,
+                  "records": null,
+                  "addedNodes": null,
+                  "removedNodes": null,
+                  "p95Ms": null,
+                  "registered": null,
+                  "active": null,
+                  "disconnected": null,
+                  "cleanupCount": null,
+                  "averageMs": null,
+                  "durationMs": null,
+                  "forcedLayoutMs": null
+                }
+              ],
+              "dropped": 0,
+              "limit": 64,
+              "retention": "top-k-multi-criteria-first-last"
+            },
+            "unavailableFields": [
+              "module-version-unless-provided",
+              "p95-unless-provided",
+              "observer-registration-lifecycle",
+              "scheduler-lifecycle"
+            ]
+          },
+          "observers": {
+            "status": "not-connected",
+            "activity": null,
+            "scope": "explicitly-instrumented-callbacks-only",
+            "coverage": "partial-module-instrumentation",
+            "calls": null,
+            "totalMs": null,
+            "maxMs": null,
+            "details": [],
+            "retention": {
+              "count": 0,
+              "totalMs": 0,
+              "maxMs": 0,
+              "blockingMs": 0,
+              "forcedLayoutMs": 0,
+              "details": [],
+              "dropped": 0,
+              "limit": 64,
+              "retention": "top-k-multi-criteria-first-last"
+            },
+            "unavailableFields": [
+              "module-version-unless-provided",
+              "p95-unless-provided",
+              "observer-registration-lifecycle",
+              "scheduler-lifecycle"
+            ]
+          },
+          "scheduler": {
+            "status": "not-connected",
+            "details": null
+          },
+          "observerLifecycle": {
+            "status": "not-connected",
+            "details": null
+          }
+        },
+        "forcedLayout": {
+          "ms": 0,
+          "scope": "browser-long-frames"
+        },
+        "panels": [],
+        "generation": {
+          "sessions": [
+            {
+              "id": 1,
+              "startMs": 0,
+              "firstStreamMs": 20,
+              "lastStreamMs": 1000,
+              "endMs": 1000,
+              "status": "completed",
+              "streamEvents": 50,
+              "maxStreamGapMs": 20,
+              "startObserved": true,
+              "observedUntilMs": 1000,
+              "activeMs": 1000,
+              "streamHz": 50,
+              "longtaskCount": 1,
+              "longtaskOverlapMs": 120,
+              "longFrameCount": 0,
+              "longFrameOverlapMs": 0
+            }
+          ],
+          "started": 1,
+          "completed": 1,
+          "stopped": 0,
+          "interrupted": 0,
+          "duplicateStarts": 0,
+          "orphanEnds": 0,
+          "orphanStreams": 0,
+          "dropped": 0,
+          "limit": 256,
+          "incomplete": false
+        },
+        "memory": {
+          "status": "unsupported",
+          "beforeBytes": null,
+          "afterBytes": null,
+          "deltaBytes": null
+        },
+        "quality": {
+          "status": "complete",
+          "issues": [],
+          "duration": {
+            "requestedMs": 15000,
+            "actualMs": 15000,
+            "early": false
+          },
+          "generation": {
+            "completed": 1,
+            "stopped": 0,
+            "incomplete": false
+          },
+          "formalComparison": true
+        },
+        "coverage": {
+          "scope": "browser-exposed-script-duration",
+          "scriptMs": null,
+          "attributedMs": null,
+          "unknownMs": null,
+          "percent": null,
+          "frames": null,
+          "framesWithScripts": null,
+          "note": "Not CPU utilization. Frames without scripts and browser/renderer work remain unassigned."
+        }
+      },
+      "reportProcessingMs": 0
+    }
+  ],
+  "notes": [
+    "page 是本页观测，runtime 是 TLE 独立计时。两组、嵌套阶段、长任务和长帧可能重叠，均不可相加。",
+    "启动阶段以 startSource 为准。页面观测仅从 Turbo 介入开始，结束时可能含后台更新。未测到启用前时间。",
+    "actions 分别记录可见、后续帧、DOM 变化、静默和关闭。dataReady 未接入时为空，DOM 静默不代表数据完成。",
+    "事件时间为本次采样相对时间。CHAT_CHANGED 为收到通知的时刻。Event Timing 仅记录浏览器提供的慢事件。",
+    "页面明细有界 Top-K，保留最慢、阻塞、强制布局及首尾；累计统计独立保留。Core 侧已丢弃的数据不能恢复。未知来源不归 TLE。",
+    "分组只按可观测条件。排除有提示的轮次，少于 20 个有效值省略 P95。缓存模式只反映功能包恢复路径。"
+  ],
+  "evidence": {
+    "type": "synthetic-contract-fixture",
+    "realHost": false,
+    "clock": "deterministic",
+    "note": "Not a SillyTavern/TauriTavern acceptance sample"
+  }
+}
