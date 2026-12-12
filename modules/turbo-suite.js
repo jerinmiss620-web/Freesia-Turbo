@@ -8222,7 +8222,7 @@ button.lt-btn.danger {
     const loader = [WIN.__TLE_REMOTE_LOADER_TEST_V1__, WIN.__TLE_REMOTE_LOADER_STABLE_V1__]
       .find(item => item && item.diagnostics?.destroyed !== true);
     const diagnostics = WIN.__TLE_REMOTE_LOADER_DIAGNOSTICS__;
-    const out = {core:null,loader:null,packages:[],manifestVersion:null,manifestEvidence:"not-exposed"};
+    const out = {core:null,loader:null,bootstrap:{version:WIN.__TLE_REMOTE_BOOTSTRAP_V1__?.version??null},packages:[],manifestVersion:null,manifestEvidence:"not-exposed"};
     try { if (core && typeof core.version === "string" && typeof core.getStatus === "function" && core.state?.destroyed !== true) {
       out.core={version:core.version,apiVersion:core.apiVersion,ready:core.state?.ready??null,global:"__TAVERN_LAYOUT_ENGINE_V02__"};
       const rows=core.getStatus();

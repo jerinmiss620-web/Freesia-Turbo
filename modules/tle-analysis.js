@@ -22,7 +22,9 @@ function retain(rows,limit=64) {
   const top=new TopK(limit);
   for (const row of rows) top.add({...row,durationMs:row.totalDurationMs ?? row.durationMs,
     forcedLayoutMs:row.forcedStyleAndLayoutMs ?? row.forcedLayoutMs});
-  return top.snapshot();
+  const retained=top.snapshot();
+  retained.details.sort((a,b)=>(b.totalDurationMs ?? b.durationMs ?? 0)-(a.totalDurationMs ?? a.durationMs ?? 0));
+  return retained;
 }
 
 export function attributionReport(raw) {

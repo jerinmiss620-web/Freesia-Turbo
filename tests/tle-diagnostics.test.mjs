@@ -1,93 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {EventEmitter} from "node:events";
-import {createTleDiagnostics} from "../modules/tle-diagnostics.js";
 import {tleHealth} from "../modules/turbo-suite.js";
 import {compareGroups, runtimeReport, startupReport} from "../modules/tle-report.js";
 
-const arm="freesia.tle.next.v1", key="freesia.tle.history.v1";
-function host() {
-  let clock=0,id=0,active=null,stopped=0,blob,open=false;
-  const timers=new Map(), frames=new Map(), listeners=new Map(), store=new Map(), controls={}, observers=[];
-  function tick(dt) {
-    const target=clock+dt;
-    for (;;) {
-      const entry=[...timers].sort((a,b)=>a[1].at-b[1].at)[0];
-      if (!entry || entry[1].at>target) break;
-      timers.delete(entry[0]);
-      clock=entry[1].at;
-      entry[1].fn();
-    }
-    clock=target;
-  }
-  const events={
-    addEventListener(n,fn){ listeners.set(n,fn); },
-    removeEventListener(n,fn){ if (listeners.get(n)===fn) listeners.delete(n); },
-  };
-  class Observer {
-    static supportedEntryTypes=["longtask","long-animation-frame","event"];
-    constructor(cb){this.cb=cb;this.queue=[];}
-    observe({type}) {this.type=type;observers.push(this);}
-    disconnect(){this.off=true;}
-    takeRecords(){return this.queue.splice(0);}
-  }
-  const node=()=>({add(){},append(){},replaceChildren(){},click(){}});
-  const root={
-    set innerHTML(html){for(const m of html.matchAll(/data-lab="(\w+)"/g)) controls[m[1]]=node();},
-    querySelector(selector){return controls[selector.split("=")[1].slice(0,-1)];},
-  };
-  const win={
-    ...events, performance:{now:()=>clock,timeOrigin:0},navigator:{userAgent:"Chrome/158"},
-    document:{...events,hidden:false,createElement:node,getElementById:()=>({childElementCount:3}),
-      querySelector:()=>open ? {getBoundingClientRect:()=>({height:3,width:5,top:0,left:0,bottom:3,right:5})} : null},
-    innerWidth:400,innerHeight:800,devicePixelRatio:1,
-    Blob, URL:{createObjectURL(b){blob=b;return "blob:fixture";},revokeObjectURL(){}},
-    Option:class {},confirm:()=>true, PerformanceObserver:Observer,
-    sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
-    setTimeout(fn,delay){timers.set(++id,{fn,at:clock+delay});return id;},clearTimeout:n=>timers.delete(n),
-    requestAnimationFrame(fn){frames.set(++id,fn);return id;},cancelAnimationFrame:n=>frames.delete(n),
-  };
-  const ctx={chat:[{mes:"secret-message"}],eventSource:new EventEmitter(),
-    event_types:{CHAT_CHANGED:"chat",GENERATION_STARTED:"gen",STREAM_TOKEN_RECEIVED:"stream",GENERATION_ENDED:"end"}};
-  const contract={core:{version:"0.3.463",apiVersion:3,ready:true},loader:{version:"0.3.12",channel:"test"},
-    packages:[{id:"session.floor",version:"1.0.11",enabled:true,status:"active"}]};
-  const sampler={
-    snapshot:()=>({active:!!active,startedAt:active}),
-    start(){ active="ours";return this.snapshot(); },
-    stop(){stopped++;active=null;return {sampleDurationMs:15000,operations:[{label:"module.session.floor",calls:2}],
-      private:"secret-message", attribution:{sources:[{source:"blob:secret-message",evidence:"opaque-blob-identity"}]}};},
-  };
-  const trace={schemaVersion:1,coreVersion:"0.3.463",startSource:"loader.diagnostics.startedAt",
-    loaderCompletionStatus:"success",totalToCoreReadyMs:1684.6,loaderStartupTotalMs:1699.2,
-    stages:[{name:"core.packages.update.background",durationMs:411.1}]};
-  const install=()=>win.__TAVERN_LAYOUT_ENGINE_V02__={
-    state:{ready:true},performanceSampler:sampler,
-    diagnostics:{collectReport:()=>({secret:"secret-message",startupPerformance:trace})},
-  };
-  install();
-  function load(){
-    const lab=createTleDiagnostics({win,context:()=>ctx,live:()=>({...contract,health:tleHealth(contract)}),
-      own:()=>false,settings:()=>({}),version:"1.3.17",busy:()=>false,minimize(){},changed(){}});
-    lab.boot();
-    lab.mount(root);
-    controls.scene.value="daily";
-    controls.length.value="15";
-    return lab;
-  }
-  function clean(){
-    assert.equal(listeners.size,0);
-    assert.equal(frames.size,0);
-    assert.equal(ctx.eventSource.eventNames().length,0);
-    assert.ok(observers.every(o=>o.off));
-    assert.equal(timers.size,0);
-  }
-  return {win,ctx,contract,load,install,store,controls,tick,clean,listeners,observers,
-    start(scene="daily"){ controls.scene.value=scene; controls.start.onclick(); tick(350); },
-    frame(){ tick(17); for (const [id,fn] of [...frames]) {frames.delete(id);fn(clock);} },
-    show(){open=true;}, get stopped(){return stopped;}, replace(){active="foreign";},
-    async exported(){controls.download.onclick();tick(2000);return JSON.parse(await blob.text());},
-    last:()=>JSON.parse(store.get(key)).at(-1).detail};
-}
+import {host,arm,key} from "./helpers/host.mjs";
 
 test("TLE readiness is independent of version",()=>{
   const {contract:c}=host();
@@ -284,3 +200,20 @@ test("quota failure preserves export and provides a warning",async()=>{
   assert.equal(r.page.interaction.details[0].presentationMs,70);
   assert.ok(!JSON.stringify(r).includes("secret-message"));
  });
+
+test("failed performance observers are explicit and do not prevent other cleanup",()=>{
+  const h=host();const Native=h.win.PerformanceObserver;
+  h.win.PerformanceObserver=class extends Native {observe(options){super.observe(options);if(options.type==="event") throw Error("unsupported implementation");}};
+  const raf=h.win.requestAnimationFrame,timeout=h.win.setTimeout;
+  h.load();h.start();h.tick(15000);h.clean();
+  assert.equal(h.last().page.capabilities.interaction.status,"failed");
+  assert.ok(h.last().issues.includes("probe-failed"));
+  assert.equal(h.win.requestAnimationFrame,raf);assert.equal(h.win.setTimeout,timeout);
+});
+test("generation-time tasks include delayed observer delivery after generation ended",()=>{
+  const h=host();h.load();h.start("generation");h.ctx.eventSource.emit("gen");
+  h.tick(1000);h.ctx.eventSource.emit("end");
+  h.observers[0].queue.push({startTime:400,duration:500});
+  h.tick(14000);h.clean();
+  const g=h.last().events.generation.sessions[0];assert.equal(g.longtaskCount,1);assert.equal(g.longtaskOverlapMs,500);
+});

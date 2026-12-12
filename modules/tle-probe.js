@@ -1,5 +1,5 @@
 import { round } from "./tle-report.js";
-import { TopK, Generations, Interactions, overlap } from "./tle-metrics.js";
+import { TopK, Generations, Interactions, overlap, safeTarget } from "./tle-metrics.js";
 
 // All listeners, animation callbacks and observers belong to a single bounded measurement.
 const targets = [
@@ -19,6 +19,7 @@ const controls = [
   ["search","#tle-global-search-panel"], ["info","#tle-quick-picker, .tle-sidebar-info"],
   ["navigation","#tle-navigation-dock-toggle, #tle-drawer-back, #top-settings-holder"],
   ["scroll","#tle-scroll-bottom, #chat"], ["composer","#send_form"],
+  ["characters","#rm_print_characters_block"], ["worldbooks","#WorldInfo"],
 ];
 const signals = ["CHAT_CHANGED","MESSAGE_SENT","MESSAGE_RECEIVED","MESSAGE_DELETED",
   "MESSAGE_SWIPED","CHARACTER_MESSAGE_RENDERED","USER_MESSAGE_RENDERED","GENERATION_STARTED",
@@ -37,17 +38,22 @@ export function startProbe({win, context, own, start, daily}) {
   const now = () => win.performance.now();
   const doc = win.document;
   const clean = [], observers = [];
-  const generations = new Generations(), interactions = new Interactions();
+  const generations = new Generations(), interactions = new Interactions(), rawEvents = new TopK();
   const actionDetails = new TopK(), timeline = new TopK(128), counters = {}, opens = new Map();
+  const followingFrames=[];
   const overhead = {callbacksMs:0, setupMs:0, cleanupMs:0, callbackCount:0};
   const measured = fn => (...args) => {
     const t=now();
-    try { return fn(...args); } finally { overhead.callbacksMs+=now()-t; overhead.callbackCount++; }
+    try { return fn(...args); }
+    catch { page.failures++; }
+    finally { overhead.callbacksMs+=now()-t; overhead.callbackCount++; }
   };
   const setupAt=now();
   const memoryStart=Number.isFinite(win.performance.memory?.usedJSHeapSize) ? win.performance.memory.usedJSHeapSize : null;
   const page = {longtask:null, longFrame:null, interaction:null, maxFrameGapMs:null,
-    frameGapsOver50:0, frames:0, hidden:doc.hidden, samplingMs:0};
+    frameGapsOver50:0, frames:0, hidden:doc.hidden, samplingMs:0, failures:0,
+    capabilities:{}, panelAdapter:{platform:win.__TAURITAVERN__ || win.__TAURI_INTERNALS__ || win.__TAURI__ ? "TT":"ST",
+      evidence:"observed-dom-selectors",dataCompletion:"not-connected"}};
   const events = {counts:{}, subscriptions:[], firstMs:{}, lastMs:{}, actions:[], dropped:0, scrollEvents:0, inputs:0};
   let closed = false, end = Infinity, lastFrame = null, frame = 0, pending = null;
   const on = (obj, name, fn) => {
@@ -57,6 +63,7 @@ export function startProbe({win, context, own, start, daily}) {
   };
   function watch(type,key) {
     const PO = win.PerformanceObserver;
+    page.capabilities[key]={status:"unsupported"};
     if (!PO?.supportedEntryTypes?.includes(type)) return;
     const top = new TopK();
     counters[key]=top;
@@ -64,7 +71,14 @@ export function startProbe({win, context, own, start, daily}) {
       for (const x of entries) {
         if (x.startTime < start || x.startTime >= end || !Number.isFinite(x.duration)) continue;
         if (key==="interaction") {
-          if (!own({target:x.target}) && !x.target?.getRootNode?.()?.host?.closest?.("#freesia-turbo-01-panel")) interactions.add(x,start);
+          if (!own({target:x.target}) && !x.target?.getRootNode?.()?.host?.closest?.("#freesia-turbo-01-panel")) {
+            interactions.add(x,start);
+            rawEvents.add({offsetMs:round(x.startTime-start),durationMs:round(x.duration),
+              interactionId:Number.isSafeInteger(x.interactionId)?x.interactionId:null,
+              name:/^(click|pointerdown|pointerup|mousedown|mouseup|keydown|keyup|touchstart|touchend|input|beforeinput)$/.test(x.name)?x.name:"other",
+              inputDelayMs:round(Math.max(0,x.processingStart-x.startTime)),processingMs:round(Math.max(0,x.processingEnd-x.processingStart)),
+              presentationMs:round(Math.max(0,x.startTime+x.duration-x.processingEnd)),target:safeTarget(x.target)});
+          }
           continue;
         }
         const row = {offsetMs:round(x.startTime-start), durationMs:round(x.duration)};
@@ -98,14 +112,16 @@ export function startProbe({win, context, own, start, daily}) {
       observers.push({obs,consume:consumeMeasured});
       obs.observe(type==="event" ? {type,durationThreshold:16} : {type});
       page[key] = {status:"available"};
-    } catch { page[key]=null; }
+      page.capabilities[key]={status:"available"};
+    } catch { page[key]=null; page.capabilities[key]={status:"failed"}; }
   }
   // Record a narrow mutation window only on the panel the user just opened.
   // A quiet DOM is a separate observation, not proof that async data is complete.
   let panel=null;
   function endPanel(reason) {
     if (!panel) return;
-    panel.observer.disconnect();
+    try { panel.consume(panel.observer.takeRecords?.() || []); } catch {page.failures++;}
+    try { panel.observer.disconnect(); } catch {page.failures++;}
     panel.row.panelEnd=reason;
     retainAction(panel.row);
     panel=null;
@@ -114,18 +130,19 @@ export function startProbe({win, context, own, start, daily}) {
     if (!win.MutationObserver || selector.startsWith("body")) return;
     const target=doc.querySelector(selector);
     if (!target) return;
-    const observer=new win.MutationObserver(measured(records=>{
-      if (panel?.row!==row) return;
+    const consume=measured(records=>{
+      if (panel?.row!==row || !records.length) return;
       panel.last=now();
       row.panelMutations+=records.length;
       row.firstPanelChangeMs ??= round(panel.last-at);
       row.lastPanelChangeMs=round(panel.last-at);
       row.domUpdateSpanMs=round(row.lastPanelChangeMs-row.firstPanelChangeMs);
-    }));
+    });
+    const observer=new win.MutationObserver(consume);
     try { observer.observe(target,{childList:true,subtree:true,characterData:true}); }
     catch { observer.disconnect(); return; }
     row.panelMutations=0;
-    panel={observer,row,at,last:now(),target};
+    panel={observer,row,at,last:now(),target,consume};
   }
   function tick(ts) {
     if (closed) return;
@@ -136,6 +153,7 @@ export function startProbe({win, context, own, start, daily}) {
       if (gap > 50) page.frameGapsOver50++;
     }
     lastFrame = ts;
+    for(const item of followingFrames.splice(0)) item.row.postVisibleFrameMs=round(now()-item.at);
     if (panel) {
       if (panel.row.postVisibleFrameMs===null) panel.row.postVisibleFrameMs=round(now()-panel.at);
       if (!panel.target.isConnected) endPanel("removed");
@@ -158,6 +176,7 @@ export function startProbe({win, context, own, start, daily}) {
           row.transitionMs=round(now()-at);
           if (current) {
             row.firstVisibleMs=row.transitionMs;
+            followingFrames.push({row,at});
             row.openOrdinal=(opens.get(row.kind)||0)+1;
             opens.set(row.kind,row.openOrdinal);
             row.cacheState=row.openOrdinal===1 ? "unknown-first-in-sample" : "repeat-in-sample";
@@ -168,8 +187,9 @@ export function startProbe({win, context, own, start, daily}) {
         } else pending.checkAt=now()+50;
       }
     }
-    frame = win.requestAnimationFrame(measured(tick));
+    frame = win.requestAnimationFrame(frameTick);
   }
+  const frameTick=measured(tick);
   function retainAction(row) {
     if (row.retained) return;
     row.retained=true;
@@ -185,6 +205,7 @@ export function startProbe({win, context, own, start, daily}) {
     const row={kind,offsetMs:round(at-start),nextFrameMs:null,transitionMs:null,state:selector?"pending":"event",
       firstVisibleMs:null,postVisibleFrameMs:null,domUpdateSpanMs:null,dataReadyMs:null,dataReadyStatus:"not-connected"};
     pending={row,selector,initial:selector && visible(win,selector),at,checkAt:at};
+    return row;
   }
   function click(e) {
     if (own(e) || !e.target?.closest) return;
@@ -204,7 +225,7 @@ export function startProbe({win, context, own, start, daily}) {
       if (!name) continue;
       const handler = measured((type,dryRun) => {
         if (closed) return;
-        const t=round(now()-start);
+        const t=now()-start;
         events.counts[key]=(events.counts[key]||0)+1;
         events.firstMs[key] ??= t;
         events.lastMs[key]=t;
@@ -224,19 +245,24 @@ export function startProbe({win, context, own, start, daily}) {
     const cleanupAt=now();
     end=at;
     closed=true;
+    const beforeDrain=overhead.callbacksMs;
     endPanel("stopped");
     if (pending) { retainAction(pending.row); pending=null; }
-    for (const fn of clean) { try { fn(); } catch {} }
-    if (frame) win.cancelAnimationFrame(frame);
-    const beforeDrain=overhead.callbacksMs;
+    for (const fn of clean) { try { fn(); } catch {page.failures++;} }
+    if (frame) { try {win.cancelAnimationFrame(frame);} catch {page.failures++;} }
     for (const {obs,consume} of observers) {
-      try { consume(obs.takeRecords()); } catch {}
-      try { obs.disconnect(); } catch {}
+      try { consume(obs.takeRecords()); } catch {page.failures++;}
+      try { obs.disconnect(); } catch {page.failures++;}
     }
     const drainMs=overhead.callbacksMs-beforeDrain;
     for (const key of ["longtask","longFrame"]) if (page[key]) page[key]=counters[key].snapshot();
     if (page.interaction) page.interaction=interactions.snapshot();
+    page.eventTiming=page.interaction ? rawEvents.snapshot() : null;
     events.generation=generations.finish(at-start);
+    for(const g of events.generation.sessions) for(const key of ["longtask","longFrame"]) {
+      g[key+"Count"]=page[key] ? (g[key+"Count"]||0) : null;
+      g[key+"OverlapMs"]=page[key] ? (g[key+"OverlapMs"]||0) : null;
+    }
     events.actions=actionDetails.snapshot().details;
     events.actionStats=actionDetails.snapshot(); events.dropped=events.actionStats.dropped;
     events.timeline=timeline.snapshot();
@@ -258,10 +284,18 @@ export function startProbe({win, context, own, start, daily}) {
     watch("event","interaction");
     if (daily) {
       on(win,"click",click);
-      on(doc,"scroll",e=>{ if (e.target?.id==="chat") { events.scrollEvents++; timeline.add({kind:"scroll",offsetMs:now()-start,durationMs:0}); } });
-      on(doc,"input",e=>{ if (!own(e)) events.inputs++; });
+      on(doc,"scroll",e=>{
+        if(e.target?.id==="chat") {events.scrollEvents++;timeline.add({kind:"scroll",offsetMs:now()-start,durationMs:0});}
+        else for(const [kind,selector] of controls.filter(x=>["characters","worldbooks"].includes(x[0]))) {
+          if(e.target?.closest?.(selector)) {timeline.add({kind:kind+"-scroll",offsetMs:now()-start,durationMs:0});break;}
+        }
+      });
+      on(doc,"input",e=>{
+        if(own(e)) return;events.inputs++;
+        for(const [kind,selector] of controls) if(e.target?.closest?.(selector)) {mark(kind).operation="search-or-filter-input";break;}
+      });
       bindHost();
-      frame=win.requestAnimationFrame(measured(tick));
+      frame=win.requestAnimationFrame(frameTick);
     }
     overhead.setupMs=now()-setupAt;
     return finish;

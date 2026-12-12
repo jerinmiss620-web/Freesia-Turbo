@@ -19,7 +19,8 @@ export function versionSnapshot(live) {
   return {
     version: code(live?.core?.version), api: round(live?.core?.apiVersion),
     ready: bool(live?.core?.ready), health: code(live?.health) || "no-core",
-    loader: code(live?.loader?.version), channel: code(live?.loader?.channel), bootstrap:code(live?.bootstrap?.version),
+    loader: code(live?.loader?.version), channel: code(live?.loader?.channel),
+    bootstrap:code(live?.bootstrap?.version || live?.bootstrapMeta?.version || live?.bootstraps?.[0]?.version),
     packages: list(live?.packages).slice(0,100).map(p => ({
       ...ids(p, "id version status"), enabled: bool(p.enabled),
     })).sort((a,b) => String(a.id).localeCompare(String(b.id))),
@@ -121,13 +122,21 @@ export function summarize(run) {
   const group = JSON.stringify([scene, run.requestedSeconds, e, after, before?.version,
     s?.restoreMode, s?.startSource, !!s?.stages.some(t=>t.name==="core.startup-performance-sampler.start"),
     !!r, !!page.longtask, !!page.longFrame, !!page.interaction, run.control]);
-  return {id:run.id, scene, group, version:run.control ? "关闭对照" : after.version, metrics, issues, durationMs:run.durationMs};
+  const reasons=[];
+  if (!e.workload?.deviceId) reasons.push("missing-device-id");
+  if (!e.workload?.taskId) reasons.push("missing-workload-id");
+  if (e.hostVersionStatus!=="available") reasons.push("missing-host-version");
+  if (e.floors===null) reasons.push("missing-chat-size");
+  if (["characters","worldbooks"].includes(scene) && !e.workload?.resourceScale) reasons.push("missing-resource-scale");
+  if (run.endFloors!==e.floors && scene!=="generation" && scene!=="chat") reasons.push("changed-chat-size");
+  return {id:run.id, scene, group, version:run.control ? "关闭对照" : after.version, metrics, issues, durationMs:run.durationMs,
+    quality:run.quality?.status ?? "legacy",comparisonEligible:!issues.length&&!reasons.length,comparisonReasons:reasons};
 }
 
 export function compareGroups(rows) {
   const groups = new Map();
   for (const row of rows) {
-    if (row.issues.length) continue;
+    if (row.issues.length || row.comparisonEligible===false) continue;
     if (!groups.has(row.group)) groups.set(row.group, []);
     groups.get(row.group).push(row);
   }
@@ -142,4 +151,33 @@ export function compareGroups(rows) {
     }
     return {scene, version, conditions:JSON.parse(group), ids:items.map(x=>x.id), stats};
   });
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value==="object") return Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])]));
+  return value;
+}
+export function compareVariants(rows,dimension="version") {
+  if (!["version","settings","modules"].includes(dimension)) throw Error("Unknown comparison dimension");
+  const groups=compareGroups(rows.filter(r=>r.comparisonEligible===true)), out=[];
+  const key=g=>{
+    const conditions=JSON.parse(JSON.stringify(g.conditions));
+    if(dimension==="version") {delete conditions[2].turbo;delete conditions[3].version;conditions[4]=null;}
+    if(dimension==="settings") delete conditions[2].boosts;
+    if(dimension==="modules") delete conditions[3].packages;
+    return JSON.stringify(canonical(conditions));
+  };
+  for(let i=0;i<groups.length;i++) for(let j=i+1;j<groups.length;j++) {
+    const a=groups[i],b=groups[j];if(key(a)!==key(b)) continue;
+    const metrics={};
+    for(const name of Object.keys(a.stats)) {
+      const x=a.stats[name].median,y=b.stats[name]?.median;
+      if(!Number.isFinite(y)) continue;
+      metrics[name]={before:x,after:y,delta:round(y-x),percent:x===0?null:round((y-x)/x*100)};
+    }
+    out.push({dimension,beforeIds:a.ids,afterIds:b.ids,metrics,
+      note:"Matched declared workload and observed conditions; differences do not prove causation."});
+  }
+  return out;
 }
