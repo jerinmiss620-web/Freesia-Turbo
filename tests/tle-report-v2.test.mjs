@@ -47,3 +47,10 @@ test("schema 2 roundtrip preserves comparison conditions and rejects unknown sch
   assert.deepEqual(rows[0].summary,summarize({...a,quality:{status:"complete"}}));
   assert.throws(()=>readReportBundle('{"format":"Freesia Turbo / TLE","schemaVersion":3,"reports":[]}'));
 });
+
+test("report DOM growth does not split identical workload groups",()=>{
+  const a=run(),b=structuredClone(a);b.id="fixture-2";
+  a.environment.mountedDom=1000;b.environment.mountedDom=1400;
+  const groups=compareGroups([summarize(a),summarize(b)]);
+  assert.equal(groups.length,1);assert.equal(groups[0].stats.maxLongTaskMs.n,2);
+});

@@ -119,7 +119,9 @@ export function summarize(run) {
     forcedLayoutMsPerSec: r?.attribution?.status && r.attribution.status!=="loaf-unavailable" ? rate(r.attribution.forcedStyleAndLayoutMs) : null,
   };
   // Separate evidence quality and workloads. A matching group is never a causal claim.
-  const group = JSON.stringify([scene, run.requestedSeconds, e, after, before?.version,
+  // Whole-document DOM count includes our growing report UI; it is evidence, not workload identity.
+  const {mountedDom, ...conditions}=e;
+  const group = JSON.stringify([scene, run.requestedSeconds, conditions, after, before?.version,
     s?.restoreMode, s?.startSource, !!s?.stages.some(t=>t.name==="core.startup-performance-sampler.start"),
     !!r, !!page.longtask, !!page.longFrame, !!page.interaction, run.control]);
   const reasons=[];
