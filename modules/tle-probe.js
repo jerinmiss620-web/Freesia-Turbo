@@ -230,10 +230,11 @@ export function startProbe({win, context, own, start, daily}) {
         events.firstMs[key] ??= t;
         events.lastMs[key]=t;
         // ST's contract is (type, options, dryRun); never retain options/prompt payloads.
+        const kind=key==="GENERATION_STARTED" && typeof type==="string" && type.length<=32 ? type.toLowerCase() : "unknown";
         const excluded=key==="GENERATION_STARTED" ? (dryRun===true ? "dryRun" :
-          type==="quiet" || type==="impersonate" ? type : null) : null;
+          kind==="quiet" || kind==="impersonate" ? kind : null) : null;
         if(excluded) events.excludedStarts[excluded]++;
-        generations.event(key,t,{dryRun:!!excluded});
+        generations.event(key,t,{dryRun:!!excluded,generationType:["normal","swipe","regenerate","continue"].includes(kind)?kind:"unknown"});
         if (key!=="STREAM_TOKEN_RECEIVED") timeline.add({kind:key,offsetMs:t,durationMs:0,correlation:1});
         if (key==="CHAT_CHANGED") mark("chat");
       });

@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.3.17)
+// Freesia Turbo · modules/turbo-suite.js (v1.3.18)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";

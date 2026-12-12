@@ -31,7 +31,7 @@ function sceneChecks(scene,events) {
   if (scene==="scroll") return scrollEvents ? [] : ["no-signal"];
   if (scene==="chat") return c.CHAT_CHANGED ? [] : ["no-signal"];
   if (scene==="generation") {
-    if (!c.GENERATION_STARTED && !c.STREAM_TOKEN_RECEIVED) return ["no-signal"];
+    if (!events.generation?.started && !c.STREAM_TOKEN_RECEIVED) return ["no-signal"];
     if (!events.generation || events.generation.incomplete || !events.generation.started) return ["incomplete-generation"];
     return [];
   }

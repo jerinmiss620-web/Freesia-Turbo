@@ -53,11 +53,11 @@ export class Generations {
       // ST emits type/dryRun, never retain arbitrary arguments or text.
       if (meta.dryRun) return;
       if (this.active) {
-        if (at === this.active.startMs && !this.active.streamEvents) { this.duplicates++; return; }
+        if (at === this.active.startMs && !this.active.streamEvents && meta.generationType===this.active.generationType) { this.duplicates++; return; }
         this.close(at, "superseded");
       }
       this.active = {id:++this.count, startMs:at, firstStreamMs:null, lastStreamMs:null,
-        endMs:null, status:"active", streamEvents:0, maxStreamGapMs:0, startObserved:true};
+        endMs:null, status:"active", streamEvents:0, maxStreamGapMs:0, startObserved:true,generationType:meta.generationType};
     } else if (type === "STREAM_TOKEN_RECEIVED") {
       if (!this.active) { this.orphanStreams++; return; }
       const s = this.active;

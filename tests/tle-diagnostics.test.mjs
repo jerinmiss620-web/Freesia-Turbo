@@ -18,6 +18,39 @@ test("TLE readiness is independent of version",()=>{
   assert.equal(tleHealth(c),"ready");
 });
 
+test("upstream: ignored-only starts provide no real generation signal",()=>{
+  const h=host();h.load();h.start("generation");
+  h.ctx.eventSource.emit("gen","normal",{},true);
+  h.ctx.eventSource.emit("gen","QUIET",{},false);
+  h.ctx.eventSource.emit("gen","impersonate",{},false);h.ctx.eventSource.emit("end");
+  h.tick(15000);h.clean();const r=h.last();
+  assert.ok(r.issues.includes("no-signal"));assert.equal(r.events.generation.started,0);
+  assert.equal(r.events.generation.completed,0);assert.equal(r.events.counts.GENERATION_STARTED,3);
+});
+
+test("upstream: an orphan end cannot complete a later generation",()=>{
+  const h=host();h.load();h.start("generation");h.ctx.eventSource.emit("end");
+  h.ctx.eventSource.emit("gen","normal",{},false);h.tick(15000);h.clean();
+  assert.equal(h.last().events.generation.completed,0);
+  assert.equal(h.last().events.generation.orphanEnds,1);
+  assert.ok(h.last().issues.includes("incomplete-generation"));
+});
+
+test("upstream: a later ignored start preserves completed generation validity",()=>{
+  const h=host();h.load();h.start("generation");h.ctx.eventSource.emit("gen","normal",{},false);
+  h.ctx.eventSource.emit("end");h.ctx.eventSource.emit("gen","quiet",{},false);h.tick(15000);h.clean();
+  assert.equal(h.last().events.generation.completed,1);
+  assert.equal(h.last().events.generation.incomplete,false);
+});
+
+test("upstream: different generation types at one timestamp are not duplicates",()=>{
+  const h=host();h.load();h.start("generation");h.ctx.eventSource.emit("gen","normal",{},false);
+  h.ctx.eventSource.emit("gen","swipe",{},false);h.ctx.eventSource.emit("end");h.tick(15000);h.clean();
+  const g=h.last().events.generation;
+  assert.equal(g.started,2);assert.equal(g.interrupted,1);assert.equal(g.completed,1);
+  assert.equal(g.sessions[0].status,"superseded");assert.equal(g.sessions[1].status,"completed");
+});
+
 test("ST third-argument dry runs retain raw counts without creating unfinished generations",()=>{
   const h=host();h.load();h.start("generation");
   h.ctx.eventSource.emit("gen","normal",{quiet_prompt:"secret-message"},false);
