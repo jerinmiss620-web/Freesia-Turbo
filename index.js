@@ -7,7 +7,7 @@ import { createFrontendBoosts } from "./modules/frontend-boosts.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
 
 const EXT_KEY = "freesia_turbo";
-const VERSION = "1.3.16";
+const VERSION = "1.3.19";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -177,7 +177,7 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊加速（人设懒加载 · 近聊缓存 · 背景延迟）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-editor"><span>📝 大文本与底栏粘贴防卡顿（4千字保换行 · ≥32KB极速防冻）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-lib-char"><span>🃏 角色卡管理面板加速（大型资源库懒加载 · 渲染隔离）</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-lib-wi"><span>📖 世界书管理面板加速（折叠隔离 · 大库快速筛选）</span></label>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-lib-wi"><span>📖 世界书管理面板加速（折叠隔离）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-tpl-hints"><span>🏷️ 头像模板预标记（克隆前即懒加载）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-save-queue"><span>📦 设置保存串行队列（防并发写盘覆盖）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-bg-parallel"><span>🚀 背景与文件夹并发预取</span></label>
