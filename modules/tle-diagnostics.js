@@ -44,6 +44,9 @@ function sceneChecks(scene,events) {
     if (!events.generation || events.generation.incomplete || !events.generation.started) return ["incomplete-generation"];
     return [];
   }
+  // The guide validates scoped resource operations independently of the
+  // bounded action list. Scroll and change need not have an opening click.
+  if(scene==="characters" || scene==="worldbooks") return [];
   const seen=actions.filter(a=>a.kind===scene);
   if (!seen.length) return ["no-signal"];
   return seen.some(a=>a.state==="timeout" || a.state==="pending") ? ["unsettled"] : [];
@@ -496,12 +499,20 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
           for(const x of c.transitions) line(main,({open:"打开",close:"关闭",switch:"切换"}[x.operation]||"切聊")+" · "+(x.stable?.kind==="home"?"主页":(x.stable?.total??"未知")+" 楼")+" · 通知 "+ms(x.eventMs)+" · 第二帧 "+ms(x.secondFrameMs)+" · 最后变动 "+ms(x.settleMs));
         }
       }
+      if(scene==="characters" || scene==="worldbooks") {
+        const stats=e.resource;
+        const retained=e.timeline?.details?.filter(x=>x.kind===scene+"-scroll").length||0;
+        if(stats) {
+          line(main,"列表滚动 "+stats.scrollCount+" 次 · 输入 "+stats.inputCount+" 次 · 选项变更 "+stats.changeCount+" 次 · 控件点击 "+stats.clickCount+" 次");
+          if(!latest.guide?.windows?.some(w=>w.kind==="panel-open")) line(main,"仅测到列表操作，未测到面板展开耗时。");
+        } else if(retained) line(main,"旧报告保留了 "+retained+" 条列表滚动记录。原始计时窗口缺失，请单项复测。");
+      }
       if(latest.sections?.windows?.length) {
         const phases=block("有效窗口 · 长任务与模块");
         line(phases,"按保留明细计算重叠时间。长任务和长帧可以重叠，未验证的脚本不计入模块。");
         const span=x=>x?ms(x.overlapMs)+(x.truncated?"（明细有截断）":""):"不可用";
         for(const w of latest.sections.windows) {
-          const title=({open:"打开",close:"关闭",switch:"切换",startup:"启动","panel-open":"面板展开","panel-action":"面板操作","resource-scroll":"资源滚动"})[w.kind]||SCENES[w.kind]||w.kind;
+          const title=({open:"打开",close:"关闭",switch:"切换",startup:"启动","panel-open":"面板展开","panel-action":"面板操作","resource-scroll":"资源滚动","resource-input":"列表筛选","resource-change":"切换选项","resource-click":"列表控件"})[w.kind]||SCENES[w.kind]||w.kind;
           line(phases,title+" · "+ms(w.durationMs)+" · 长任务 "+span(w.longtask)+" · 长帧 "+span(w.longFrame));
           for(const x of w.coreScripts?.verified||[]) line(phases,x.moduleId+" · "+ms(x.overlapMs));
         }

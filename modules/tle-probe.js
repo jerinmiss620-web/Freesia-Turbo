@@ -13,12 +13,23 @@ const targets = [
   ["characters","#rightNavDrawerIcon","#rm_print_characters_block"],
   ["worldbooks","#WIDrawerIcon","#WorldInfo"],
 ];
+// The list, toolbar and search field can be siblings. TLE can also expose a
+// drawer without firing a click on the native ST icon. Match scoped elements
+// before #top-settings-holder, never treat the navigation shell as a resource.
+const resourceRoots = [
+  ["characters","#rm_print_characters_block"], ["characters","#rm_characters_block"],
+  ["characters","#form_character_search_form"], ["characters","#character_search_bar"],
+  ["characters","#rm_print_characters_pagination"],
+  ["worldbooks","#WorldInfo"], ["worldbooks","#world_popup_entries_list"],
+  ["worldbooks","#world_editor_select"], ["worldbooks","#world_info_search"],
+];
+const resourceKind = target => resourceRoots.find(([,selector])=>target?.closest?.(selector))?.[0];
 const controls = [
   ["floor",'[data-chat-tools-page="session.floor"], [data-tle-quick-hide], [data-tle-hidden-range], [data-tle-chat-tools-actions], #tle-chat-tools-range-hint'],
   ["organizer","#tle-organizer-panel, .tle-quick-manager"],
   ["hub","#tle-control-panel"], ["session","#tle-chat-tools-panel, #tle-chat-shortcut"],
   ["search","#tle-global-search-panel"], ["info","#tle-quick-picker, .tle-sidebar-info"],
-  ["characters","#rm_print_characters_block"], ["worldbooks","#WorldInfo"],
+  ...resourceRoots,
   ["navigation","#tle-navigation-dock-toggle, #tle-drawer-back, #top-settings-holder"],
   ["scroll","#tle-scroll-bottom, #chat"], ["composer","#send_form"],
 ];
@@ -231,6 +242,14 @@ export function startProbe({win, context, own, start, daily, guide, virtual}) {
     notify("click",row);
     return row;
   }
+  function resourceSignal(kind,operation) {
+    const t=now()-start;
+    timeline.add({kind:kind+"-"+operation,offsetMs:t,durationMs:0});
+    if(guide?.scene!==kind) return;
+    const stats=events.resource ??= {kind,scrollCount:0,inputCount:0,changeCount:0,clickCount:0};
+    stats[operation+"Count"]++;
+    notify("resource",{kind,operation,offsetMs:t});
+  }
   function click(e) {
     if (own(e) || !e.target?.closest) return;
     chat?.trigger();
@@ -240,7 +259,13 @@ export function startProbe({win, context, own, start, daily, guide, virtual}) {
       if (e.target.closest(trigger)) { mark(kind,selector); return; }
     }
     for (const [kind,control] of controls) {
-      if (e.target.closest(control)) { mark(kind); return; }
+      if (!e.target.closest(control)) continue;
+      mark(kind);
+      if ((kind==="characters" || kind==="worldbooks") &&
+          e.target.closest("button, a, [role=button], .menu_button, .character_select, .world_entry, .inline-drawer-toggle, .tag, .paginationjs-page")) {
+        resourceSignal(kind,"click");
+      }
+      return;
     }
   }
   function bindHost() {
@@ -326,13 +351,23 @@ export function startProbe({win, context, own, start, daily, guide, virtual}) {
       on(win,"click",click);
       on(doc,"scroll",e=>{
         if(e.target?.id==="chat") {events.scrollEvents++;notify("scroll",events.scrollEvents);timeline.add({kind:"scroll",offsetMs:now()-start,durationMs:0});}
-        else for(const [kind,selector] of controls.filter(x=>["characters","worldbooks"].includes(x[0]))) {
-          if(e.target?.closest?.(selector)) {notify("resource",kind);timeline.add({kind:kind+"-scroll",offsetMs:now()-start,durationMs:0});break;}
+        else if(!own(e)) {
+          const kind=resourceKind(e.target);
+          if(kind) resourceSignal(kind,"scroll");
         }
       });
       on(doc,"input",e=>{
         if(own(e)) return;events.inputs++;
-        for(const [kind,selector] of controls) if(e.target?.closest?.(selector)) {mark(kind).operation="search-or-filter-input";break;}
+        for(const [kind,selector] of controls) if(e.target?.closest?.(selector)) {
+          mark(kind).operation="search-or-filter-input";
+          if(kind==="characters" || kind==="worldbooks") resourceSignal(kind,"input");
+          break;
+        }
+      });
+      if(guide?.scene==="characters" || guide?.scene==="worldbooks") on(doc,"change",e=>{
+        if(own(e)) return;
+        const kind=resourceKind(e.target);
+        if(kind===guide.scene) resourceSignal(kind,"change");
       });
       bindHost();
       frame=win.requestAnimationFrame(frameTick);

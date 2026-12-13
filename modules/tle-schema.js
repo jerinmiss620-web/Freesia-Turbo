@@ -4,7 +4,7 @@ import {buildTimeline,reportSections} from "./tle-analysis.js";
 
 // Only the diagnostic schema is imported. Arbitrary JSON, DOM descriptions, URLs and
 // host payloads are never carried into storage or re-exported.
-const keys=new Set((`guide activeMaxFrameGapMs activeFrameGapsOver50 scrollSpanMs hostReadyMs guideUiMs goal reason windows effectiveMs outsideMs mode targetFloors confirmedFloors wizard batch index skipped
+const keys=new Set((`resource scrollCount inputCount changeCount clickCount guide activeMaxFrameGapMs activeFrameGapsOver50 scrollSpanMs hostReadyMs guideUiMs goal reason windows effectiveMs outsideMs mode targetFloors confirmedFloors wizard batch index skipped
 chat transitions initial before end changed stable loaded phase total contextLength mountedSource confidence visible visibleStatus virtualization managed detached maxConfirmed unsettled triggerSource eventMs firstFrameMs secondFrameMs settleMs quietSource CHAT_LOADED declaration
 id schemaVersion scene control requestedSeconds durationMs environment before after endFloors endMounted reportProcessingMs failures eventTiming coreSampler
 page events startup runtime issues browserStartEpochMs coreObservedMs samplerStartedAt loaderStartEpochMs coreClock offsetMs uncertaintyMs

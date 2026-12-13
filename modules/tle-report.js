@@ -164,6 +164,7 @@ export function summarize(run) {
     delete conditions.mounted;
     conditions.protocol="guided-v1";
     conditions.goal=guide.goal;
+    if(scene==="characters" || scene==="worldbooks") conditions.resourcePath=guide.windows.map(w=>w.kind);
     if(chat) {
       const path=chat.transitions.filter(x=>x.operation).map(x=>[x.operation,x.stable?.kind,x.stable?.total]);
       const target=scene==="scroll" || scene==="roundtrip";

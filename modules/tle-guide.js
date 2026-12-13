@@ -18,8 +18,8 @@ export const hints={
   search:"点击导航栏的全局搜索入口展开",
   info:"展开导航栏，点击信息站项目并切换选项",
   picker:"点击信息站的模型等可选项目，打开快捷选择器",
-  characters:"点击角色卡管理入口，展开列表后滚动或筛选",
-  worldbooks:"点击世界书管理入口，展开后切换分类或滚动",
+  characters:"进入角色卡列表，连续滚动或输入搜索词",
+  worldbooks:"进入世界书，切换书目、搜索或连续滚动",
 };
 export const timed=new Set(["daily","idle","longevity","floor","info"]);
 export const panels=new Set(["navigation","hub","session","organizer","search","picker","characters","worldbooks"]);
@@ -28,9 +28,36 @@ export const standard=control=>["reload","idle","roundtrip","scroll","generation
 const resource=new Set(["characters","worldbooks","organizer"]);
 const good=s=>s.total!==null && s.total>0;
 export function createGuide({scene,initial,target,goal,elapsed,deadline,complete,issues,control}) {
-  let prompt=hints[scene],count=0,opened=false,scrollStart=null,panelStart=null,active=null;
+  let prompt=hints[scene],count=0,opened=false,scrollStart=null,active=null;
   let last=initial,settling=false,validScroll=0,resourceOpen=false,scrollReady=false;
   const windows=[];
+  const listScene=scene==="characters" || scene==="worldbooks";
+  let firstScroll=null,lastOperation=-Infinity;
+  // Signal collection is independent of optional native drawer timing. A lone
+  // scroll on an already mounted list can be a programmatic position restore.
+  function resourceOperation({kind,operation,offsetMs:t}) {
+    if(!listScene || kind!==scene || count>=goal) return;
+    if(t-lastOperation<350) {
+      lastOperation=t;
+      return;
+    }
+    let from=t;
+    if(operation==="scroll" && !resourceOpen) {
+      if(firstScroll===null || t-firstScroll>1000) {
+        firstScroll=t;
+        prompt="已检测到列表，请继续滚动或筛选";
+        return;
+      }
+      from=firstScroll;
+    }
+    firstScroll=null;
+    add("resource-"+operation,from,t+350);
+    lastOperation=t;
+    count++;
+    resourceOpen=false;
+    prompt=count>=goal?"已识别列表操作，正在结算":"请稍停，再次滚动或筛选";
+    if(count>=goal) complete(350);
+  }
   let frameMax=null,gaps=0,lastScrollAt=null;
   function frameGap(ms) {
     if((scene==="scroll" && scrollStart===null) || (scene==="generation" && active===null)) return;
@@ -89,6 +116,7 @@ export function createGuide({scene,initial,target,goal,elapsed,deadline,complete
     if(count>=goal) complete();else deadline("wait");
   }
   function signal(type,value) {
+    if(type==="resource") {resourceOperation(value);return;}
     if(type==="changing") {
       settling=true;
       if(["chat","roundtrip","scroll"].includes(scene)) prompt="等待聊天加载和界面稳定";
@@ -116,9 +144,9 @@ export function createGuide({scene,initial,target,goal,elapsed,deadline,complete
     if(type==="click" && value.kind===scene && value.state==="pending") prompt="等待面板状态变化和稳定";
     if(type==="action" && value.kind===scene) {
       if(value.state==="event" && !value.interrupted && (scene==="info" || scene==="floor")) count++;
-      if(!panels.has(scene)) return;
+      if(!panels.has(scene) || (listScene && (value.state==="event" || count>=goal))) return;
       if(value.state==="timeout" || value.state==="pending" || ["timeout","interrupted","removed"].includes(value.panelEnd)) {
-        prompt="未确认展开，请收起后重开";return;
+        prompt=listScene?hints[scene]:"未确认展开，请收起后重开";return;
       }
       if(value.state==="open") {
         add("panel-open",value.offsetMs,value.offsetMs+value.durationMs);
@@ -127,19 +155,13 @@ export function createGuide({scene,initial,target,goal,elapsed,deadline,complete
           prompt=scene==="organizer"?"整理侠已展开，请切换资源分类":"列表已展开，请滚动或筛选";
         } else count++;
       } else if(value.state==="closed") {
-        resourceOpen=false;prompt=hints[scene];return;
+        resourceOpen=false;firstScroll=null;prompt=hints[scene];return;
       } else if(value.state==="event" && resourceOpen && !value.interrupted) {
         add("panel-action",value.offsetMs,value.offsetMs+value.durationMs);
         count++;resourceOpen=false;
       }
       if(count>=goal) complete(100);
       else if(!resourceOpen) prompt="请收起后再次展开";
-    }
-    if(type==="resource" && value===scene && resourceOpen) {
-      resourceOpen=false;count++;
-      panelStart=elapsed();
-      if(count>=goal) complete(350);
-      else prompt="请收起后再次展开";
     }
   }
   return {scene,initial,signal,frameGap,setPrompt(v){prompt=v;},
@@ -164,7 +186,13 @@ export function createGuide({scene,initial,target,goal,elapsed,deadline,complete
       if(scene==="enable" || scene==="reload") {
         if(startup) {count=1;add("startup",startup.start,startup.end);}
       }
-      if(panelStart!==null) add("resource-scroll",panelStart,duration);
+      // Separate short interaction windows. Never include the operator's wait
+      // between repetitions or manufacture an unobserved drawer-open time.
+      if(listScene) for(let i=0;i<windows.length;i++) {
+        const w=windows[i];
+        if(w.kind.startsWith("resource-"))
+          w.durationMs=rounded(Math.min(w.durationMs,Math.max(0,(windows[i+1]?.offsetMs??duration)-w.offsetMs)));
+      }
       if(timed.has(scene)) {
         add(scene,0,duration);
         if(!["floor","info"].includes(scene) && reason==="timer") count=1;
