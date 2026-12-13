@@ -16,6 +16,10 @@ const messages = {
   "wrong-workload":"未确认目标楼层", "changed-target":"目标聊天被切换或规模变化", "missing-trigger":"未捕获点击或回车起点",
   "no-quiet-observer":"缺少聊天 DOM 稳定信号", "unstable-chat":"聊天未稳定或规模不确定", "insufficient-actions":"有效操作次数不足",
   "no-host-ready":"未接入酒馆 APP_READY", "skipped":"已跳过", "no-window":"未获得有效时间窗口",
+  "missing-cache":"未选择缓存条件", "missing-virtualization":"虚拟化状态未知","changed-virtualization":"虚拟化开关发生变化",
+  "missing-host-version":"宿主版本未知","missing-tle-version":"TLE 版本或通道不完整","missing-chat-size":"聊天规模未知",
+  "missing-device-id":"未填设备代号","missing-workload-id":"未填任务代号","missing-resource-scale":"未选资源规模",
+  "mixed-workload":"混入其他聊天操作","insufficient-scroll":"连续滚动不足","missing-window":"缺少有效窗口","changed-chat-size":"聊天规模变化",
   "probe-failed":"部分探针采集失败", "legacy-schema":"旧版报告，保留原始口径",
   "generation-mismatch":"Host 与 Core 生成统计不一致", "detail-overflow":"明细或交互身份超出容量",
   "tle-present":"检测到 TLE 实例或界面", "incomplete-generation":"未观察到生成结束",
@@ -64,8 +68,12 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       const data=JSON.parse(win.sessionStorage.getItem(HISTORY) || "[]");
       if (Array.isArray(data) && data.every(x=>x?.summary && Array.isArray(x.summary.issues) &&
           Object.hasOwn(SCENES,x.summary.scene) && Array.isArray(JSON.parse(x.summary.group)))) {
-        return rows=data.slice(-30).map(row=>row.detail?.schemaVersion===2 ? row :
-          {...row,summary:{...row.summary,comparisonEligible:false,issues:[...new Set([...row.summary.issues,"legacy-schema"])]}});
+        return rows=data.slice(-30).map(row=>{
+          if(row.detail?.schemaVersion===2 && row.detail.guide) return row;
+          if(!row.detail && JSON.parse(row.summary.group)[2]?.protocol==="guided-v1") return row;
+          return {...row,summary:{...row.summary,comparisonEligible:false,
+            issues:[...new Set([...row.summary.issues,"legacy-schema"])]}};
+        });
       }
     } catch {}
     return rows=[];
@@ -126,7 +134,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   }
   function refreshPill() {
     const label=pillLabel();
-    if(root && (session||armed)) $("status").textContent=label;
+    if(root && (session||armed) && $("status").textContent!==label) $("status").textContent=label;
     changed();
   }
   function cancelArm() {
@@ -147,7 +155,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     update("已预约，请刷新本标签页一次。");minimize();
     function tick() {
       if(!armed || destroyed) return;
-      if(!win.sessionStorage.getItem(ARM)) {armed=false;return;}
+      try {if(!win.sessionStorage.getItem(ARM)) {armed=false;return;}} catch {cancelArm();update("预约已失效。");return;}
       if(Date.now()>=reservation.until) {
         cancelArm();feedback="预约超时 · 展开重试";update(feedback);return;
       }
@@ -241,7 +249,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     win.clearTimeout(s.poll);
     win.clearTimeout(s.tick);
     win.clearTimeout(s.complete);
-    s.unsubscribe?.();
+    try {s.unsubscribe?.();} catch {s.issues.push("probe-failed");}
     win.removeEventListener("pagehide",s.exit);
     const end=now();
     const measured=s.freeze?.(end);
@@ -322,7 +330,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       feedback=prefix()+SCENES[scene]+ending+" · "+result+(issues.length?" · "+labels(issues.slice(0,1)):"")+
         (next?" · 下一项 "+SCENES[next]:"")+" · 展开看报告";
       update(feedback+(issues.length?"。"+labels(issues):""));
-    } catch { update("本次报告生成失败，采样已停止。"); }
+    } catch {feedback="报告生成失败 · 展开重试";update(feedback);}
   }
   function waitForCore(s) {
     if (session!==s) return;
@@ -361,6 +369,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const startup=isStartup(scene);
     const control=restoredControl??(canControl(scene) && !!root && $("control").checked===true);
     if (control && hasTle()) {
+      if(scene==="reload") minimize();
       feedback="检测到 TLE · 展开检查对照设置";
       update("当前仍有 TLE 实例或界面，请先关闭 TLE，或取消勾选关闭对照。");return;
     }
@@ -420,13 +429,14 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     else s.timer=win.setTimeout(start,350);
   }
   function instructions() {
-    const id=$("scene").value;
+    const id=stage()||$("scene").value;
     const multi=panels.has(id)||id==="chat";
     $("goal").hidden=!multi;
     const target=readWorkload().targetFloors;
     const mode=timed.has(id)?"定时采样，交互只计已观测操作":id==="scroll"?"确认 "+target+" 楼后，首次滚动开始计时":
       (id==="roundtrip"?"目标 "+target+" 楼，":"")+"按事件完成，所选时长为各步等待上限";
-    $("instruction").textContent=(hints[id]||"")+"。"+mode+"。点胶囊停止，展开可重试。";
+    $("instruction").textContent=wizard ? prefix()+hints[id]+"。点继续进入下一项，展开可重试或退出。" :
+      (hints[id]||"")+"。"+mode+"。点胶囊停止，展开可重试。";
     $("control").disabled=!!session || !!wizard || armed || !canControl(id);
   }
   function render() {
@@ -444,8 +454,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     $("reload").textContent=armed?"取消预约":"记录下次刷新";
     $("stop").hidden=!running;
     $("download").disabled=running || !records.length;
-    $("import").disabled=running;
-    $("clear").disabled=running || !records.length;
+    $("import").disabled=locked;
+    $("clear").disabled=locked || !records.length;
     $("status").textContent=((running||armed)?pillLabel():status)+(saved?"":" 存储空间不足，请在刷新前导出。");
     $("count").textContent=records.length+" 轮";
     $("count").title="本标签保留最近 30 轮摘要，明细按容量滚动淘汰。请及时导出。";
@@ -473,30 +483,44 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       line(main,"样本质量 · "+({complete:"完整",partial:"部分有效",invalid:"无效"}[latest.quality?.status]||"旧版")+" · 实际 "+ms(latest.durationMs));
       if (latest.issues.length) line(main,"提示 · "+labels(latest.issues));
       for (const d of latest.generationConsistency?.differences?.filter(x=>x.delta) || []) line(main,d.event+" · Host "+d.host+" / Core "+d.core+(d.excluded?" · 已识别预演/非对话开始 "+d.excluded:""));
+      const reasons=records.at(-1).summary.comparisonReasons;
+      if(reasons?.length) line(main,"未纳入严格对照 · "+labels(reasons));
       const env=latest.environment;
       if(latest.guide) {
         const g=latest.guide,c=e.chat;
         line(main,"有效窗口 "+ms(g.effectiveMs)+" · 窗口外 "+ms(g.outsideMs)+" · 有效次数 "+g.count);
         if(c) {
           const sample=c.transitions.find(x=>x.stable?.total===c.maxConfirmed)?.stable || c.initial;
-          const v=sample.virtualization;
+          const v=sample.virtualization||{};
           line(main,"整轮最大已确认 "+(c.maxConfirmed??"未知")+" 楼 · 挂载 "+(sample.mounted??"未知")+" 条 · 虚拟化开关 / 引擎 "+[v.enabled,v.active].map(x=>x==null?"未知":x?"开":"关").join(" / "));
           for(const x of c.transitions) line(main,({open:"打开",close:"关闭",switch:"切换"}[x.operation]||"切聊")+" · "+(x.stable?.kind==="home"?"主页":(x.stable?.total??"未知")+" 楼")+" · 通知 "+ms(x.eventMs)+" · 第二帧 "+ms(x.secondFrameMs)+" · 最后变动 "+ms(x.settleMs));
+        }
+      }
+      if(latest.sections?.windows?.length) {
+        const phases=block("有效窗口 · 长任务与模块");
+        line(phases,"按保留明细计算重叠时间。长任务和长帧可以重叠，未验证的脚本不计入模块。");
+        const span=x=>x?ms(x.overlapMs)+(x.truncated?"（明细有截断）":""):"不可用";
+        for(const w of latest.sections.windows) {
+          const title=({open:"打开",close:"关闭",switch:"切换",startup:"启动","panel-open":"面板展开","panel-action":"面板操作","resource-scroll":"资源滚动"})[w.kind]||SCENES[w.kind]||w.kind;
+          line(phases,title+" · "+ms(w.durationMs)+" · 长任务 "+span(w.longtask)+" · 长帧 "+span(w.longFrame));
+          for(const x of w.coreScripts?.verified||[]) line(phases,x.moduleId+" · "+ms(x.overlapMs));
         }
       }
       line(main,(env.platform||"未知宿主")+" · ST "+(env.stVersion||"未知")+" · TT "+(env.ttVersion||"未接入")+" · "+env.browser+" · 起点 Context "+(env.floors??"未知"));
       const coverage=r?.attribution?.coverage;
       line(main,"脚本归因覆盖率 "+(coverage?.percent==null?"不可用":coverage.percent+"%")+" · 未归因脚本 "+ms(coverage?.unknownMs));
       line(main,"探针开销 "+ms(p.overhead?.totalMs)+" · "+(p.overhead?.ratio==null?"未知":(p.overhead.ratio*100).toFixed(3)+"%")+"；Core 内部开销另列");
-      if(e.generation) line(main,"生成 · 完成 "+e.generation.completed+" / 主动停止 "+e.generation.stopped+" / 未结束 "+e.generation.sessions.filter(x=>x.status==="sample-ended").length);
+      if(e.generation?.sessions && (scene==="generation" || e.generation.started)) line(main,"生成 · 完成 "+e.generation.completed+" / 主动停止 "+e.generation.stopped+" / 未结束 "+e.generation.sessions.filter(x=>x.status==="sample-ended").length);
       if(p.interaction) line(main,"交互 "+(p.interaction.count??"容量溢出，数量未知")+" 次 · 事件 "+p.interaction.eventCount+" 条");
+      if(latest.hostReadyMs!=null) line(main,"探针启动至酒馆 APP_READY "+ms(latest.hostReadyMs));
+      if(latest.guide?.activeMaxFrameGapMs!=null) line(main,"活动期间最长帧间隔 "+ms(latest.guide.activeMaxFrameGapMs));
       if (t) {
         line(main,"Loader → Core 入口 "+ms(t.loaderToCoreEntryMs)+" · Core 就绪累计 "+ms(t.totalToCoreReadyMs));
         line(main,"恢复 "+ms(t.restoreMs)+" · 让出等待 "+ms(t.yieldWaitMs)+" · 后台检查 "+ms(t.backgroundMs));
         line(main,"初始化靠前 · "+t.packages.slice(0,4).map(x=>x.packageId+" "+ms(x.initMs)).join(" / "));
       }
       const summary=v=>v ? v.count+" 次，最长 "+ms(v.maxMs) : "不可用";
-      line(main,"页面长任务 "+summary(p.longtask)+" · 长帧 "+summary(p.longFrame));
+      line(main,"整轮长任务 "+summary(p.longtask)+" · 长帧 "+summary(p.longFrame));
       if (!isStartup(scene)) {
         line(main,"最长帧间隔 "+ms(p.maxFrameGapMs)+" · 聊天滚动 "+e.scrollEvents+" 次 · 流式事件 "+(e.counts.STREAM_TOKEN_RECEIVED||0)+" 次");
         if (!r && !latest.control) line(main,"本轮仅有页面观测，未获得独立的 TLE 内部报告。");
@@ -527,7 +551,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       head.textContent=record.summary.id+" · "+SCENES[record.summary.scene]+" · "+(record.summary.quality||"旧版");
       d.append(head);archive.append(d);
       if(!record.detail) {line(d,"明细已按容量淘汰；摘要保留，请及时导出。");continue;}
-      for (const reason of record.summary.comparisonReasons || []) line(d,"对照条件不足 · "+reason);
+      for (const reason of record.summary.comparisonReasons || []) line(d,"对照条件不足 · "+labels([reason]));
       const pre=win.document.createElement("pre");pre.style.whiteSpace="pre-wrap";
       // Populate large detail text only when explicitly expanded, outside sampling.
       d.ontoggle=()=>{if(d.open&&!pre.textContent) pre.textContent=JSON.stringify(record.detail,null,2);};d.append(pre);
@@ -563,6 +587,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         .lt-lab select {max-width:100%;min-width:0;flex:1 1 88px}
         .lt-lab select[data-lab=scene] {flex-basis:132px}
         .lt-lab [data-lab=results]:empty {display:none}
+        .lt-lab .lt-row {margin-block:5px}
         .lt-lab button.lt-btn {white-space:nowrap}
         .lt-lab select[hidden], .lt-lab button[hidden] {display:none}
         .lt-lab summary {cursor:pointer;font-weight:600;padding:5px 0}
@@ -649,7 +674,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     };
     $("clear").onclick=()=>{
       if (!win.confirm("清空此标签页的所有 TLE 专项记录？")) return;
-      rows=[];
+      rows=[];lastRun=null;feedback="";
       persist();
       update("已清空专项记录。");
     };

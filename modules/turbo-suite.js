@@ -6983,6 +6983,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
     style.id = STYLE_ID;
     style.textContent = `
 #${MIN_PILL_ID}{position:fixed;right:12px;top:76px;z-index:4101;display:none;flex-direction:column;align-items:stretch;gap:5px;max-width:min(312px,calc(100vw - 24px));box-sizing:border-box;padding:7px 10px;border-radius:14px;border:0;background:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);color:var(--SmartThemeBodyColor,#f4f4f5);box-shadow:0 1px 2px rgba(0,0,0,.34);font-family:var(--mainFontFamily,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif);font-size:12px;line-height:1.35;user-select:none;touch-action:none;cursor:grab}
+@supports not (color:rgb(from red r g b)){#${MIN_PILL_ID}{background:var(--SmartThemeBlurTintColor,#25252b)}}
 #${MIN_PILL_ID}:active{cursor:grabbing}
 #${MIN_PILL_ID} .lt-pill-row{display:flex;align-items:center;gap:6px;min-width:0}
 #${MIN_PILL_ID} .lt-pill-row-actions{justify-content:space-between}
@@ -7208,6 +7209,10 @@ select {
 select option {
   background: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
   color: var(--SmartThemeBodyColor, #f4f4f5);
+}
+
+@supports not (color:rgb(from red r g b)) {
+  .lt-card, select, select option, input.lt-input {background:var(--SmartThemeBlurTintColor,#25252b)}
 }
 
 input.lt-input:focus {
@@ -14152,6 +14157,7 @@ button.lt-btn.danger {
     pill.toggleAttribute("data-lab", Boolean(label));
     if (label) {
       const running = tleLab.active();
+      if (text?.textContent === label && toggle?.textContent === (running ? "停止" : tleLab.pending() ? "继续" : "报告")) return;
       if (dot) dot.className = "lt-pill-dot " + (running ? "measuring" : "waiting");
       if (toggle) {
         toggle.classList.toggle("primary", !running);

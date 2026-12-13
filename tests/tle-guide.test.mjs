@@ -101,7 +101,7 @@ test("scroll waits for the target, starts its own countdown and excludes waiting
   change("short",5,5);scroll();h.tick(11000);
   change("long",1800,8);scroll();
   h.observers[0].queue.push({startTime:1000,duration:900},{startTime:14000,duration:70});
-  h.tick(5000);assert.match(lab.label(),/剩 10 秒/);h.tick(10000);h.clean();
+  h.tick(5000);scroll();assert.match(lab.label(),/剩 10 秒/);h.tick(10000);h.clean();
   assert.equal(h.last().guide.effectiveMs,15000);
   assert.equal(h.last().page.longtask.maxMs,900);
   assert.equal((await h.exported()).groups[0].stats.maxLongTaskMs.median,70);
@@ -157,4 +157,45 @@ test("every scene has an instruction and complete valid panel transitions finish
   h.listeners.get("click")({target:{closest:s=>s==="#tle-chat-tools-toggle"}});
   h.show();h.frame();h.tick(125);assert.ok(!lab.active());h.clean();
   assert.equal(h.last().guide.count,1);
+});
+
+test("per-window evidence clips retained activity, shifts Core time and excludes anonymous scripts",async()=>{
+  const {windowEvidence}=await import("../modules/tle-analysis.js");
+  const run={guide:{windows:[{kind:"open",offsetMs:100,durationMs:100}]},
+    page:{longtask:{details:[{offsetMs:0,durationMs:120},{offsetMs:150,durationMs:90}],dropped:4}},
+    coreClock:{offsetMs:50},runtime:{attribution:{longFrames:{details:[
+      {offsetMs:10,durationMs:300,scripts:[
+        {executionOffsetMs:30,durationMs:50,moduleId:"verified",evidence:"verified-loader-registration"},
+        {executionOffsetMs:80,durationMs:40,moduleId:"guessed",evidence:"unknown"},
+        {executionOffsetMs:180,durationMs:40,moduleId:"outside",evidence:"verified-loader-registration"}]}
+    ]}}}};
+  const [w]=windowEvidence(run);
+  assert.equal(w.longtask.overlapMs,70);assert.ok(w.longtask.truncated);
+  assert.equal(w.longFrame,null);assert.deepEqual(w.coreScripts.verified,[{moduleId:"verified",overlapMs:30}]);
+  assert.equal(w.coreScripts.unassignedMs,40);
+  delete run.coreClock;
+  assert.equal(windowEvidence(run)[0].coreScripts,null);
+});
+
+test("a resource panel must open and receive a follow-up operation",()=>{
+  const h=host();const lab=h.load();h.start("worldbooks");
+  h.listeners.get("click")({target:{closest:s=>s==="#WIDrawerIcon"}});
+  h.show();h.frame();h.tick(500);assert.ok(lab.active());assert.match(lab.label(),/滚动/);
+  h.listeners.get("scroll")({target:{closest:s=>s==="#WorldInfo"}});
+  h.tick(351);h.clean();
+  assert.equal(h.last().guide.count,1);
+  assert.deepEqual(h.last().guide.windows.map(x=>x.kind),["panel-open","resource-scroll"]);
+});
+test("panel timeout cannot score and a missing APP_READY remains explicit",()=>{
+  const h=host();const lab=h.load();h.start("hub");h.tick(15000);
+  assert.equal(h.last().guide.reason,"timeout");assert.equal(h.last().quality.status,"invalid");
+  delete h.win.__TAVERN_LAYOUT_ENGINE_V02__;h.contract.core=null;h.contract.packages=[];
+  h.controls.control.checked=true;h.controls.reload.onclick();lab.destroy();h.load();h.tick(10);
+  assert.ok(h.last().issues.includes("no-host-ready"));assert.equal(h.last().hostReadyMs,null);h.clean();
+});
+test("single scroll event cannot enter strict comparisons",async()=>{
+  const {h,set}=setup();set("a",1800,8);h.start("scroll");
+  h.listeners.get("scroll")({target:{id:"chat"}});h.tick(15000);h.clean();
+  const out=await h.exported();
+  assert.equal(out.groups.length,0);assert.ok(out.summaries[0].comparisonReasons.includes("insufficient-scroll"));
 });

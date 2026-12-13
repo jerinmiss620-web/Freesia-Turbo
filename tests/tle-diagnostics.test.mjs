@@ -241,10 +241,11 @@ test("panel observer is scoped, settles after changes and disconnects",()=>{
 test("quota failure preserves export and provides a warning",async()=>{
   const h=host();h.win.sessionStorage.setItem=()=>{throw Error("quota");};
   h.load();h.start("scroll");
-  h.listeners.get("scroll")({target:{id:"chat"}});h.tick(15000);
+  h.listeners.get("scroll")({target:{id:"chat"}});h.tick(100);
+  h.listeners.get("scroll")({target:{id:"chat"}});h.tick(14900);
   assert.match(h.controls.status.textContent,/刷新前导出/);
   const out=await h.exported();
-  assert.equal(out.reports[0].events.scrollEvents,1);
+  assert.equal(out.reports[0].events.scrollEvents,2);
   assert.equal(out.groups.length,1);h.clean();
 });
 

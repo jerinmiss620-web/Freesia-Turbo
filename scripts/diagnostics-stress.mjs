@@ -51,7 +51,7 @@ const report={evidence:"60-second-node-synthetic-entry-replay",realHost:false,no
   overhead:result.page.overhead,labelMs,targetRatio:.005,meetsTargetInThisHarness:result.page.overhead.ratio<=.005,
   serializedBytes:bytes,interactionOverflowEvents:result.page.interaction.overflowEvents,
   cleanup:{listeners:listeners.size,raf:rafs.size,busListeners:bus.eventNames().length,allObserversDisconnected:true},
-  limitations:["Synthetic entries, no native browser or TLE Core","Real-host measurements are reported separately; TT not tested","Label computation reported separately. DOM UI, Core, setup before probe, reporting and harness scheduling excluded"]};
+  limitations:["Synthetic entries, no native browser or TLE Core","No current Windows ST or TT measurement in this harness","Label computation reported separately. DOM UI, Core, setup before probe, reporting and harness scheduling excluded"]};
 await mkdir(new URL("../evidence/",import.meta.url),{recursive:true});
 await writeFile(new URL("../evidence/guided-sampler-overhead.json",import.meta.url),JSON.stringify(report,null,2)+"\n");
 console.log(JSON.stringify(report,null,2));

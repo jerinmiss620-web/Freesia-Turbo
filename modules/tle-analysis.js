@@ -147,8 +147,42 @@ export function buildTimeline(run) {
     complete:false,note:"Bounded retained evidence only. Overlap is not causation; durations across categories must not be summed."};
 }
 
+// Join only time-stamped retained details. Whole-run rankings cannot identify
+// the module responsible for an individual transition.
+export function windowEvidence(run) {
+  const shift=run.coreClock?.offsetMs;
+  const frames=run.runtime?.attribution?.longFrames;
+  return (run.guide?.windows||[]).map(w=>{
+    function observed(bucket) {
+      if(!bucket || !Array.isArray(bucket.details)) return null;
+      const overlaps=bucket.details.map(x=>overlap(x,w)).filter(ms=>ms>0);
+      return {count:overlaps.length,overlapMs:rounded(overlaps.reduce((a,b)=>a+b,0)),
+        maxOverlapMs:rounded(Math.max(0,...overlaps)),truncated:!!bucket.dropped};
+    }
+    const modules=new Map();
+    let unassigned=0;
+    if(Number.isFinite(shift)) for(const frame of frames?.details||[]) {
+      if(!Number.isFinite(frame.offsetMs) || !overlap({offsetMs:shift+frame.offsetMs,durationMs:frame.durationMs},w)) continue;
+      for(const script of frame.scripts||[]) {
+        if(!Number.isFinite(script.executionOffsetMs) || !Number.isFinite(script.durationMs)) continue;
+        const ms=overlap({offsetMs:shift+script.executionOffsetMs,durationMs:script.durationMs},w);
+        if(!ms) continue;
+        if(script.evidence!=="verified-loader-registration" || !script.moduleId) {unassigned+=ms;continue;}
+        const id=script.moduleId;
+        modules.set(id,(modules.get(id)||0)+ms);
+      }
+    }
+    return {...w,longtask:observed(run.page.longtask),longFrame:observed(run.page.longFrame),
+      coreScripts:Number.isFinite(shift) && frames?.details?.length ? {
+        scope:"retained-timestamped-long-frame-scripts-only",unassignedMs:rounded(unassigned),
+        verified:[...modules].sort((a,b)=>b[1]-a[1]).slice(0,8).map(([moduleId,ms])=>({moduleId,overlapMs:rounded(ms)}))
+      }:null};
+  });
+}
+
+
 export function reportSections(run) {
-  return {startup:run.startup,mainThread:run.page.longtask,framesAndInteraction:{frames:run.page.longFrame,interaction:run.page.interaction},
+  return {windows:windowEvidence(run),startup:run.startup,mainThread:run.page.longtask,framesAndInteraction:{frames:run.page.longFrame,interaction:run.page.interaction},
     sources:run.runtime?.attribution?.sources ?? null,modules:run.runtime?.attribution?.verifiedModules ?? null,
     background:run.runtime?.capabilities ?? {status:"not-connected"},
     forcedLayout:{ms:run.page.longFrame?.forcedLayoutMs ?? null,scope:"browser-long-frames"},

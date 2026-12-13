@@ -4,7 +4,7 @@ import {buildTimeline,reportSections} from "./tle-analysis.js";
 
 // Only the diagnostic schema is imported. Arbitrary JSON, DOM descriptions, URLs and
 // host payloads are never carried into storage or re-exported.
-const keys=new Set((`guide hostReadyMs guideUiMs goal reason windows effectiveMs outsideMs mode targetFloors confirmedFloors wizard batch index skipped
+const keys=new Set((`guide activeMaxFrameGapMs activeFrameGapsOver50 scrollSpanMs hostReadyMs guideUiMs goal reason windows effectiveMs outsideMs mode targetFloors confirmedFloors wizard batch index skipped
 chat transitions initial before end changed stable loaded phase total contextLength mountedSource confidence visible visibleStatus virtualization managed detached maxConfirmed unsettled triggerSource eventMs firstFrameMs secondFrameMs settleMs quietSource CHAT_LOADED declaration
 id schemaVersion scene control requestedSeconds durationMs environment before after endFloors endMounted reportProcessingMs failures eventTiming coreSampler
 page events startup runtime issues browserStartEpochMs coreObservedMs samplerStartedAt loaderStartEpochMs coreClock offsetMs uncertaintyMs
@@ -60,9 +60,12 @@ export function readReportBundle(text) {
       run.guide.windows.some(w=>!Number.isFinite(w?.offsetMs)||!Number.isFinite(w?.durationMs)||w.durationMs<0))) throw Error("Invalid windows");
     if(run.events.chat && (!Array.isArray(run.events.chat.transitions) || !run.events.chat.initial?.virtualization)) throw Error("Invalid chat observations");
     if(input.schemaVersion===1) run.issues.push("legacy-schema");
+    if(input.schemaVersion===2 && !run.guide && ["chat","scroll","roundtrip"].includes(run.scene)) run.issues.push("legacy-schema");
     run.generationConsistency=generationConsistency(run.events.counts,run.runtime?.generation,run.events.excludedStarts);
     run.quality=quality(run);run.timeline=buildTimeline(run);run.sections=reportSections(run);
-    records.push({summary:summarize(run),detail:run});
+    const summary=summarize(run);
+    run.quality.formalComparison=summary.comparisonEligible;
+    records.push({summary,detail:run});
   }
   return records;
 }

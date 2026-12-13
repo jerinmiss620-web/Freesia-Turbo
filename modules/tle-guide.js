@@ -31,6 +31,14 @@ export function createGuide({scene,initial,target,goal,elapsed,deadline,complete
   let prompt=hints[scene],count=0,opened=false,scrollStart=null,panelStart=null,active=null;
   let last=initial,settling=false,validScroll=0,resourceOpen=false,scrollReady=false;
   const windows=[];
+  let frameMax=null,gaps=0,lastScrollAt=null;
+  function frameGap(ms) {
+    if((scene==="scroll" && scrollStart===null) || (scene==="generation" && active===null)) return;
+    if(scene==="generation" || scene==="scroll") {
+      frameMax=Math.max(frameMax??0,ms);
+      if(ms>50) gaps++;
+    }
+  }
   const matching=s=>good(s) && s.total===target;
   const add=(kind,start,end)=>windows.push({kind,offsetMs:rounded(start),durationMs:rounded(Math.max(0,end-start))});
   const flag=k=>{if(!issues.includes(k)) issues.push(k);};
@@ -102,6 +110,7 @@ export function createGuide({scene,initial,target,goal,elapsed,deadline,complete
     }
     if(scene==="scroll" && type==="scroll" && scrollReady && !settling) {
       if(scrollStart===null) {scrollStart=elapsed();deadline("active");}
+      lastScrollAt=elapsed();
       validScroll++;count=validScroll;
     }
     if(type==="click" && value.kind===scene && value.state==="pending") prompt="等待面板状态变化和稳定";
@@ -133,7 +142,7 @@ export function createGuide({scene,initial,target,goal,elapsed,deadline,complete
       else prompt="请收起后再次展开";
     }
   }
-  return {scene,initial,signal,setPrompt(v){prompt=v;},
+  return {scene,initial,signal,frameGap,setPrompt(v){prompt=v;},
     label(){
       const activity=active===null?"":" · 活动 "+Math.floor((elapsed()-active)/1000)+" 秒";
       const progress=timed.has(scene)?(["info","floor"].includes(scene)?" · 操作 "+count:""):
@@ -162,10 +171,13 @@ export function createGuide({scene,initial,target,goal,elapsed,deadline,complete
       }
       if((panels.has(scene)||scene==="chat"||scene==="roundtrip") && count<goal)
         flag(!count && !opened?"no-signal":"insufficient-actions");
+      if(scene==="roundtrip" && opened && !count) flag("insufficient-actions");
       if(events.chat?.dropped) flag("detail-overflow");
       if(events.chat?.unsettled && scene!=="idle") flag("unstable-chat");
       const effectiveMs=unionMs(windows);
-      return {reason,count,goal,windows,effectiveMs,outsideMs:rounded(Math.max(0,duration-effectiveMs)),
+      return {reason,count,goal,windows,effectiveMs,activeMaxFrameGapMs:rounded(frameMax),
+        activeFrameGapsOver50:frameMax===null?null:gaps,
+        scrollSpanMs:lastScrollAt===null?null:rounded(lastScrollAt-scrollStart),outsideMs:rounded(Math.max(0,duration-effectiveMs)),
         targetFloors:["scroll","roundtrip"].includes(scene)?target:null,
         confirmedFloors:scene==="scroll" && scrollStart!==null?target:events.chat?.maxConfirmed??last.total,
         mode:timed.has(scene)?"timed":scene==="scroll"?"timed-after-scroll":"event"};

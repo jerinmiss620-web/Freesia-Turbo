@@ -1,5 +1,7 @@
 # TLE 诊断 Schema 2 使用说明
 
+1.3.20 的胶囊、标准流程及有效窗口见 [引导采样说明](guided-diagnostics.md)。下文保留旧版采集口径。
+
 适用基线：Freesia Turbo 1.3.17、TLE Core 0.3.463、Loader 0.3.12、API v3。此变更只增强诊断，不修改 TLE 实现或现有优化开关。
 
 ## 采集

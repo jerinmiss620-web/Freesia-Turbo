@@ -18,9 +18,9 @@ const controls = [
   ["organizer","#tle-organizer-panel, .tle-quick-manager"],
   ["hub","#tle-control-panel"], ["session","#tle-chat-tools-panel, #tle-chat-shortcut"],
   ["search","#tle-global-search-panel"], ["info","#tle-quick-picker, .tle-sidebar-info"],
+  ["characters","#rm_print_characters_block"], ["worldbooks","#WorldInfo"],
   ["navigation","#tle-navigation-dock-toggle, #tle-drawer-back, #top-settings-holder"],
   ["scroll","#tle-scroll-bottom, #chat"], ["composer","#send_form"],
-  ["characters","#rm_print_characters_block"], ["worldbooks","#WorldInfo"],
 ];
 const signals = ["CHAT_CHANGED","CHAT_LOADED","MESSAGE_SENT","MESSAGE_RECEIVED","MESSAGE_DELETED",
   "MESSAGE_SWIPED","CHARACTER_MESSAGE_RENDERED","USER_MESSAGE_RENDERED","GENERATION_STARTED",
@@ -71,16 +71,19 @@ export function startProbe({win, context, own, start, daily, guide, virtual}) {
     const top = new TopK();
     counters[key]=top;
     function consume(entries) {
+      const observed=generations.active ? now()-start : null;
+      const sessions=generations.sessions;
       for (const x of entries) {
         if (x.startTime < start || x.startTime >= end || !Number.isFinite(x.duration)) continue;
         if (key==="interaction") {
           if (!own({target:x.target}) && !x.target?.getRootNode?.()?.host?.closest?.("#freesia-turbo-01-panel")) {
-            interactions.add(x,start);
+            const target=safeTarget(x.target);
+            interactions.add(x,start,target);
             rawEvents.add({offsetMs:round(x.startTime-start),durationMs:round(x.duration),
               interactionId:Number.isSafeInteger(x.interactionId)?x.interactionId:null,
               name:/^(click|pointerdown|pointerup|mousedown|mouseup|keydown|keyup|touchstart|touchend|input|beforeinput)$/.test(x.name)?x.name:"other",
               inputDelayMs:round(Math.max(0,x.processingStart-x.startTime)),processingMs:round(Math.max(0,x.processingEnd-x.processingStart)),
-              presentationMs:round(Math.max(0,x.startTime+x.duration-x.processingEnd)),target:safeTarget(x.target)});
+              presentationMs:round(Math.max(0,x.startTime+x.duration-x.processingEnd)),target});
           }
           continue;
         }
@@ -88,19 +91,33 @@ export function startProbe({win, context, own, start, daily, guide, virtual}) {
         if (key==="longFrame") {
           row.blockingMs = round(x.blockingDuration);
           row.styleToEndMs = x.styleAndLayoutStart ? round(x.startTime+x.duration-x.styleAndLayoutStart) : null;
-          const scripts = new TopK(8);
-          for (const script of x.scripts || []) scripts.add({
-            sourceType:String(script.sourceURL || "").startsWith("blob:") ? "blob" : script.sourceURL ? "url" : "unknown",
-            charPosition:round(script.sourceCharPosition), durationMs:round(script.duration),
-            forcedLayoutMs:round(script.forcedStyleAndLayoutDuration),
-            identityStatus:"not-connected", offsetMs:round(script.executionStart-start),
-          });
-          const retained=scripts.snapshot();
-          row.scripts = retained.details; row.scriptsDropped = retained.dropped;
-          row.forcedLayoutMs = scripts.forcedLayoutMs;
+          const raw=x.scripts || [];
+          const scripts=raw.length>8 ? new TopK(8) : null;
+          const details=[];
+          let forced=0;
+          for (const script of raw) {
+            const detail={
+              sourceType:String(script.sourceURL || "").startsWith("blob:") ? "blob" : script.sourceURL ? "url" : "unknown",
+              charPosition:round(script.sourceCharPosition), durationMs:round(script.duration),
+              forcedLayoutMs:round(script.forcedStyleAndLayoutDuration),
+              identityStatus:"not-connected", offsetMs:round(script.executionStart-start),
+            };
+            if(scripts) scripts.add(detail);
+            else details.push(detail);
+            forced+=detail.forcedLayoutMs||0;
+          }
+          const retained=scripts?.snapshot();
+          row.scripts=retained?.details ?? (details.length>1 ? details.sort((a,b)=>a.offsetMs-b.offsetMs) : details);
+          row.scriptsDropped=retained?.dropped ?? 0;
+          row.forcedLayoutMs=round(forced);
         }
-        for (const g of [...generations.sessions, generations.active].filter(Boolean)) {
-          const ms=overlap(row,{offsetMs:g.startMs,durationMs:(g.observedUntilMs??now()-start)-g.startMs});
+        // Sessions are ordered and disjoint. Delayed entries may belong to an
+        // earlier generation, but scanning can stop once its end precedes this row.
+        for (let i=sessions.length-(generations.active?0:1);i>=0;i--) {
+          const g=i===sessions.length?generations.active:sessions[i];
+          const until=g.observedUntilMs??observed;
+          if(until<=row.offsetMs) break;
+          const ms=overlap(row,{offsetMs:g.startMs,durationMs:until-g.startMs});
           if (!ms) continue;
           g[key+"Count"]=(g[key+"Count"]||0)+1;
           g[key+"OverlapMs"]=(g[key+"OverlapMs"]||0)+ms;
@@ -152,6 +169,7 @@ export function startProbe({win, context, own, start, daily, guide, virtual}) {
     if (lastFrame !== null && !doc.hidden) {
       const gap = ts - lastFrame;
       page.frames++;
+      guide?.frameGap(gap);
       page.maxFrameGapMs = Math.max(page.maxFrameGapMs || 0,gap);
       if (gap > 50) page.frameGapsOver50++;
     }
@@ -216,6 +234,7 @@ export function startProbe({win, context, own, start, daily, guide, virtual}) {
   function click(e) {
     if (own(e) || !e.target?.closest) return;
     chat?.trigger();
+    if(guide?.scene==="floor" && e.target.closest('[data-chat-tools-tab="session.floor"]')) {mark("floor");return;}
     if(guide?.scene==="info" && e.target.closest(".tle-sidebar-info, #tle-sidebar-info")) {mark("info");return;}
     for (const [kind,trigger,selector] of targets) {
       if (e.target.closest(trigger)) { mark(kind,selector); return; }
@@ -237,13 +256,14 @@ export function startProbe({win, context, own, start, daily, guide, virtual}) {
         events.counts[key]=(events.counts[key]||0)+1;
         events.firstMs[key] ??= t;
         events.lastMs[key]=t;
+        if (key==="STREAM_TOKEN_RECEIVED") {generations.event(key,t);return;}
         // ST's contract is (type, options, dryRun); never retain options/prompt payloads.
         const kind=key==="GENERATION_STARTED" && typeof type==="string" && type.length<=32 ? type.toLowerCase() : "unknown";
         const excluded=key==="GENERATION_STARTED" ? (dryRun===true ? "dryRun" :
           kind==="quiet" || kind==="impersonate" ? kind : null) : null;
         if(excluded) events.excludedStarts[excluded]++;
         generations.event(key,t,{dryRun:!!excluded,generationType:["normal","swipe","regenerate","continue"].includes(kind)?kind:"unknown"});
-        if (key!=="STREAM_TOKEN_RECEIVED") timeline.add({kind:key,offsetMs:t,durationMs:0,correlation:1});
+        timeline.add({kind:key,offsetMs:t,durationMs:0,correlation:1});
         if (key==="CHAT_CHANGED" || key==="CHAT_LOADED") chat?.event(key,type);
         if (key==="CHAT_CHANGED") mark("chat");
         if (key.startsWith("GENERATION_") && !excluded) notify("generation",generations);
@@ -261,7 +281,7 @@ export function startProbe({win, context, own, start, daily, guide, virtual}) {
     end=at;
     closed=true;
     const beforeDrain=overhead.callbacksMs;
-    if(chat) events.chat=chat.finish();
+    if(chat) { try { events.chat=chat.finish(); } catch { page.failures++; } }
     endPanel("stopped");
     if (pending) { retainAction(pending.row); pending=null; }
     for (const fn of clean) { try { fn(); } catch {page.failures++;} }

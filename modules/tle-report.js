@@ -134,10 +134,14 @@ export function summarize(run) {
         longFrameMsPerSec:perSecond(frames,"durationMs"),maxLongFrameMs:peak(frames),
         blockingMsPerSec:perSecond(frames,"blockingMs"),maxInteractionMs:peak(subset(page.interaction)),
         forcedLayoutMsPerSec:perSecond(frames,"forcedLayoutMs"),observerCallsPerSec:null,
-        frameGapsOver50PerSec:null,maxFrameGapMs:null});
+        frameGapsOver50PerSec:guide.activeFrameGapsOver50!=null && guide.effectiveMs>0?round(guide.activeFrameGapsOver50*1000/guide.effectiveMs):null,maxFrameGapMs:guide.activeMaxFrameGapMs??null});
       if(!guide.effectiveMs) for(const k of ["maxLongTaskMs","maxLongFrameMs","maxInteractionMs"]) metrics[k]=null;
     }
     metrics.effectiveMs=guide.effectiveMs;
+    if(scene==="scroll") {
+      metrics.scrollSpanMs=guide.scrollSpanMs;
+      metrics.scrollEvents=guide.count;
+    }
     metrics.hostReadyMs=run.hostReadyMs??null;
     for(const kind of ["open","switch","close"]) {
       const rows=chat?.transitions.filter(x=>x.operation===kind && x.eventMs!==null) || [];
@@ -185,11 +189,17 @@ export function summarize(run) {
     if(typeof e.boosts?.vlist!=="boolean" || (chat && typeof conditions.active!=="boolean")) reasons.push("missing-virtualization");
     if(!run.control && (!after.version || !after.loader || !after.channel || !after.packages?.length)) reasons.push("missing-tle-version");
     if(!guide.effectiveMs) reasons.push("missing-window");
+    if(scene==="scroll" && (!guide.scrollSpanMs || guide.count<2)) reasons.push("insufficient-scroll");
+    if(chat && chat.initial?.virtualization?.enabled!==chat.end?.virtualization?.enabled) reasons.push("changed-virtualization");
     if(chat && (conditions.entry==="unknown" || (conditions.floors==null && conditions.entry!=="home") ||
         chat.transitions.some(x=>x.stable?.kind==="unknown"))) reasons.push("missing-chat-size");
     if(chat && chat.transitions.some(x=>!x.operation) && ["roundtrip","chat"].includes(scene)) reasons.push("mixed-workload");
     if(scene==="generation" && chat?.transitions.length) reasons.push("mixed-workload");
-  } else if(e.floors===null) reasons.push("missing-chat-size");
+  } else {
+    if(e.floors===null) reasons.push("missing-chat-size");
+    if(e.workload?.cache==="unknown" || e.turbo && !e.workload?.cache) reasons.push("missing-cache");
+    if(e.turbo && !guide) reasons.push("legacy-schema");
+  }
   if (["characters","worldbooks"].includes(scene) && !e.workload?.resourceScale) reasons.push("missing-resource-scale");
   if (run.endFloors!==e.floors && !["generation","chat","roundtrip","scroll"].includes(scene)) reasons.push("changed-chat-size");
   return {id:run.id, scene, group, version:run.control ? "关闭对照" : after.version, metrics, issues, durationMs:run.durationMs,

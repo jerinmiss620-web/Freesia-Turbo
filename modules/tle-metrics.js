@@ -18,7 +18,13 @@ export class TopK {
     this.maxMs = Math.max(this.maxMs, row.durationMs || 0);
     this.blockingMs += row.blockingMs || 0;
     this.forcedLayoutMs += row.forcedLayoutMs || 0;
-    for (const b of this.buckets) {
+    // Once every bucket is full, the vast majority of rows affect only the
+    // totals and last sample. Avoid dynamic property lookups for those rows.
+    const buckets=this.buckets;
+    if(this.count>buckets[0].size && (row.durationMs||0)<=buckets[0].threshold &&
+       (row.blockingMs||0)<=buckets[1].threshold && (row.forcedLayoutMs||0)<=buckets[2].threshold &&
+       (row.correlation||0)<=buckets[3].threshold) return;
+    for (const b of buckets) {
       const score = row[b.key] || 0;
       if (b.rows.length < b.size) {
         if(score<b.threshold) {b.low=b.rows.length;b.threshold=score;}
@@ -100,7 +106,7 @@ export function safeTarget(target) {
 const eventNames = new Set(["click","pointerdown","pointerup","mousedown","mouseup","keydown","keyup","touchstart","touchend","input","beforeinput"]);
 export class Interactions {
   constructor(limit = 16384) { this.limit=limit; this.rows=new Map(); this.events=0; this.unidentified=0; this.overflow=0; }
-  add(x, start) {
+  add(x, start, target=safeTarget(x.target)) {
     this.events++;
     if (!Number.isSafeInteger(x.interactionId) || x.interactionId <= 0) { this.unidentified++; return; }
     let row = this.rows.get(x.interactionId);
@@ -115,12 +121,14 @@ export class Interactions {
     row.offsetMs = Math.min(row.offsetMs,x.startTime-start);
     row.endMs = Math.max(row.endMs || 0,x.startTime-start+x.duration);
     // The longest constituent event represents interaction latency; do not sum pointerup/click.
-    if (x.duration >= row.durationMs) Object.assign(row, {
-      durationMs:x.duration, inputDelayMs:rounded(Math.max(0,x.processingStart-x.startTime)),
-      processingMs:rounded(Math.max(0,x.processingEnd-x.processingStart)),
-      presentationMs:rounded(Math.max(0,x.startTime+x.duration-x.processingEnd)),
-      target:safeTarget(x.target), representative:name,
-    });
+    if (x.duration >= row.durationMs) {
+      row.durationMs=x.duration;
+      row.inputDelayMs=rounded(Math.max(0,x.processingStart-x.startTime));
+      row.processingMs=rounded(Math.max(0,x.processingEnd-x.processingStart));
+      row.presentationMs=rounded(Math.max(0,x.startTime+x.duration-x.processingEnd));
+      row.target=target;
+      row.representative=name;
+    }
   }
   snapshot() {
     const top = new TopK();
