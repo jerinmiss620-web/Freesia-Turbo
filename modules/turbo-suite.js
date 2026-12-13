@@ -36,7 +36,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.3.17";
+  const VERSION = "1.3.19";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -13009,7 +13009,7 @@ button.lt-btn.danger {
           parts.push(`角色卡图懒加载 ${snap.stats.charImageTaggedTotal ?? snap.stats.charLazyTagged} 张${hInfo ? ` / 行高 ${hInfo}` : ""}`);
         }
         if (snap.prefs.wiPanelBoost) {
-          parts.push(`世界书折叠隔离已开${snap.stats.wiQuickFilterMounted ? " / 快速筛选框已挂" : ""}`);
+          parts.push("世界书折叠隔离已开");
         }
         status.textContent = parts.join(" · ");
       }
@@ -14620,7 +14620,7 @@ button.lt-btn.danger {
                   <input type="checkbox" class="lt-lib-char-chk">
                   <span>角色卡管理面板加速</span>
                 </label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="覆盖 #WorldInfo / #world_popup_entries_list：折叠条目渲染隔离（展开/Select2 全豁免）+ 大规模世界书快速筛选框 + 复用世界书缓存">
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="覆盖 #WorldInfo / #world_popup_entries_list：折叠条目渲染隔离（展开/Select2 全豁免）+ 复用世界书缓存">
                   <input type="checkbox" class="lt-lib-wi-chk">
                   <span>世界书管理面板加速</span>
                 </label>
