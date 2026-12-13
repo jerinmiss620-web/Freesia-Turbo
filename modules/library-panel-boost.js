@@ -6,7 +6,7 @@
 //       * 支持宽度变化（局部 ResizeObserver / resize）与列表重渲染的节流重校准，不制造强制回流风暴
 //   - 世界书管理面板加速（#WorldInfo / #world_popup_entries_list）：默认关闭；
 //       * 折叠条目渲染隔离（展开/Select2/聚焦/拖拽全豁免），局部子树+属性观察器覆盖展开收起与容器替换
-//       * 大规模世界书快速筛选助手：精准保存并还原每个原生 <option> 的原始 hidden 状态（绝不无条件显示原本隐藏的选项），debounce timer 与 AbortController 统一生命周期管理，支持选择器替换自愈
+//       * 保留酒馆原生世界书下拉及其搜索，不额外注入筛选控件或改写原生选项
 //       * 复用 turbo-suite.js 现有 /api/worldinfo/get 网络缓存，不重复建设第二份内容缓存、不覆盖酒馆私有函数
 //   - 基准统计与安全页面内采集辅助（明确标注 samples < 20 时的 P95 小样本波动提示，API 不可用标 unavailable）
 
@@ -22,7 +22,6 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
   const DEFAULTS = {
     charPanelBoost: false,
     wiPanelBoost: false,
-    wiQuickSearch: true,
   };
 
   function loadPrefs() {
@@ -41,6 +40,7 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
   }
 
   const prefs = loadPrefs();
+  delete prefs.wiQuickSearch; // discard legacy quick-search preference
 
   function savePrefs() {
     if (settingsStore) {
@@ -63,9 +63,6 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
     wiMeasuredEntryHeightPx: null,
     wiCalibrationCount: 0,
     wiExpandedEntriesSeen: 0,
-    wiSelectOptionsCount: 0,
-    wiQuickFilterRuns: 0,
-    wiQuickFilterRebinds: 0,
     wiRebinds: 0,
   };
 
@@ -84,11 +81,10 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
     charResizeTimer: null,
     charResizeAbort: null,
 
-    // 世界书面板观察器与快速筛选状态
+    // 世界书面板观察器状态
     wiPanelObserver: null,
     wiPanelObservedEl: null,
     wiPanelSyncTimer: null,
-    wiMutatingOwnDom: false,
     wiEntryObserver: null,
     wiEntryObservedEl: null,
     wiResizeObserver: null,
@@ -99,17 +95,6 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
     wiBatchTimer: null,
     wiPendingWork: false,
     bootTimer: null,
-
-    // 世界书快速筛选：严格保存原生 hidden 状态、集中管理 timer 与 AbortController
-    wiFilterWrap: null,
-    wiFilterInput: null,
-    wiFilterStatSpan: null,
-    wiFilterTargetSelect: null,
-    wiFilterTimer: null,
-    wiFilterAbort: null,
-    wiFilterQuery: "",
-    wiOrigOptionHidden: new WeakMap(), // HTMLOptionElement -> boolean (original hidden before we touched it)
-    wiTrackedOptions: new Set(), // Set<HTMLOptionElement> modified or tracked on current select
 
     stEventUnsubs: [],
     clickAbort: null,
@@ -507,235 +492,6 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
     } catch (_) {}
   }
 
-  function clearWiFilterTimer() {
-    if (state.wiFilterTimer !== null) {
-      WIN.clearTimeout(state.wiFilterTimer);
-      state.wiFilterTimer = null;
-    }
-  }
-
-  function restoreWiOptionsHiddenState(targetSelect = null) {
-    const sel = targetSelect || state.wiFilterTargetSelect;
-    // 优先还原当前追踪的每一个 option，精确恢复到我们介入前的原生 hidden 布尔值
-    for (const opt of state.wiTrackedOptions) {
-      try {
-        if (state.wiOrigOptionHidden.has(opt)) {
-          opt.hidden = Boolean(state.wiOrigOptionHidden.get(opt));
-        }
-      } catch (_) {}
-    }
-    if (sel && sel.options) {
-      for (let i = 0; i < sel.options.length; i++) {
-        const opt = sel.options[i];
-        if (state.wiOrigOptionHidden.has(opt)) {
-          try {
-            opt.hidden = Boolean(state.wiOrigOptionHidden.get(opt));
-          } catch (_) {}
-        }
-      }
-    }
-    state.wiTrackedOptions.clear();
-    // 下一次启用时重新读取原生状态，避免沿用上一次筛选前的旧快照。
-    state.wiOrigOptionHidden = new WeakMap();
-  }
-
-  function withWiOwnDomMutation(fn) {
-    state.wiMutatingOwnDom = true;
-    try {
-      return fn();
-    } finally {
-      // 关键防死循环：主动排空我们自身插入/改文本产生的待分发 MutationRecord，绝不回流触发 wiPanelObserver！
-      try { state.wiPanelObserver?.takeRecords?.(); } catch (_) {}
-      state.wiMutatingOwnDom = false;
-    }
-  }
-
-  function isOwnWiFilterMutation(m) {
-    const wrap = state.wiFilterWrap;
-    if (!wrap) return false;
-    const isInsideWrap = (node) => {
-      let cur = node;
-      while (cur) {
-        if (cur === wrap || cur.id === "ft-wi-quick-filter-wrap") return true;
-        cur = cur.parentNode;
-      }
-      return false;
-    };
-    if (isInsideWrap(m?.target)) return true;
-    const added = m?.addedNodes || [];
-    const removed = m?.removedNodes || [];
-    if (added.length > 0 || removed.length > 0) {
-      let allOurs = true;
-      for (let i = 0; i < added.length; i++) {
-        if (!isInsideWrap(added[i])) { allOurs = false; break; }
-      }
-      if (allOurs) {
-        for (let i = 0; i < removed.length; i++) {
-          if (!isInsideWrap(removed[i])) { allOurs = false; break; }
-        }
-      }
-      if (allOurs) return true;
-    }
-    return false;
-  }
-
-  function applyWiQuickFilterNow(sel, rawQuery) {
-    if (!sel || !sel.options) return;
-    withWiOwnDomMutation(() => {
-      const q = String(rawQuery || "").trim().toLowerCase();
-      state.wiFilterQuery = q;
-      const options = sel.options;
-      let visible = 0;
-      let totalNativeVisible = 0;
-
-      for (let i = 0; i < options.length; i++) {
-        const opt = options[i];
-        if (!opt) continue;
-        // 首次遇到该 option 时记录其原生 hidden 状态（绝不覆写酒馆原本隐藏的选项）
-        if (!state.wiOrigOptionHidden.has(opt)) {
-          state.wiOrigOptionHidden.set(opt, Boolean(opt.hidden));
-        }
-        state.wiTrackedOptions.add(opt);
-        const origHidden = Boolean(state.wiOrigOptionHidden.get(opt));
-        if (origHidden) {
-          if (!opt.hidden) opt.hidden = true;
-          continue;
-        }
-        totalNativeVisible += 1;
-        const text = String(opt.textContent || "").toLowerCase();
-        const keep = !q || i === 0 || Boolean(opt.selected) || text.includes(q);
-        const nextHidden = !keep;
-        if (Boolean(opt.hidden) !== nextHidden) opt.hidden = nextHidden;
-        if (keep) visible += 1;
-      }
-
-      stats.wiQuickFilterRuns += 1;
-      stats.wiSelectOptionsCount = options.length;
-      if (state.wiFilterStatSpan) {
-        const nextStat = `${visible}/${totalNativeVisible}`;
-        // 仅在文案真正变化时才更新 textContent，避免浏览器反复销毁重建 Text 节点
-        if (state.wiFilterStatSpan.textContent !== nextStat) {
-          state.wiFilterStatSpan.textContent = nextStat;
-        }
-      }
-    });
-  }
-
-  function removeWiQuickFilterBar() {
-    clearWiFilterTimer();
-    if (state.wiFilterAbort) {
-      try { state.wiFilterAbort.abort(); } catch (_) {}
-      state.wiFilterAbort = null;
-    }
-    withWiOwnDomMutation(() => {
-      restoreWiOptionsHiddenState(state.wiFilterTargetSelect);
-      if (state.wiFilterWrap) {
-        try { state.wiFilterWrap.remove(); } catch (_) {}
-        state.wiFilterWrap = null;
-        state.wiFilterInput = null;
-        state.wiFilterStatSpan = null;
-      }
-    });
-    state.wiFilterTargetSelect = null;
-    state.wiFilterQuery = "";
-  }
-
-  function ensureWiQuickFilterBar() {
-    if (!prefs.wiPanelBoost || !prefs.wiQuickSearch || state.cleaned) {
-      removeWiQuickFilterBar();
-      return;
-    }
-    const sel = DOC.getElementById("world_editor_select");
-    if (!sel || !sel.parentNode) {
-      removeWiQuickFilterBar();
-      return;
-    }
-
-    const optCount = sel.options?.length || 0;
-    stats.wiSelectOptionsCount = optCount;
-
-    // 仅在世界书数量较多（>= 30 本）时挂载无侵入搜索优先筛选框
-    if (optCount < 30) {
-      removeWiQuickFilterBar();
-      return;
-    }
-
-    // 严格核对：不仅检查 isConnected，还必须确认对应的是当前这个 #world_editor_select 元素且在同一父容器内！
-    const alreadyBoundToCurrent = Boolean(
-      state.wiFilterWrap &&
-      state.wiFilterWrap.isConnected &&
-      state.wiFilterTargetSelect === sel &&
-      state.wiFilterWrap.parentNode === sel.parentNode
-    );
-    if (alreadyBoundToCurrent) {
-      const nextPh = `⚡ 快速筛选世界书（共 ${optCount} 本）…`;
-      if (state.wiFilterInput && state.wiFilterInput.placeholder !== nextPh) {
-        withWiOwnDomMutation(() => {
-          state.wiFilterInput.placeholder = nextPh;
-        });
-      }
-      applyWiQuickFilterNow(sel, state.wiFilterQuery);
-      return;
-    }
-
-    const prevQuery = state.wiFilterQuery;
-    const hadPrevSelect = Boolean(state.wiFilterTargetSelect && state.wiFilterTargetSelect !== sel);
-    removeWiQuickFilterBar();
-
-    withWiOwnDomMutation(() => {
-      const wrap = DOC.createElement("div");
-      wrap.id = "ft-wi-quick-filter-wrap";
-      wrap.className = "ft-wi-quick-filter-wrap";
-      wrap.style.cssText = "display:flex;align-items:center;gap:6px;margin:4px 0;font-size:12px;";
-
-      const input = DOC.createElement("input");
-      input.type = "search";
-      input.className = "text_pole ft-wi-quick-filter-input";
-      input.placeholder = `⚡ 快速筛选世界书（共 ${optCount} 本）…`;
-      input.value = prevQuery || "";
-      input.style.cssText = "flex:1;min-width:140px;font-size:12px;padding:4px 8px;";
-
-      const statSpan = DOC.createElement("span");
-      statSpan.className = "ft-wi-quick-filter-stat";
-      statSpan.style.cssText = "font-size:12px;opacity:.75;white-space:nowrap;";
-
-      const abortCtrl = typeof WIN.AbortController === "function" ? new WIN.AbortController() : null;
-      const sigOpts = abortCtrl ? { signal: abortCtrl.signal } : undefined;
-      input.addEventListener(
-        "input",
-        () => {
-          clearWiFilterTimer();
-          state.wiFilterTimer = WIN.setTimeout(() => {
-            state.wiFilterTimer = null;
-            if (
-              state.cleaned ||
-              !prefs.wiPanelBoost ||
-              state.wiFilterTargetSelect !== sel ||
-              !sel.isConnected ||
-              DOC.getElementById("world_editor_select") !== sel
-            ) return;
-            applyWiQuickFilterNow(sel, input.value);
-          }, 80);
-        },
-        sigOpts
-      );
-
-      wrap.appendChild(input);
-      wrap.appendChild(statSpan);
-      sel.parentNode.insertBefore(wrap, sel);
-
-      state.wiFilterWrap = wrap;
-      state.wiFilterInput = input;
-      state.wiFilterStatSpan = statSpan;
-      state.wiFilterTargetSelect = sel;
-      state.wiFilterAbort = abortCtrl;
-      if (hadPrevSelect) stats.wiQuickFilterRebinds += 1;
-    });
-
-    // 首次挂载快照原生 hidden 状态并更新统计（不改动任何原生 hidden=true 项）
-    applyWiQuickFilterNow(sel, state.wiFilterInput?.value || "");
-  }
-
   function disconnectWiObservers() {
     if (state.wiBatchTimer !== null) {
       WIN.clearTimeout(state.wiBatchTimer);
@@ -847,37 +603,25 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
 
     if (!active) {
       disconnectWiObservers();
-      removeWiQuickFilterBar();
       DOC.documentElement?.style?.removeProperty?.("--ft-wi-entry-h");
       stats.wiMeasuredEntryHeightPx = null;
       return;
     }
-
-    ensureWiQuickFilterBar();
     bindWiEntryObserver(DOC.getElementById("world_popup_entries_list"));
 
-    // 局部观察 #WorldInfo 容器：严格过滤自身筛选栏变动并走宏任务防抖，彻底杜绝微任务死循环卡死！
+    // 局部观察 #WorldInfo 容器，仅在条目列表替换时重新绑定观察器。
     const panelEl = DOC.getElementById("WorldInfo");
     if (panelEl && state.wiPanelObservedEl !== panelEl && typeof WIN.MutationObserver === "function") {
       if (state.wiPanelObserver) {
         try { state.wiPanelObserver.disconnect(); } catch (_) {}
       }
-      state.wiPanelObserver = new WIN.MutationObserver((mutations) => {
-        if (state.cleaned || !prefs.wiPanelBoost || state.wiMutatingOwnDom) return;
-        // 过滤全部由我们自身 #ft-wi-quick-filter-wrap 引起的 DOM 变动
-        let hasExternalChange = false;
-        for (let i = 0; i < (mutations || []).length; i++) {
-          if (!isOwnWiFilterMutation(mutations[i])) {
-            hasExternalChange = true;
-            break;
-          }
-        }
-        if (!hasExternalChange) return;
+      state.wiPanelObserver = new WIN.MutationObserver(() => {
+        if (state.cleaned || !prefs.wiPanelBoost) return;
+        if (DOC.getElementById("world_popup_entries_list") === state.wiEntryObservedEl) return;
         if (state.wiPanelSyncTimer !== null) return;
         state.wiPanelSyncTimer = WIN.setTimeout(() => {
           state.wiPanelSyncTimer = null;
           if (state.cleaned || !prefs.wiPanelBoost) return;
-          ensureWiQuickFilterBar();
           const curList = DOC.getElementById("world_popup_entries_list");
           if (curList !== state.wiEntryObservedEl) {
             bindWiEntryObserver(curList);
@@ -1343,7 +1087,7 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
       measuredGroupHeightPx: panel === "worldinfo" ? null : stats.groupMeasuredItemHeightPx,
       architectureLimits:
         panel === "worldinfo"
-          ? "SillyTavern 原生 displayWorldEntries()/getDataArray() 属于核心私有全量筛选/排序/关键词汇总流程，本扩展遵守零核心修改原则，仅提供安全 DOM 渲染隔离、搜索优先筛选助手与复用 /api/worldinfo/get 网络缓存。"
+          ? "SillyTavern 原生 displayWorldEntries()/getDataArray() 属于核心私有全量筛选/排序/关键词汇总流程，本扩展遵守零核心修改原则，仅提供安全 DOM 渲染隔离与复用 /api/worldinfo/get 网络缓存。"
           : "保留酒馆原生分页、搜索、排序、标签筛选、分组、多选与拖拽排序；不重复建设虚拟滚动或私有元数据副本。",
     };
   }
@@ -1400,9 +1144,6 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
           if (prefs.wiPanelBoost) syncWiPanelBoost();
         }
       });
-      bindEv(et.WORLDINFO_UPDATED || "worldinfo_updated", () => {
-        if (!state.cleaned && prefs.wiPanelBoost) ensureWiQuickFilterBar();
-      });
     }
   }
 
@@ -1446,7 +1187,6 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
     panelImageCoord.release("rm_print_characters_block", CHAR_IMG_CONSUMER);
     detachCharResizeWatchers();
     disconnectWiObservers();
-    removeWiQuickFilterBar();
     unbindLifecycleWatchers();
     DOC.documentElement?.classList?.remove("ft-char-lib-opt", "ft-wi-lib-opt");
     DOC.documentElement?.style?.removeProperty?.("--ft-char-item-h");
@@ -1475,8 +1215,6 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
     syncWiPanelBoost,
     calibrateCharacterAndGroupHeights,
     calibrateWiEntryHeight,
-    ensureWiQuickFilterBar,
-    removeWiQuickFilterBar,
     measureCurrentPanelSnapshot,
     summarizeBenchmarkRuns,
     createPanelBenchCollector,
@@ -1493,9 +1231,6 @@ export function createLibraryPanelBoost({ settingsStore } = {}) {
           charImageTaggedTotal: charImgSt.taggedCount,
           wiObserverActive: Boolean(state.wiEntryObserver),
           wiPanelObserverActive: Boolean(state.wiPanelObserver),
-          wiQuickFilterMounted: Boolean(state.wiFilterWrap && state.wiFilterWrap.isConnected),
-          wiFilterTargetSelect: state.wiFilterTargetSelect,
-          wiFilterTimerActive: state.wiFilterTimer !== null,
         },
         reservedPanels: RESERVED_PANELS.slice(),
         lastBenchmark: state.lastBenchmark,
