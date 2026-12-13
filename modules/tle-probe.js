@@ -1,3 +1,4 @@
+import { trackChat } from "./tle-chat.js";
 import { round } from "./tle-report.js";
 import { TopK, Generations, Interactions, overlap, safeTarget } from "./tle-metrics.js";
 
@@ -21,7 +22,7 @@ const controls = [
   ["scroll","#tle-scroll-bottom, #chat"], ["composer","#send_form"],
   ["characters","#rm_print_characters_block"], ["worldbooks","#WorldInfo"],
 ];
-const signals = ["CHAT_CHANGED","MESSAGE_SENT","MESSAGE_RECEIVED","MESSAGE_DELETED",
+const signals = ["CHAT_CHANGED","CHAT_LOADED","MESSAGE_SENT","MESSAGE_RECEIVED","MESSAGE_DELETED",
   "MESSAGE_SWIPED","CHARACTER_MESSAGE_RENDERED","USER_MESSAGE_RENDERED","GENERATION_STARTED",
   "GENERATION_STOPPED","GENERATION_ENDED","STREAM_TOKEN_RECEIVED"];
 
@@ -34,7 +35,7 @@ function visible(win, selector) {
   return b.width>0 && b.height>0 && b.right>0 && b.bottom>0 && b.left<win.innerWidth && b.top<win.innerHeight;
 }
 
-export function startProbe({win, context, own, start, daily}) {
+export function startProbe({win, context, own, start, daily, guide, virtual}) {
   const now = () => win.performance.now();
   const doc = win.document;
   const clean = [], observers = [];
@@ -56,6 +57,8 @@ export function startProbe({win, context, own, start, daily}) {
       evidence:"observed-dom-selectors",dataCompletion:"not-connected"}};
   const events = {counts:{}, excludedStarts:{dryRun:0,quiet:0,impersonate:0}, subscriptions:[], firstMs:{}, lastMs:{}, actions:[], dropped:0, scrollEvents:0, inputs:0};
   let closed = false, end = Infinity, lastFrame = null, frame = 0, pending = null;
+  const notify=(type,row)=>{if(!closed) guide?.signal(type,row);};
+  let chat;
   const on = (obj, name, fn) => {
     fn=measured(fn);
     obj.addEventListener(name,fn,{capture:true,passive:true});
@@ -153,6 +156,7 @@ export function startProbe({win, context, own, start, daily}) {
       if (gap > 50) page.frameGapsOver50++;
     }
     lastFrame = ts;
+    chat?.frame();
     for(const item of followingFrames.splice(0)) item.row.postVisibleFrameMs=round(now()-item.at);
     if (panel) {
       if (panel.row.postVisibleFrameMs===null) panel.row.postVisibleFrameMs=round(now()-panel.at);
@@ -196,6 +200,7 @@ export function startProbe({win, context, own, start, daily}) {
     row.durationMs=row.quietConfirmedMs ?? row.transitionMs ?? row.nextFrameMs ?? 0;
     row.correlation=row.state==="timeout" ? 1 : 0;
     actionDetails.add(row);
+    notify("action",row);
   }
   function mark(kind,selector) {
     const at = now();
@@ -205,10 +210,13 @@ export function startProbe({win, context, own, start, daily}) {
     const row={kind,offsetMs:round(at-start),nextFrameMs:null,transitionMs:null,state:selector?"pending":"event",
       firstVisibleMs:null,postVisibleFrameMs:null,domUpdateSpanMs:null,dataReadyMs:null,dataReadyStatus:"not-connected"};
     pending={row,selector,initial:selector && visible(win,selector),at,checkAt:at};
+    notify("click",row);
     return row;
   }
   function click(e) {
     if (own(e) || !e.target?.closest) return;
+    chat?.trigger();
+    if(guide?.scene==="info" && e.target.closest(".tle-sidebar-info, #tle-sidebar-info")) {mark("info");return;}
     for (const [kind,trigger,selector] of targets) {
       if (e.target.closest(trigger)) { mark(kind,selector); return; }
     }
@@ -236,7 +244,9 @@ export function startProbe({win, context, own, start, daily}) {
         if(excluded) events.excludedStarts[excluded]++;
         generations.event(key,t,{dryRun:!!excluded,generationType:["normal","swipe","regenerate","continue"].includes(kind)?kind:"unknown"});
         if (key!=="STREAM_TOKEN_RECEIVED") timeline.add({kind:key,offsetMs:t,durationMs:0,correlation:1});
+        if (key==="CHAT_CHANGED" || key==="CHAT_LOADED") chat?.event(key,type);
         if (key==="CHAT_CHANGED") mark("chat");
+        if (key.startsWith("GENERATION_") && !excluded) notify("generation",generations);
       });
       try {
         bus.on(name,handler);
@@ -251,6 +261,7 @@ export function startProbe({win, context, own, start, daily}) {
     end=at;
     closed=true;
     const beforeDrain=overhead.callbacksMs;
+    if(chat) events.chat=chat.finish();
     endPanel("stopped");
     if (pending) { retainAction(pending.row); pending=null; }
     for (const fn of clean) { try { fn(); } catch {page.failures++;} }
@@ -288,11 +299,15 @@ export function startProbe({win, context, own, start, daily}) {
     watch("long-animation-frame","longFrame");
     watch("event","interaction");
     if (daily) {
+      if(guide) {
+        chat=trackChat({win,context,virtual,start,measured,notify,initial:guide.initial});
+        on(doc,"keydown",e=>{if(e.key==="Enter" && !own(e)) chat.trigger();});
+      }
       on(win,"click",click);
       on(doc,"scroll",e=>{
-        if(e.target?.id==="chat") {events.scrollEvents++;timeline.add({kind:"scroll",offsetMs:now()-start,durationMs:0});}
+        if(e.target?.id==="chat") {events.scrollEvents++;notify("scroll",events.scrollEvents);timeline.add({kind:"scroll",offsetMs:now()-start,durationMs:0});}
         else for(const [kind,selector] of controls.filter(x=>["characters","worldbooks"].includes(x[0]))) {
-          if(e.target?.closest?.(selector)) {timeline.add({kind:kind+"-scroll",offsetMs:now()-start,durationMs:0});break;}
+          if(e.target?.closest?.(selector)) {notify("resource",kind);timeline.add({kind:kind+"-scroll",offsetMs:now()-start,durationMs:0});break;}
         }
       });
       on(doc,"input",e=>{

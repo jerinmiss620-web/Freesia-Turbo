@@ -157,7 +157,7 @@ export function generationConsistency(host, core, excludedStarts={}) {
 
 export function quality(run) {
   const issues = [...new Set(run.issues || [])];
-  const invalid = run.durationMs<=0 || issues.some(x=>["no-signal","not-idle","tle-present"].includes(x));
+  const invalid = run.durationMs<=0 || issues.some(x=>["no-signal","not-idle","tle-present","wrong-workload","changed-target","no-window"].includes(x));
   return {status:invalid ? "invalid" : issues.length ? "partial" : "complete", issues,
     duration:{requestedMs:run.requestedSeconds*1000, actualMs:run.durationMs, early:issues.includes("short")},
     generation:{completed:run.events?.generation?.completed ?? null,

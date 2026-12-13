@@ -1,3 +1,4 @@
+import {mountedMessages} from "./tle-chat.js";
 import {identifier as code, number} from "./tle-metrics.js";
 
 const version = v => typeof v === "string" ? v.match(/\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/)?.[0] ?? null : null;
@@ -17,11 +18,12 @@ export function environmentSnapshot(win,ctx,settings,turbo,workload={}) {
     os:userAgent.match(/Windows|Android|iPhone|iPad|Macintosh|Linux/)?.[0] || "unknown",
     devicePlatform:code(nav.userAgentData?.platform || nav.platform),cpuCores:number(nav.hardwareConcurrency),deviceMemoryGiB:number(nav.deviceMemory),
     screenWidth:number(win.screen?.width),screenHeight:number(win.screen?.height),width:number(win.innerWidth),height:number(win.innerHeight),dpr:number(win.devicePixelRatio),
-    floors:count(ctx?.chat),mounted:doc.getElementById("chat")?.childElementCount ?? null,
+    floors:count(ctx?.chat),mounted:mountedMessages(doc),
     mountedDom:doc.getElementsByTagName?.("*")?.length ?? null,
     characterCount:count(ctx?.characters),worldbookCount:count(ctx?.world_names),
     resourceCountStatus:{characters:Array.isArray(ctx?.characters)?"available":"not-connected",worldbooks:Array.isArray(ctx?.world_names)?"available":"not-connected"},
     boosts,workload:{deviceId:code(workload.deviceId),taskId:code(workload.taskId),
+      targetFloors:Number.isSafeInteger(workload.targetFloors) ? workload.targetFloors : null,
       resourceScale:[100,500,1000].includes(Number(workload.resourceScale))?Number(workload.resourceScale):null,
       cache:["cold","warm","repeat"].includes(workload.cache)?workload.cache:"unknown",
       declaration:"user-supplied-test-identifiers-not-content"}};

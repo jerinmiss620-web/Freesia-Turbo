@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.3.18)
+// Freesia Turbo · modules/turbo-suite.js (v1.3.20)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -36,7 +36,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.3.19";
+  const VERSION = "1.3.20";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -6992,6 +6992,8 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
 #${MIN_PILL_ID} .lt-pill-count{flex:none;padding:1px 7px;border-radius:999px;background:rgba(127,127,127,.22);font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 #${MIN_PILL_ID} .lt-pill-count.warn{background:rgba(239,68,68,.20);color:color-mix(in srgb,var(--SmartThemeBodyColor,#f4f4f5) 45%,#dc2626)}
 #${MIN_PILL_ID} .lt-pill-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+#${MIN_PILL_ID}[data-lab] .lt-pill-text{white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#${MIN_PILL_ID}[data-lab]{z-index:10060}
 #${MIN_PILL_ID} .lt-pill-btns{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 #${MIN_PILL_ID} .lt-pill-btn{border:1px solid transparent;background:rgba(127,127,127,.25);color:inherit;border-radius:999px;padding:2px 10px;font-size:12px;cursor:pointer;line-height:1.4;font-weight:600;white-space:nowrap}
 #${MIN_PILL_ID} .lt-pill-btn.primary{background:var(--SmartThemeQuoteColor,#4a76a8);color:#fff;border-color:transparent}
@@ -14118,6 +14120,8 @@ button.lt-btn.danger {
         win: WIN, version: VERSION, context: getSTContext, live: captureLiveTleContract,
         own: isOwnUiEvent, busy: () => state.running || state.measuring,
         minimize: () => setMinimized(true), changed: updateMinPill,
+        virtual: () => ({ enabled: state.vListEnabled, active: vEngine.active,
+          managed: vEngine.active ? vEngine.items.length : null }),
         settings: () => {
           const {records, ...flags} = getSummaryState();
           return { ...flags, shieldRules: state.shieldRules.length, deep: forensic.deep,
@@ -14144,10 +14148,22 @@ button.lt-btn.danger {
     const text = pill.querySelector(".lt-pill-text");
     const toggle = pill.querySelector(".lt-pill-toggle");
 
-    if (tleLab?.active()) {
-      if (dot) dot.className = "lt-pill-dot measuring";
-      if (toggle) { toggle.classList.remove("primary"); toggle.classList.add("danger"); toggle.textContent = "停止"; }
-      if (text) text.textContent = tleLab.label();
+    const label = !state.running && tleLab?.label();
+    pill.toggleAttribute("data-lab", Boolean(label));
+    if (label) {
+      const running = tleLab.active();
+      if (dot) dot.className = "lt-pill-dot " + (running ? "measuring" : "waiting");
+      if (toggle) {
+        toggle.classList.toggle("primary", !running);
+        toggle.classList.toggle("danger", running);
+        toggle.textContent = running ? "停止" : tleLab.pending() ? "继续" : "报告";
+      }
+      if (countBadge) {
+        countBadge.classList.remove("warn");
+        countBadge.textContent = "TLE 专项";
+        countBadge.title = "展开可查看报告、重试或退出";
+      }
+      if (text && text.textContent !== label) text.textContent = label;
       return;
     }
     if (dot) {
@@ -14261,15 +14277,24 @@ button.lt-btn.danger {
       state.pillY = y;
     });
 
+    const showLab = () => {
+      tleLab.dismiss();
+      state.activeTab = "tle";
+      openPanel();
+      setActiveTab("tle", false);
+    };
     pill.querySelector(".lt-pill-toggle")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (tleLab?.active()) { tleLab.stop(); setMinimized(false); return; }
+      if (tleLab?.active()) { tleLab.stop(); showLab(); return; }
+      if (!state.running && tleLab?.pending()) { tleLab.advance(); return; }
+      if (!state.running && tleLab?.label()) { showLab(); return; }
       setRunning(!state.running);
     });
 
     pill.querySelector(".lt-pill-expand")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      setMinimized(false);
+      if (!state.running && tleLab?.label()) showLab();
+      else setMinimized(false);
     });
 
     updateMinPill();

@@ -86,6 +86,7 @@ test("daily run captures only counters, drains observer queues and releases list
   h.start("generation");
   h.ctx.eventSource.emit("gen");
   h.ctx.eventSource.emit("stream","secret-message");
+  h.tick(300); // A real generation occupies a nonzero activity window.
   h.ctx.eventSource.emit("end");
   h.observers[0].queue.push({startTime:100,duration:100},{startTime:500,duration:75});
   h.observers[1].queue.push({startTime:500,duration:80,blockingDuration:20,scripts:[{sourceURL:"blob:secret-message"}]});

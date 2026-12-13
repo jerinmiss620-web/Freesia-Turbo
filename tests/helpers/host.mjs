@@ -44,7 +44,7 @@ export function host() {
     setTimeout(fn,delay){timers.set(++id,{fn,at:clock+delay});return id;},clearTimeout:n=>timers.delete(n),
     requestAnimationFrame(fn){frames.set(++id,fn);return id;},cancelAnimationFrame:n=>frames.delete(n),
   };
-  const ctx={version:"1.13.0",chat:[{mes:"secret-message"}],eventSource:new EventEmitter(),
+  const ctx={chatId:"private-chat-name",characterId:0,version:"1.13.0",chat:[{mes:"secret-message"}],eventSource:new EventEmitter(),
     event_types:{CHAT_CHANGED:"chat",GENERATION_STARTED:"gen",STREAM_TOKEN_RECEIVED:"stream",GENERATION_ENDED:"end"}};
   const contract={core:{version:"0.3.463",apiVersion:3,ready:true},loader:{version:"0.3.12",channel:"test"},
     packages:[{id:"session.floor",version:"1.0.11",enabled:true,status:"active"}]};
@@ -62,14 +62,14 @@ export function host() {
     diagnostics:{collectReport:()=>({secret:"secret-message",startupPerformance:trace})},
   };
   install();
-  function load(){
+  function load(virtual=true){
     const lab=createTleDiagnostics({win,context:()=>ctx,live:()=>({...contract,health:tleHealth(contract)}),
-      own:()=>false,settings:()=>({}),version:"1.3.17",busy:()=>false,minimize(){},changed(){}});
+      own:()=>false,virtual:()=>({enabled:virtual,active:virtual,managed:virtual?ctx.chat.length:null}),settings:()=>({vlist:virtual}),version:"1.3.17",busy:()=>false,minimize(){},changed(){}});
     lab.boot();
     lab.mount(root);
     controls.scene.value="daily";
     controls.length.value="15";
-    controls.device.value="fixture-device";controls.workload.value="fixture-task";
+    controls.target.value="1";controls.cache.value="warm";controls.device.value="fixture-device";controls.workload.value="fixture-task";
     return lab;
   }
   function clean(){

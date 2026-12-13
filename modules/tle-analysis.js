@@ -120,6 +120,8 @@ export function buildTimeline(run) {
   add("longtask",run.page.longtask?.details);add("long-frame",run.page.longFrame?.details);
   add("interaction",run.page.interaction?.details);add("panel",run.events.actions);
   for(const r of run.events.timeline?.details || []) rows.push(r);
+  add("chat-transition",run.events.chat?.transitions);
+  add("effective-window",run.guide?.windows);
   // Preserve the monotonic start measured around Core.start(), never join via wall clock.
   if (Number.isFinite(run.coreClock?.offsetMs)) {
     add("core-long-frame",run.runtime?.attribution?.longFrames?.details,run.coreClock.offsetMs);
