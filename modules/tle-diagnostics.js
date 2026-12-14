@@ -60,7 +60,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   const $ = name => root.querySelector("[data-lab="+name+"]");
   function hasTle() {
     const core=win[CORE];
-    return (core && core.state?.destroyed!==true) ||
+    return !!win.__TLE_REMOTE_BOOTSTRAP_V1__ ||
+      (core && core.state?.destroyed!==true) ||
       [win.__TLE_REMOTE_LOADER_TEST_V1__,win.__TLE_REMOTE_LOADER_STABLE_V1__].some(loader=>
         loader?.diagnostics?.activeVersion && !loader.diagnostics.destroyed) ||
       !!win.document.querySelector('[data-tle-runtime-root="3"], #tle-nav-entry, #tle-mobile-hamburger');
@@ -565,7 +566,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       const boundary=cohort?.control?"本组只等待酒馆 APP_READY，不要求也不检查 Core Ready。":
         "本组必须确认目标 Loader 通道及 Core Ready；版本不符的样本会被标记并排除比较。";
       $("instruction").textContent=prefix()+hints[id]+"。"+boundary+
-        "。本组三组共用相同场景：刷新、静置、1800 楼开关回合、滚动、真实生成。按胶囊提示操作。";
+        "。三组共用相同场景：刷新、静置、"+target+" 楼开关回合、滚动、真实生成。按胶囊提示操作。";
     } else {
       $("instruction").textContent=wizard ? prefix()+hints[id]+"。点继续进入下一项，展开可重试或退出。" :
         (hints[id]||"")+"。"+mode+"。点胶囊停止，展开可重试。";
@@ -699,30 +700,33 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       // Populate large detail text only when explicitly expanded, outside sampling.
       d.ontoggle=()=>{if(d.open&&!pre.textContent) pre.textContent=JSON.stringify(record.detail,null,2);};d.append(pre);
     }
-    const cohortComparisons=compareCohorts(records.map(x=>x.summary));
-    const tri=block("三组对照结果 · "+cohortComparisons.length+" 个匹配场景");
-    line(tri,"仅纳入环境核验通过、设备与负载条件一致的样本。每组样本数单独显示；单次数据只作观察。纯 ST 的 APP_READY 与 TLE 的 Core Ready 起止边界不同，分别展示，不计算跨边界差值。");
-    const cohortLabels={"pure-st":"纯酒馆 ST","stable-0369":"Stable 0.3.369","test-latest":"Test 最新 Core"};
-    const metricLabels={longTaskMsPerSec:"每秒长任务",maxLongTaskMs:"最长长任务",longFrameMsPerSec:"每秒长帧",
-      maxLongFrameMs:"最长长帧",blockingMsPerSec:"每秒阻塞",maxFrameGapMs:"最大帧间隔",
-      roundtripFrameMs:"长聊天开关回合",scrollSpanMs:"长聊天滚动",generationActiveMs:"真实生成耗时",firstStreamMs:"首个流式事件"};
-    for(const comparison of cohortComparisons) {
-      line(tri,SCENES[comparison.scene]+" · "+(comparison.complete?"三组齐全":"缺少 "+comparison.missing.map(x=>cohortLabels[x]).join("、")));
-      for(const id of ["pure-st","stable-0369","test-latest"]) {
-        const cohort=comparison.cohorts[id];if(!cohort) continue;
-        line(tri,cohortLabels[id]+" · "+cohort.n+" 轮 · "+(cohort.version||"Core 未提供"));
-        if(comparison.scene==="reload") {
-          line(tri,"酒馆 APP_READY "+ms(cohort.metrics.hostReadyMs?.median)+" · TLE Core Ready "+ms(cohort.metrics.coreReadyMs?.median));
-          continue;
+    if(records.some(r=>r.summary.comparisonPlan==="three-way-v1")) {
+      const cohortComparisons=compareCohorts(records.map(x=>x.summary));
+      const tri=block("三组对照结果 · "+cohortComparisons.length+" 个匹配场景");
+      line(tri,"仅纳入环境核验通过、设备与负载条件一致的样本。每组样本数单独显示；单次数据只作观察。纯 ST 的 APP_READY 与 TLE 的 Core Ready 起止边界不同，分别展示，不计算跨边界差值。");
+      const cohortLabels={"pure-st":"纯酒馆 ST","stable-0369":"Stable 0.3.369","test-latest":"Test 最新 Core"};
+      const metricLabels={longTaskMsPerSec:"每秒长任务",maxLongTaskMs:"最长长任务",longFrameMsPerSec:"每秒长帧",
+        maxLongFrameMs:"最长长帧",blockingMsPerSec:"每秒阻塞",maxFrameGapMs:"最大帧间隔",
+        roundtripFrameMs:"长聊天开关回合",scrollSpanMs:"长聊天滚动",generationActiveMs:"真实生成耗时",firstStreamMs:"首个流式事件"};
+      for(const comparison of cohortComparisons) {
+        line(tri,SCENES[comparison.scene]+" · "+(comparison.complete?"三组齐全":"缺少 "+comparison.missing.map(x=>cohortLabels[x]).join("、")));
+        for(const id of ["pure-st","stable-0369","test-latest"]) {
+          const cohort=comparison.cohorts[id];if(!cohort) continue;
+          line(tri,cohortLabels[id]+" · "+cohort.n+" 轮 · "+(cohort.version||"Core 未提供"));
+          if(comparison.scene==="reload") {
+            line(tri,"酒馆 APP_READY "+ms(cohort.metrics.hostReadyMs?.median)+" · TLE Core Ready "+ms(cohort.metrics.coreReadyMs?.median));
+            continue;
+          }
+          for(const [key,label] of Object.entries(metricLabels))
+            if(Number.isFinite(cohort.metrics[key]?.median)) line(tri,label+" · "+ms(cohort.metrics[key].median));
         }
-        for(const [key,label] of Object.entries(metricLabels))
-          if(Number.isFinite(cohort.metrics[key]?.median)) line(tri,label+" · "+ms(cohort.metrics[key].median));
+        for(const [id,pair] of Object.entries(comparison.deltas)) {
+          line(tri,(id==="stable-0369"?"Stable vs 纯 ST":"Test vs 纯 ST")+" · 中位数差值");
+          for(const [key,value] of Object.entries(pair.metrics))
+            line(tri,(metricLabels[key]||key)+" · "+ms(value.before)+" → "+ms(value.after)+" · "+(value.percent===null?"差值 "+ms(value.delta):"变化 "+value.percent+"%"));
+        }
       }
-      for(const [id,pair] of Object.entries(comparison.deltas)) {
-        line(tri,(id==="stable-0369"?"Stable vs 纯 ST":"Test vs 纯 ST")+" · 中位数差值");
-        for(const [key,value] of Object.entries(pair.metrics))
-          line(tri,(metricLabels[key]||key)+" · "+ms(value.before)+" → "+ms(value.after)+" · "+(value.percent===null?"差值 "+ms(value.delta):"变化 "+value.percent+"%"));
-      }
+  
     }
     const groups=compareGroups(records.map(x=>x.summary));
     const box=block("分组对照 · "+groups.length+" 组");
