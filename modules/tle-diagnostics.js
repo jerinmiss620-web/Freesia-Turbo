@@ -170,7 +170,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const options={workload:wizard?.workload||readWorkload(),
       control:cohort?.control??wizard?.control??!!$("control").checked};
     if(wizard?.mode==="comparison" && !cohortPreflight(cohort,"reload")) return;
-    if(options.control && hasTle()) {update("纯酒馆基线要求完全关闭 TLE（包括 Loader），请关闭后重试。");return;}
+    if(options.control && hasTle() && wizard?.mode!=="comparison") {
+      update("单组纯酒馆基线要求先关闭 TLE（包括 Loader），请关闭后重试。");return;
+    }
     try {
       reservation={until:Date.now()+600000,workload:options.workload,control:options.control,wizard};
       win.sessionStorage.setItem(ARM,JSON.stringify(reservation));
@@ -216,7 +218,10 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   function cohortPreflight(cohort,scene) {
     if(!cohort) return true;
     if(cohort.control) {
-      if(hasTle()) {update("纯酒馆 ST 组要求完全关闭 TLE（Bootstrap、Loader 和 Core），当前仍检测到 TLE。");return false;}
+      if(scene!=="reload" && hasTle()) {
+        update("纯酒馆 ST 组运行期间检测到 TLE 残留，请关闭 Bootstrap、Loader 和 Core 后重试。");
+        return false;
+      }
       return true;
     }
     const snapshot=versionSnapshot(live());
@@ -258,7 +263,6 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       update("三组对照需要填写设备代号、任务代号，并选择缓存条件；不要填写聊天名称或正文。");
       return;
     }
-    if(hasTle()) {update("三组对照从纯酒馆 ST 开始，请先完全关闭 TLE（包括 Loader），再开始。");return;}
     const env=contextState(win,context,settings,version,workload);
     if(typeof env.boosts?.vlist!=="boolean") {update("当前无法读取虚拟化开关状态，暂不能建立严格对照。");return;}
     wizard={mode:"comparison",index:0,cohortIndex:0,workload,batch:"compare-"+Date.now(),
@@ -563,7 +567,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         "。保持同一聊天、设备、任务代号、缓存和虚拟化设置；完成后点击「我已切换环境，开始下一组」。不会自动改动更新通道。";
     } else if(wizard?.mode==="comparison") {
       const cohort=currentCohort();
-      const boundary=cohort?.control?"本组只等待酒馆 APP_READY，不要求也不检查 Core Ready。":
+      const boundary=cohort?.control?
+        "预约刷新前，请手动关闭 Bootstrap、Loader 和 TLE Core；刷新后若仍检测到残留会拒绝采样。本组只等待酒馆 APP_READY，不要求也不检查 Core Ready。":
         "本组必须确认目标 Loader 通道及 Core Ready；版本不符的样本会被标记并排除比较。";
       $("instruction").textContent=prefix()+hints[id]+"。"+boundary+
         "。三组共用相同场景：刷新、静置、"+target+" 楼开关回合、滚动、真实生成。按胶囊提示操作。";
