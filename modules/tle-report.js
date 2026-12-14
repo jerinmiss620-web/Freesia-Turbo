@@ -230,7 +230,7 @@ export function compareGroups(rows) {
 }
 
 export function compareCohorts(rows) {
-  const order=["pure-st","stable-0369","test-latest"];
+  const order=["pure-st","stable-0475","test-latest"];
   const buckets=new Map();
   for(const row of rows) {
     if(!row.comparisonEligible || row.comparisonPlan!=="three-way-v1" ||
@@ -277,9 +277,9 @@ export function compareCohorts(rows) {
       }
       deltas[key]={before:beforeId,after:afterId,metrics};
     };
-    addDelta("stable-vs-pure-st","pure-st","stable-0369");
+    addDelta("stable-vs-pure-st","pure-st","stable-0475");
     addDelta("test-vs-pure-st","pure-st","test-latest");
-    addDelta("test-vs-stable","stable-0369","test-latest");
+    addDelta("test-vs-stable","stable-0475","test-latest");
     output.push({scene:bucket.scene,conditions:bucket.conditions,cohorts,
       complete:order.every(id=>!!cohorts[id]),missing:order.filter(id=>!cohorts[id]),deltas});
   }
