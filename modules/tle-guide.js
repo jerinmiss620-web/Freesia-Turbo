@@ -24,7 +24,32 @@ export const hints={
 export const timed=new Set(["daily","idle","longevity","floor","info"]);
 export const panels=new Set(["navigation","hub","session","organizer","search","picker","characters","worldbooks"]);
 export const controls=new Set(["daily","idle","scroll","chat","roundtrip","generation","characters","worldbooks","longevity"]);
-export const standard=control=>["reload","idle","roundtrip","scroll","generation",...(control?[]:["hub"]),"characters","worldbooks"];
+export const comparisonStages=Object.freeze(["reload","idle","roundtrip","scroll","generation"]);
+export const standard=control=>control?[...comparisonStages]:[...comparisonStages,"hub","characters","worldbooks"];
+export const comparisonCohorts=Object.freeze([
+  {id:"pure-st",label:"纯酒馆 ST",control:true,expectedCoreVersion:null,expectedChannel:null},
+  {id:"stable-0369",label:"Stable 0.3.369",control:false,expectedCoreVersion:"0.3.369",expectedChannel:"stable"},
+  {id:"test-latest",label:"Test 最新 Core",control:false,expectedCoreVersion:null,expectedChannel:"test"},
+]);
+export function verifyComparisonCohort(cohort,snapshot,tlePresent) {
+  if(!cohort || !snapshot) return {verification:"mismatch",reason:"missing-snapshot"};
+  const channel=String(snapshot.channel||"").toLowerCase();
+  if(cohort.id==="pure-st") {
+    const ok=!tlePresent && snapshot.health==="no-core" && !snapshot.version;
+    return {verification:ok?"verified":"mismatch",reason:ok?null:"tle-still-present"};
+  }
+  if(snapshot.health!=="ready" || !snapshot.version)
+    return {verification:"mismatch",reason:"core-not-ready"};
+  if(cohort.id==="stable-0369") {
+    const ok=snapshot.version==="0.3.369" && channel==="stable";
+    return {verification:ok?"verified":"mismatch",reason:ok?null:"stable-version-mismatch"};
+  }
+  if(cohort.id==="test-latest") {
+    const ok=channel==="test" && snapshot.version!=="0.3.369";
+    return {verification:ok?"verified":"mismatch",reason:ok?null:"test-channel-mismatch"};
+  }
+  return {verification:"mismatch",reason:"unknown-cohort"};
+}
 const resource=new Set(["characters","worldbooks","organizer"]);
 const good=s=>s.total!==null && s.total>0;
 export function createGuide({scene,initial,target,goal,elapsed,deadline,complete,issues,control}) {
