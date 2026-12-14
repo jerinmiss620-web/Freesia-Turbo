@@ -264,20 +264,22 @@ export function compareCohorts(rows) {
         ids:items.map(x=>x.id),metrics};
     }
     const deltas={};
-    const baseline=cohorts["pure-st"];
-    if(baseline) for(const id of ["stable-0369","test-latest"]) {
-      const target=cohorts[id];
-      if(!target) continue;
+    const addDelta=(key,beforeId,afterId)=>{
+      const beforeGroup=cohorts[beforeId],afterGroup=cohorts[afterId];
+      if(!beforeGroup||!afterGroup) return;
       const metrics={};
       // APP_READY (pure ST) and Loader → Core Ready (TLE) have different
       // start/end contracts. Keep them visible as separate readings.
-      if(bucket.scene!=="reload") for(const name of Object.keys(baseline.metrics)) {
-        const before=baseline.metrics[name]?.median,after=target.metrics[name]?.median;
+      if(bucket.scene!=="reload") for(const name of Object.keys(beforeGroup.metrics)) {
+        const before=beforeGroup.metrics[name]?.median,after=afterGroup.metrics[name]?.median;
         if(!Number.isFinite(before)||!Number.isFinite(after)) continue;
         metrics[name]={before,after,delta:round(after-before),percent:before===0?null:round((after-before)/before*100)};
       }
-      deltas[id]={metrics};
-    }
+      deltas[key]={before:beforeId,after:afterId,metrics};
+    };
+    addDelta("stable-vs-pure-st","pure-st","stable-0369");
+    addDelta("test-vs-pure-st","pure-st","test-latest");
+    addDelta("test-vs-stable","stable-0369","test-latest");
     output.push({scene:bucket.scene,conditions:bucket.conditions,cohorts,
       complete:order.every(id=>!!cohorts[id]),missing:order.filter(id=>!cohorts[id]),deltas});
   }
