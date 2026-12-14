@@ -284,3 +284,30 @@ test("generation-time tasks include delayed observer delivery after generation e
   h.tick(14000);h.clean();
   const g=h.last().events.generation.sessions[0];assert.equal(g.longtaskCount,1);assert.equal(g.longtaskOverlapMs,500);
 });
+
+test("three-way wizard starts pure ST on APP_READY without waiting for Core Ready",()=>{
+  const h=host(),lab=h.load();
+  delete h.win.__TAVERN_LAYOUT_ENGINE_V02__;
+  h.contract.core=null;
+  h.ctx.event_types.APP_READY="ready";
+  h.controls.device.value="pc-a";
+  h.controls.workload.value="long-1800";
+  h.controls.cache.value="warm";
+  h.controls.target.value="1800";
+  h.controls.compare.onclick();
+  assert.ok(h.store.has(arm));
+  assert.match(lab.label(),/纯酒馆 ST/);
+  lab.destroy();
+  const resumed=h.load();
+  h.tick(20);
+  h.ctx.eventSource.emit("ready");
+  h.tick(1);
+  const report=h.last();
+  assert.equal(report.comparison.cohort,"pure-st");
+  assert.equal(report.comparison.verification,"verified");
+  assert.equal(report.startup,null);
+  assert.ok(report.hostReadyMs>=20);
+  assert.ok(!report.issues.includes("comparison-mismatch"));
+  resumed.destroy();
+  h.clean();
+});
