@@ -1,9 +1,19 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.3.21)
+// Freesia Turbo · modules/turbo-suite.js (v1.3.22)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar } from "./blackhole-radar.js";
+
+export function selectLiveTleLoader(win) {
+  const candidates=[win?.__TLE_REMOTE_LOADER_TEST_V1__,win?.__TLE_REMOTE_LOADER_STABLE_V1__]
+    .filter(item=>item && item.diagnostics?.destroyed!==true);
+  const active=candidates.filter(item=>!!item.diagnostics?.activeVersion);
+  if(active.length===1) return {loader:active[0],ambiguous:false};
+  if(active.length>1) return {loader:null,ambiguous:true};
+  if(candidates.length===1) return {loader:candidates[0],ambiguous:false};
+  return {loader:null,ambiguous:candidates.length>1};
+}
 
 export function tleHealth(live) {
   if (!live?.core) return "no-core";
@@ -8226,8 +8236,8 @@ button.lt-btn.danger {
   }
   function captureLiveTleContract() {
     const core = WIN.__TAVERN_LAYOUT_ENGINE_V02__;
-    const loader = [WIN.__TLE_REMOTE_LOADER_TEST_V1__, WIN.__TLE_REMOTE_LOADER_STABLE_V1__]
-      .find(item => item && item.diagnostics?.destroyed !== true);
+    const selection=selectLiveTleLoader(WIN);
+    const loader=selection.loader;
     const diagnostics = WIN.__TLE_REMOTE_LOADER_DIAGNOSTICS__;
     const out = {core:null,loader:null,bootstrap:{version:WIN.__TLE_REMOTE_BOOTSTRAP_V1__?.version??null},packages:[],manifestVersion:null,manifestEvidence:"not-exposed"};
     try { if (core && typeof core.version === "string" && typeof core.getStatus === "function" && core.state?.destroyed !== true) {
@@ -8235,8 +8245,11 @@ button.lt-btn.danger {
       const rows=core.getStatus();
       if (Array.isArray(rows)) out.packages=rows.slice(0,100).map(x=>({id:x.id,version:x.version,status:x.status,enabled:x.enabled}));
     }} catch (_) {}
-    try { if (loader && loader.diagnostics?.destroyed !== true) out.loader={version:loader.version,channel:loader.channel,activeVersion:loader.diagnostics?.activeVersion??null,global:loader === WIN.__TLE_REMOTE_LOADER_TEST_V1__ ? "__TLE_REMOTE_LOADER_TEST_V1__" : "__TLE_REMOTE_LOADER_STABLE_V1__"};
-      else if (diagnostics && diagnostics.destroyed !== true) out.loader={version:diagnostics.version,channel:diagnostics.channel,activeVersion:diagnostics.activeVersion??null,global:"__TLE_REMOTE_LOADER_DIAGNOSTICS__"}; } catch (_) {}
+    try {
+      if(selection.ambiguous) out.loader={version:null,channel:"ambiguous",activeVersion:null,global:"multiple-loader-candidates"};
+      else if (loader && loader.diagnostics?.destroyed !== true) out.loader={version:loader.version,channel:loader.diagnostics?.channel??loader.channel,activeVersion:loader.diagnostics?.activeVersion??null,global:loader === WIN.__TLE_REMOTE_LOADER_TEST_V1__ ? "__TLE_REMOTE_LOADER_TEST_V1__" : "__TLE_REMOTE_LOADER_STABLE_V1__"};
+      else if (diagnostics && diagnostics.destroyed !== true) out.loader={version:diagnostics.version,channel:diagnostics.channel,activeVersion:diagnostics.activeVersion??null,global:"__TLE_REMOTE_LOADER_DIAGNOSTICS__"};
+    } catch (_) {}
     out.health = tleHealth(out);
     return out;
   }
