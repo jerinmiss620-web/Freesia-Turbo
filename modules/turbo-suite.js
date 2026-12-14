@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.3.22)
+// Freesia Turbo · modules/turbo-suite.js (v1.3.23)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -46,7 +46,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.3.22";
+  const VERSION = "1.3.23";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
