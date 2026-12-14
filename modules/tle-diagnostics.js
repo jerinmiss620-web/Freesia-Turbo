@@ -233,11 +233,11 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     }
     if(scene!=="reload") {
       if(snapshot.health!=="ready") {update("TLE Core 尚未 Ready，请先完成刷新启动。");return false;}
-      if(cohort.id==="stable-0369" && snapshot.version!=="0.3.369") {
-        update("当前 Core 是 "+(snapshot.version||"未知版本")+"，目标必须是 Stable 0.3.369。请切换版本后重试。");
+      if(cohort.id==="stable-0475" && snapshot.version!=="0.3.475") {
+        update("当前 Core 是 "+(snapshot.version||"未知版本")+"，目标必须是 Stable 0.3.475。请切换版本后重试。");
         return false;
       }
-      if(cohort.id==="test-latest" && (!snapshot.version || snapshot.version==="0.3.369")) {
+      if(cohort.id==="test-latest" && (!snapshot.version || snapshot.version==="0.3.475")) {
         update("当前不是可验证的最新 Test Core，请先更新到 Test 通道最新版本。");
         return false;
       }
@@ -561,7 +561,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     if(wizard?.mode==="comparison" && wizard.awaitingCohort) {
       const cohort=currentCohort();
       const action=cohort?.id==="pure-st"?"关闭 Bootstrap、Loader 和 TLE Core，保持加速侠运行":
-        cohort?.id==="stable-0369"?"手动切换 Stable 通道，并确认目标 Core 为 0.3.369":
+        cohort?.id==="stable-0475"?"手动切换 Stable 通道，并确认目标 Core 为 0.3.475":
         "手动切换 Test 通道，并更新到当前最新 Test Core";
       $("instruction").textContent=prefix()+"上一组已结束。现在请"+action+
         "。保持同一聊天、设备、任务代号、缓存和虚拟化设置；完成后点击「我已切换环境，开始下一组」。不会自动改动更新通道。";
@@ -709,13 +709,13 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       const cohortComparisons=compareCohorts(records.map(x=>x.summary));
       const tri=block("三组对照结果 · "+cohortComparisons.length+" 个匹配场景");
       line(tri,"仅纳入环境核验通过、设备与负载条件一致的样本。每组样本数单独显示；单次数据只作观察。纯 ST 的 APP_READY 与 TLE 的 Core Ready 起止边界不同，分别展示，不计算跨边界差值。");
-      const cohortLabels={"pure-st":"纯酒馆 ST","stable-0369":"Stable 0.3.369","test-latest":"Test 最新 Core"};
+      const cohortLabels={"pure-st":"纯酒馆 ST","stable-0475":"Stable 0.3.475","test-latest":"Test 最新 Core"};
       const metricLabels={longTaskMsPerSec:"每秒长任务",maxLongTaskMs:"最长长任务",longFrameMsPerSec:"每秒长帧",
         maxLongFrameMs:"最长长帧",blockingMsPerSec:"每秒阻塞",maxFrameGapMs:"最大帧间隔",
         roundtripFrameMs:"长聊天开关回合",scrollSpanMs:"长聊天滚动",generationActiveMs:"真实生成耗时",firstStreamMs:"首个流式事件"};
       for(const comparison of cohortComparisons) {
         line(tri,SCENES[comparison.scene]+" · "+(comparison.complete?"三组齐全":"缺少 "+comparison.missing.map(x=>cohortLabels[x]).join("、")));
-        for(const id of ["pure-st","stable-0369","test-latest"]) {
+        for(const id of ["pure-st","stable-0475","test-latest"]) {
           const cohort=comparison.cohorts[id];if(!cohort) continue;
           line(tri,cohortLabels[id]+" · "+cohort.n+" 轮 · "+(cohort.version||"Core 未提供"));
           if(comparison.scene==="reload") {
@@ -773,7 +773,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         .lt-lab [data-lab=results] {max-height:38vh;overflow:auto;line-height:1.55;font-variant-numeric:tabular-nums}
       </style>
       <div class="lt-row"><span class="lt-section-label">TLE 专项诊断</span><span data-lab="count"></span></div>
-      <div class="lt-sub-status">三组对照：纯酒馆 ST → Stable 0.3.369 → Test 最新 Core。纯酒馆只等待 APP_READY，不要求 Core Ready；TLE 两组等待 Core Ready。手动切换环境，不会自动修改 Loader。</div>
+      <div class="lt-sub-status">三组对照：纯酒馆 ST → Stable 0.3.475 → Test 最新 Core。纯酒馆只等待 APP_READY，不要求 Core Ready；TLE 两组等待 Core Ready。手动切换环境，不会自动修改 Loader。</div>
       <div class="lt-row">
         <button class="lt-btn primary" data-lab="compare" type="button">开始三组对照</button>
         <button class="lt-btn" data-lab="standard" type="button">开始标准检测</button>
