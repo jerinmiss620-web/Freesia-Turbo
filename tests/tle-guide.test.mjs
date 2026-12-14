@@ -4,7 +4,7 @@ import {host,arm,key} from "./helpers/host.mjs";
 import {chatSnapshot} from "../modules/tle-chat.js";
 import {readReportBundle} from "../modules/tle-schema.js";
 import {summarize,compareVariants} from "../modules/tle-report.js";
-import {hints} from "../modules/tle-guide.js";
+import {hints,standard,comparisonStages,comparisonCohorts,verifyComparisonCohort} from "../modules/tle-guide.js";
 import {SCENES} from "../modules/tle-report.js";
 
 function setup(virtual=true) {
@@ -198,4 +198,19 @@ test("single scroll event cannot enter strict comparisons",async()=>{
   h.listeners.get("scroll")({target:{id:"chat"}});h.tick(15000);h.clean();
   const out=await h.exported();
   assert.equal(out.groups.length,0);assert.ok(out.summaries[0].comparisonReasons.includes("insufficient-scroll"));
+});
+
+test("pure ST guide excludes TLE-only panels and validates all three comparison cohorts",()=>{
+  assert.deepEqual(standard(true),[...comparisonStages]);
+  assert.ok(!standard(true).includes("hub"));
+  assert.ok(!standard(true).includes("characters"));
+  assert.ok(!standard(true).includes("worldbooks"));
+  assert.deepEqual(standard(false).slice(-3),["hub","characters","worldbooks"]);
+  const [pure,stable,test]=comparisonCohorts;
+  assert.equal(verifyComparisonCohort(pure,{health:"no-core",version:null},false).verification,"verified");
+  assert.equal(verifyComparisonCohort(pure,{health:"no-core",version:null},true).verification,"mismatch");
+  assert.equal(verifyComparisonCohort(stable,{health:"ready",version:"0.3.369",channel:"stable"},false).verification,"verified");
+  assert.equal(verifyComparisonCohort(stable,{health:"ready",version:"0.3.475",channel:"stable"},false).verification,"mismatch");
+  assert.equal(verifyComparisonCohort(test,{health:"ready",version:"0.3.479",channel:"test"},false).verification,"verified");
+  assert.equal(verifyComparisonCohort(test,{health:"ready",version:"0.3.479",channel:"stable"},false).verification,"mismatch");
 });
