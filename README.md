@@ -1,8 +1,8 @@
 # ⚡ Freesia Turbo · 加速侠
 
-**作者**：小松鼠 & Gemini · **版本**：`v1.3.22`（专项验收分支）
+**作者**：小松鼠 & Gemini · **版本**：`v1.3.23`（专项验收分支）
 
-**TLE 专属 → 开始三组对照**。引导采集纯酒馆 ST、Stable 0.3.369 和 Test 最新 Core；纯酒馆刷新只等待 APP_READY，不依赖 Core Ready。每组自动核验环境、锁定共同负载，并生成三组及两两差值。不会自动切换 Loader 或更新通道。原「开始标准检测」保留用于单环境专项采样。详见 [引导采样与报告读法](docs/guided-diagnostics.md)。
+**TLE 专属 → 开始三组对照**。引导采集纯酒馆 ST、Stable 0.3.475 和 Test 最新 Core；纯酒馆刷新只等待 APP_READY，不依赖 Core Ready。每组自动核验环境、锁定共同负载，并生成三组及两两差值。不会自动切换 Loader 或更新通道。原「开始标准检测」保留用于单环境专项采样。详见 [引导采样与报告读法](docs/guided-diagnostics.md)。
 
 TLE 专项诊断沿用 Schema 2，支持逐轮生成生命周期、有界 Top-K、交互去重、来源归一化、统一时间线、环境与工作负载分组、旧报告导入。请参阅 [使用说明与能力边界](docs/diagnostics-v2.md) 和 [交付及验收记录](docs/diagnostics-delivery.md)。
 
@@ -12,9 +12,9 @@ TLE 专项诊断沿用 Schema 2，支持逐轮生成生命周期、有界 Top-K�
 
 ---
 
-## v1.3.22 · 三组对照引导采样
+## v1.3.23 · 三组对照引导采样
 
-- 新增纯酒馆 ST → Stable 0.3.369 → Test 最新 Core 三组向导；纯酒馆使用 APP_READY，不要求 Core Ready。
+- 新增纯酒馆 ST → Stable 0.3.475 → Test 最新 Core 三组向导；纯酒馆使用 APP_READY，不要求 Core Ready。
 - 每组固定共同场景和工作负载，手动切换环境后继续；自动核验 Loader 通道、Core 版本与 Ready 状态。
 - 报告新增三组中位数及 Stable/Test 两两差值。APP_READY 与 Core Ready 分开显示，不跨边界计算启动差值。
 - 纯酒馆单组流程不再安排 TLE 专属面板步骤。
