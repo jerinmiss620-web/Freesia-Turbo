@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {environmentSnapshot} from "../modules/tle-environment.js";
-import {summarize,compareGroups,compareVariants} from "../modules/tle-report.js";
+import {summarize,compareGroups,compareVariants,compareCohorts} from "../modules/tle-report.js";
 import {readReportBundle} from "../modules/tle-schema.js";
 
 function run() {
@@ -53,4 +53,41 @@ test("report DOM growth does not split identical workload groups",()=>{
   a.environment.mountedDom=1000;b.environment.mountedDom=1400;
   const groups=compareGroups([summarize(a),summarize(b)]);
   assert.equal(groups.length,1);assert.equal(groups[0].stats.maxLongTaskMs.n,2);
+});
+
+test("three-way report compares matched pure ST, Stable 0.3.369 and latest Test cohorts",()=>{
+  const pure=run();
+  pure.control=true;pure.after={health:"no-core"};
+  pure.comparison={plan:"three-way-v1",cohort:"pure-st",verification:"verified"};
+  const stable=structuredClone(pure);
+  stable.id="stable";stable.control=false;
+  stable.after={health:"ready",version:"0.3.369",loader:"2.0.5",channel:"stable",packages:[{id:"a",version:"1.0.0"}]};
+  stable.page.longtask.totalMs=50;
+  stable.comparison={plan:"three-way-v1",cohort:"stable-0369",expectedCoreVersion:"0.3.369",expectedChannel:"stable",
+    observedCoreVersion:"0.3.369",observedChannel:"stable",verification:"verified"};
+  const testRun=structuredClone(stable);
+  testRun.id="test";testRun.after.version="0.3.479";testRun.after.channel="test";
+  testRun.page.longtask.totalMs=25;
+  testRun.comparison={plan:"three-way-v1",cohort:"test-latest",expectedChannel:"test",
+    observedCoreVersion:"0.3.479",observedChannel:"test",verification:"verified"};
+  const [group]=compareCohorts([pure,stable,testRun].map(summarize));
+  assert.ok(group.complete);
+  assert.equal(group.cohorts["pure-st"].n,1);
+  assert.equal(group.cohorts["stable-0369"].version,"0.3.369");
+  assert.equal(group.cohorts["test-latest"].version,"0.3.479");
+  assert.equal(group.deltas["stable-vs-pure-st"].metrics.longTaskMsPerSec.after,0.8);
+  assert.equal(group.deltas["test-vs-pure-st"].metrics.longTaskMsPerSec.after,0.4);
+  assert.equal(group.deltas["test-vs-stable"].metrics.longTaskMsPerSec.delta,-0.4);
+});
+
+test("startup APP_READY and Core Ready are shown separately, never differenced",()=>{
+  const pure=run();pure.scene="reload";pure.control=true;pure.hostReadyMs=120;
+  pure.after={health:"no-core"};
+  pure.comparison={plan:"three-way-v1",cohort:"pure-st",verification:"verified"};
+  const stable=structuredClone(pure);stable.id="stable";stable.control=false;
+  stable.after={health:"ready",version:"0.3.369",loader:"2.0.5",channel:"stable",packages:[{id:"a",version:"1.0.0"}]};
+  stable.startup={totalToCoreReadyMs:1800};
+  stable.comparison={plan:"three-way-v1",cohort:"stable-0369",verification:"verified"};
+  const [group]=compareCohorts([pure,stable].map(summarize));
+  assert.deepEqual(group.deltas["stable-vs-pure-st"].metrics,{});
 });
