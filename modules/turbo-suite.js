@@ -3086,11 +3086,20 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   contain: layout style;
   overflow-anchor: none;
 }
-#completion_prompt_manager_list > li,
-#completion_prompt_manager_list .completion_prompt_manager_prompt {
+#completion_prompt_manager_list > li:not(.pfg-heading),
+#completion_prompt_manager_list .completion_prompt_manager_prompt:not(.pfg-heading) {
   content-visibility: auto;
   contain-intrinsic-size: auto 34px;
   contain: layout style;
+}
+/* TLE preset-grouping headers extend theme pseudo-element artwork beyond the
+   native 34px row. content-visibility:auto applies paint containment and clips
+   that artwork, so keep only the synthetic group header outside render isolation. */
+#completion_prompt_manager_list > li.pfg-heading,
+#completion_prompt_manager_list > li.pfg-heading * {
+  content-visibility: visible !important;
+  contain: none !important;
+  contain-intrinsic-size: none !important;
 }
 #completion_prompt_manager_list > li.ui-sortable-helper,
 #completion_prompt_manager_list > li.ui-sortable-placeholder,
