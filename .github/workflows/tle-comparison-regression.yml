@@ -1,0 +1,26 @@
+name: TLE comparison regression
+
+on:
+  push:
+    branches:
+      - feat/tle-diagnostics-complete
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run automated tests
+        run: node --test tests/*.test.mjs
+      - name: Run diagnostics stress replay
+        run: node scripts/diagnostics-stress.mjs
