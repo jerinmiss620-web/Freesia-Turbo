@@ -4,9 +4,9 @@ import {buildTimeline,reportSections} from "./tle-analysis.js";
 
 // Only the diagnostic schema is imported. Arbitrary JSON, DOM descriptions, URLs and
 // host payloads are never carried into storage or re-exported.
-const keys=new Set((`resource scrollCount inputCount changeCount clickCount guide activeMaxFrameGapMs activeFrameGapsOver50 scrollSpanMs hostReadyMs guideUiMs goal reason windows effectiveMs outsideMs mode targetFloors confirmedFloors wizard batch index skipped
+const keys=new Set((`resource scrollCount inputCount changeCount clickCount guide activeMaxFrameGapMs activeFrameGapsOver50 scrollSpanMs hostReadyMs guideUiMs goal reason windows effectiveMs outsideMs mode targetFloors confirmedFloors wizard batch index cohortIndex cohort skipped
 chat transitions initial before end changed stable loaded phase total contextLength mountedSource confidence visible visibleStatus virtualization managed detached maxConfirmed unsettled triggerSource eventMs firstFrameMs secondFrameMs settleMs quietSource CHAT_LOADED declaration
-id schemaVersion scene control requestedSeconds durationMs environment before after endFloors endMounted reportProcessingMs failures eventTiming coreSampler
+id schemaVersion scene control comparison plan cohort expectedCoreVersion expectedChannel observedCoreVersion observedChannel verification requestedSeconds durationMs environment before after endFloors endMounted reportProcessingMs failures eventTiming coreSampler
 page events startup runtime issues browserStartEpochMs coreObservedMs samplerStartedAt loaderStartEpochMs coreClock offsetMs uncertaintyMs
 turbo stVersion ttVersion hostVersionStatus platform browser os devicePlatform cpuCores deviceMemoryGiB screenWidth screenHeight width height dpr floors mounted mountedDom characterCount worldbookCount resourceCountStatus characters worldbooks boosts workload deviceId taskId resourceScale cache
 version api ready health loader channel bootstrap packages enabled status source coreVersion startSource loaderCompletionStatus loaderToCoreEntryMs coreToReadyMs totalToCoreReadyMs loaderStartupTotalMs postCoreReadyLoaderMs restoreMode restoreMs yieldWaitMs backgroundMs stages name packageId initMs initCount failedInits startOffsetMs bytes route possiblyTruncated
