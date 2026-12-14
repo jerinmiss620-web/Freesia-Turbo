@@ -43,7 +43,10 @@ test("legacy JSON remains readable but cannot silently become a formal compariso
 });
 test("schema 2 roundtrip preserves comparison conditions and rejects unknown schema",()=>{
   const a=run();
+  a.comparison={plan:"three-way-v1",cohort:"stable-0369",expectedCoreVersion:"0.3.369",expectedChannel:"stable",
+    observedCoreVersion:"0.3.369",observedChannel:"stable",verification:"verified"};
   const rows=readReportBundle(JSON.stringify({format:"Freesia Turbo / TLE",schemaVersion:2,reports:[a]}));
+  assert.deepEqual(rows[0].detail.comparison,a.comparison);
   assert.deepEqual(rows[0].summary,summarize({...a,quality:{status:"complete"}}));
   assert.throws(()=>readReportBundle('{"format":"Freesia Turbo / TLE","schemaVersion":3,"reports":[]}'));
 });
@@ -86,7 +89,7 @@ test("startup APP_READY and Core Ready are shown separately, never differenced",
   pure.comparison={plan:"three-way-v1",cohort:"pure-st",verification:"verified"};
   const stable=structuredClone(pure);stable.id="stable";stable.control=false;
   stable.after={health:"ready",version:"0.3.369",loader:"2.0.5",channel:"stable",packages:[{id:"a",version:"1.0.0"}]};
-  stable.startup={totalToCoreReadyMs:1800};
+  stable.startup={totalToCoreReadyMs:1800,stages:[]};
   stable.comparison={plan:"three-way-v1",cohort:"stable-0369",verification:"verified"};
   const [group]=compareCohorts([pure,stable].map(summarize));
   assert.deepEqual(group.deltas["stable-vs-pure-st"].metrics,{});
