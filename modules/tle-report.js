@@ -204,7 +204,9 @@ export function summarize(run) {
   if (["characters","worldbooks"].includes(scene) && !e.workload?.resourceScale) reasons.push("missing-resource-scale");
   if (run.endFloors!==e.floors && !["generation","chat","roundtrip","scroll"].includes(scene)) reasons.push("changed-chat-size");
   return {id:run.id, scene, group, version:run.control ? "关闭对照" : after.version, metrics, issues, durationMs:run.durationMs,
-    quality:run.quality?.status ?? "legacy",comparisonEligible:!issues.length&&!reasons.length,comparisonReasons:reasons};
+    quality:run.quality?.status ?? "legacy",comparisonEligible:!issues.length&&!reasons.length,comparisonReasons:reasons,
+    comparisonPlan:run.comparison?.plan??null,comparisonCohort:run.comparison?.cohort??null,
+    comparisonVerified:run.comparison?.verification??null};
 }
 
 export function compareGroups(rows) {
@@ -225,6 +227,61 @@ export function compareGroups(rows) {
     }
     return {scene, version, conditions:JSON.parse(group), ids:items.map(x=>x.id), stats};
   });
+}
+
+export function compareCohorts(rows) {
+  const order=["pure-st","stable-0369","test-latest"];
+  const buckets=new Map();
+  for(const row of rows) {
+    if(!row.comparisonEligible || row.comparisonPlan!=="three-way-v1" ||
+       row.comparisonVerified!=="verified" || !order.includes(row.comparisonCohort)) continue;
+    let tuple;
+    try { tuple=JSON.parse(row.group); } catch { continue; }
+    if(!Array.isArray(tuple) || tuple.length<12 || !tuple[2] || typeof tuple[2]!=="object") continue;
+    const conditions={...tuple[2]};
+    // Generation length varies between manual runs. The task identifier and
+    // measured host conditions remain the workload key; never compare startup
+    // readiness boundaries as if APP_READY and Core Ready were the same event.
+    delete conditions.generation;
+    const key=JSON.stringify(canonical([tuple[0],tuple[1],conditions,tuple[9],tuple[10],tuple[11]]));
+    if(!buckets.has(key)) buckets.set(key,{scene:tuple[0],conditions,cohorts:{}});
+    const bucket=buckets.get(key);
+    (bucket.cohorts[row.comparisonCohort]??=[]).push(row);
+  }
+  const output=[];
+  for(const bucket of buckets.values()) {
+    const present=order.filter(id=>bucket.cohorts[id]?.length);
+    if(present.length<2) continue;
+    const cohorts={};
+    for(const id of present) {
+      const items=bucket.cohorts[id], names=new Set(items.flatMap(x=>Object.keys(x.metrics||{}))), metrics={};
+      for(const name of names) {
+        const values=items.map(x=>x.metrics?.[name]).filter(Number.isFinite).sort((a,b)=>a-b);
+        if(values.length) metrics[name]={n:values.length,median:median(values),max:values.at(-1),
+          p95:values.length<20?null:values[Math.ceil(values.length*.95)-1]};
+      }
+      cohorts[id]={n:items.length,version:items.map(x=>x.version).find(Boolean)??null,
+        ids:items.map(x=>x.id),metrics};
+    }
+    const deltas={};
+    const baseline=cohorts["pure-st"];
+    if(baseline) for(const id of ["stable-0369","test-latest"]) {
+      const target=cohorts[id];
+      if(!target) continue;
+      const metrics={};
+      // APP_READY (pure ST) and Loader → Core Ready (TLE) have different
+      // start/end contracts. Keep them visible as separate readings.
+      if(bucket.scene!=="reload") for(const name of Object.keys(baseline.metrics)) {
+        const before=baseline.metrics[name]?.median,after=target.metrics[name]?.median;
+        if(!Number.isFinite(before)||!Number.isFinite(after)) continue;
+        metrics[name]={before,after,delta:round(after-before),percent:before===0?null:round((after-before)/before*100)};
+      }
+      deltas[id]={metrics};
+    }
+    output.push({scene:bucket.scene,conditions:bucket.conditions,cohorts,
+      complete:order.every(id=>!!cohorts[id]),missing:order.filter(id=>!cohorts[id]),deltas});
+  }
+  return output;
 }
 
 function canonical(value) {
