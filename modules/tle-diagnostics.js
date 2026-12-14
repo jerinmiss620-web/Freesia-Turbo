@@ -720,8 +720,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
           for(const [key,label] of Object.entries(metricLabels))
             if(Number.isFinite(cohort.metrics[key]?.median)) line(tri,label+" · "+ms(cohort.metrics[key].median));
         }
+        const deltaLabels={"stable-vs-pure-st":"Stable vs 纯 ST","test-vs-pure-st":"Test vs 纯 ST","test-vs-stable":"Test vs Stable"};
         for(const [id,pair] of Object.entries(comparison.deltas)) {
-          line(tri,(id==="stable-0369"?"Stable vs 纯 ST":"Test vs 纯 ST")+" · 中位数差值");
+          line(tri,(deltaLabels[id]||id)+" · 中位数差值");
           for(const [key,value] of Object.entries(pair.metrics))
             line(tri,(metricLabels[key]||key)+" · "+ms(value.before)+" → "+ms(value.after)+" · "+(value.percent===null?"差值 "+ms(value.delta):"变化 "+value.percent+"%"));
         }
