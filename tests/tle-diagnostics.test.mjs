@@ -287,8 +287,6 @@ test("generation-time tasks include delayed observer delivery after generation e
 
 test("three-way wizard starts pure ST on APP_READY without waiting for Core Ready",()=>{
   const h=host(),lab=h.load();
-  delete h.win.__TAVERN_LAYOUT_ENGINE_V02__;
-  h.contract.core=null;
   h.ctx.event_types.APP_READY="ready";
   h.controls.device.value="pc-a";
   h.controls.workload.value="long-1800";
@@ -298,6 +296,9 @@ test("three-way wizard starts pure ST on APP_READY without waiting for Core Read
   assert.ok(h.store.has(arm));
   assert.match(lab.label(),/纯酒馆 ST/);
   lab.destroy();
+  // The operator disables Bootstrap/Loader before the reserved refresh.
+  delete h.win.__TAVERN_LAYOUT_ENGINE_V02__;
+  h.contract.core=null;
   const resumed=h.load();
   h.tick(20);
   h.ctx.eventSource.emit("ready");
