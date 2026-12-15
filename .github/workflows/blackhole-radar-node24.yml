@@ -28,5 +28,12 @@ jobs:
           node --version
           node -e "if (Number(process.versions.node.split('.')[0]) !== 24) throw new Error('Expected Node.js 24')"
 
+      - name: Check JavaScript syntax and manifest version
+        run: |
+          for file in index.js modules/blackhole-radar.js modules/blackhole-risk-classifier.js modules/turbo-suite.js tests/blackhole-radar.test.mjs; do
+            node --check "$file"
+          done
+          node -e "const fs = require('node:fs'); const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8')); if (manifest.version !== '1.4.0') throw new Error('manifest.json version must match 1.4.0')"
+
       - name: Run blackhole radar regression tests
         run: node --test tests/blackhole-radar.test.mjs
