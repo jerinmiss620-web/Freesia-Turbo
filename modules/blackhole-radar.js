@@ -130,9 +130,9 @@ export function createBlackholeRadar({ regexShield } = {}) {
     return calls;
   }
 
-  function collectTavernHelperScriptTrees(explicitTrees = null, { includeCharacter = true } = {}) {
+  function collectTavernHelperScriptTrees(explicitTrees = null, { includeCharacter = true, includeDiagnostics = true } = {}) {
     const buckets = [];
-    const sourceDiagnostics = [];
+    const sourceDiagnostics = includeDiagnostics ? [] : null;
     const allTreeSources = [
       ["global", "酒馆助手全局脚本树"],
       ["preset", "当前预设脚本树"],
@@ -140,7 +140,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
     ];
     const treeSources = includeCharacter ? allTreeSources : allTreeSources.filter(([type]) => type !== "character");
     const recordSource = (source, status, count = 0, detail = "") => {
-      sourceDiagnostics.push({ source, status, count, detail });
+      if (sourceDiagnostics) sourceDiagnostics.push({ source, status, count, detail });
     };
     const pushList = (list, origin, scope, source = origin) => {
       if (!Array.isArray(list)) {
@@ -165,8 +165,8 @@ export function createBlackholeRadar({ regexShield } = {}) {
       }
       return {
         trees: explicitMerged,
-        sourceDiagnostics,
-        sourceCoverageComplete: true,
+        sourceDiagnostics: sourceDiagnostics || [],
+        sourceCoverageComplete: Boolean(includeDiagnostics),
         sourceCoverageMode: "explicit",
         duplicateCount: explicitDuplicates,
       };
@@ -229,16 +229,16 @@ export function createBlackholeRadar({ regexShield } = {}) {
     }
 
     const treeStatus = new Map(
-      sourceDiagnostics.filter((x) => treeSources.some(([, label]) => label === x.source)).map((x) => [x.source, x.status])
+      (sourceDiagnostics || []).filter((x) => treeSources.some(([, label]) => label === x.source)).map((x) => [x.source, x.status])
     );
-    const sourceCoverageComplete = treeSources.every(([, label]) => {
+    const sourceCoverageComplete = Boolean(includeDiagnostics && treeSources.every(([, label]) => {
       const status = treeStatus.get(label);
       return status === "read" || status === "empty";
-    });
+    }));
 
     return {
       trees: merged,
-      sourceDiagnostics,
+      sourceDiagnostics: sourceDiagnostics || [],
       sourceCoverageComplete,
       sourceCoverageMode: "tavern-helper-api",
       duplicateCount,
@@ -499,7 +499,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
   }
 
   function buildSyncScriptSearchIndex({ scriptTrees = null } = {}) {
-    const { trees: rawTrees } = collectTavernHelperScriptTrees(scriptTrees, { includeCharacter: false });
+    const { trees: rawTrees } = collectTavernHelperScriptTrees(scriptTrees, { includeCharacter: false, includeDiagnostics: false });
     const flat = flattenScriptTree(rawTrees);
     return flat.map((item) => {
       const raw = String(item.content || "");
