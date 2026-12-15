@@ -12881,7 +12881,10 @@ button.lt-btn.danger {
           ...(script.compatibilityRisk?.tags || []),
           ...(script.securityRisk?.tags || []),
         ];
-        lines.push(`- **${script.folder} → ${script.name}**（来源：${script.origin || "未知"} · ${script.enabled ? "已启用" : "未启用"} · 性能：${perf} · Observer ${script.moCount || 0} · 事件 ${script.eventSubscriptionCount || 0} · setInterval ${script.intervalCount || 0} · IIFE ${script.bundleInfo?.iifeCount || 0}）${tags.length ? " — " + tags.join("、") : " — 未命中当前风险规则"}`);
+        const eventChains = (script.eventSubscriptions || []).map((x) =>
+          x.events.join("/") + "：" + [x.callbackName, ...(x.calledNames || []).filter((name) => name !== x.callbackName)].filter(Boolean).join(" → ")
+        ).join("；");
+        lines.push(\`- **\${script.folder} → \${script.name}**（来源：\${script.origin || "未知"} · \${script.enabled ? "已启用" : "未启用"} · 性能：\${perf} · Observer \${script.moCount || 0} · 事件 \${script.eventSubscriptionCount || 0} · setInterval \${script.intervalCount || 0} · IIFE \${script.bundleInfo?.iifeCount || 0}）\${tags.length ? " — " + tags.join("、") : " — 未命中当前风险规则"}\${eventChains ? " | 事件调用链：" + eventChains : ""}\`);
       }
     }
     lines.push("");
@@ -13064,10 +13067,13 @@ button.lt-btn.danger {
           ...(s.securityRisk?.tags || []),
         ];
         const level = s.performanceRisk?.level || "none";
-        return `<div style="padding:4px 6px;border-top:1px solid var(--SmartThemeBorderColor,rgba(127,127,127,.25));">
-          <b>${esc(s.folder)} → ${esc(s.name)}</b> <span style="opacity:.82;">[${esc(s.enabled ? "已启用" : "未启用")} · 性能 ${esc(level)}]</span><br>
-          <span style="opacity:.78;">来源：${esc(s.origin || "未知")} · Observer ${s.moCount || 0} · 事件 ${s.eventSubscriptionCount || 0} · setInterval ${s.intervalCount || 0} · IIFE ${s.bundleInfo?.iifeCount || 0}${tags.length ? " · " + esc(tags.join(" / ")) : " · 未命中当前风险规则"}</span>
-        </div>`;
+        const eventChains = (s.eventSubscriptions || []).map((x) =>
+          x.events.join("/") + "：" + [x.callbackName, ...(x.calledNames || []).filter((name) => name !== x.callbackName)].filter(Boolean).join(" → ")
+        ).join("；");
+        return \`<div style="padding:4px 6px;border-top:1px solid var(--SmartThemeBorderColor,rgba(127,127,127,.25));">
+          <b>\${esc(s.folder)} → \${esc(s.name)}</b> <span style="opacity:.82;">[\${esc(s.enabled ? "已启用" : "未启用")} · 性能 \${esc(level)}]</span><br>
+          <span style="opacity:.78;">来源：\${esc(s.origin || "未知")} · Observer \${s.moCount || 0} · 事件 \${s.eventSubscriptionCount || 0} · setInterval \${s.intervalCount || 0} · IIFE \${s.bundleInfo?.iifeCount || 0}\${tags.length ? " · " + esc(tags.join(" / ")) : " · 未命中当前风险规则"}\${eventChains ? "<br>事件调用链：" + esc(eventChains) : ""}</span>
+        </div>\`;
       }).join("");
       blocks.push(`<details class="lt-diag-item" style="font-size:12px;margin-top:5px;"><summary>📋 完整扫描清单（${allScripts.length} 个脚本，包含未命中风险项）</summary>${inventoryRows}</details>`);
     } else if (statusEl && rxAlerts.length > 0) {
