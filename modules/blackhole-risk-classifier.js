@@ -469,16 +469,24 @@ function maskCodeRange(source, start, end) {
 
 function maskDeferredCallbackBodies(code) {
   let masked = String(code || "");
-  const functionRe = /\bfunction\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{/g;
+  const functionRe = /(?:async\\s+)?function\\s*(?:[A-Za-z_$][\\w$]*)?\\s*\\([^)]*\\)\\s*\\{/g;
   const functionMatches = Array.from(masked.matchAll(functionRe));
   for (let i = functionMatches.length - 1; i >= 0; i--) {
     const match = functionMatches[i];
+    const prefix = masked.slice(0, match.index).trimEnd();
+    const isDeclaration = prefix.length === 0 || /[;{}]$/.test(prefix);
+    const isAssignedOrReturned =
+      /\\b(?:const|let|var)\\s+[A-Za-z_$][\\w$]*\\s*=\\s*\\(*\\s*$/.test(prefix) ||
+      /(?:this\\.)?[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*\\s*=\\s*\\(*\\s*$/.test(prefix) ||
+      /(?:^|[,{;])\\s*[A-Za-z_$][\\w$]*\\s*:\\s*\\(*\\s*$/.test(prefix) ||
+      /\\breturn\\s*\\(*\\s*$/.test(prefix);
+    if (!isDeclaration && !isAssignedOrReturned) continue;
     const openBrace = match.index + match[0].lastIndexOf("{");
     const body = extractBalancedSegment(masked, openBrace, "{", "}", 60000);
     if (body) masked = maskCodeRange(masked, match.index, openBrace + body.length);
   }
 
-  const deferredCallRe = /(?:\b[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)?(eventOn|addEventListener|addListener|on|once|makeFirst|makeLast|subscribe)\s*\(/g;
+  const deferredCallRe = /(?:\\b[A-Za-z_$][\\w$]*\\s*(?:\\?\\.)?\\s*\\.\\s*)?(eventOn|addEventListener|addListener|on|once|makeFirst|makeLast|subscribe)\\s*\\(/g;
   const calls = Array.from(masked.matchAll(deferredCallRe));
   for (let i = calls.length - 1; i >= 0; i--) {
     const match = calls[i];
@@ -551,7 +559,14 @@ function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4, sourcePosition
     frontier.push({ code: body, position: definition.index });
   };
 
-  const initialFrontier = [{ code: expr, position: sourcePosition }];
+  let initialCode = expr;
+  const inlineFunction = expr.match(/^\\s*\\(?\\s*(?:async\\s+)?function\\s*(?:[A-Za-z_$][\\w$]*)?\\s*\\([^)]*\\)\\s*\\{/);
+  if (inlineFunction) {
+    const openBrace = inlineFunction.index + inlineFunction[0].lastIndexOf("{");
+    const body = extractBalancedSegment(expr, openBrace, "{", "}", 60000);
+    if (body) initialCode = body.slice(1, -1);
+  }
+  const initialFrontier = [{ code: initialCode, position: sourcePosition }];
   const directIdent = expr.match(/^(?:this\.)?([A-Za-z_$][\w$]*)$/);
   if (directIdent) {
     callbackName = directIdent[1];
