@@ -50,6 +50,7 @@ const hiddenMultiEntryFixture = [
   "const events = c.eventTypes || c.event_types;",
   "es.on(events.CHAT_CHANGED, onChat);",
   "es.on(events.OAI_PRESET_CHANGED_AFTER, onPreset);",
+  "window.addEventListener(\"CHAT_CHANGED\", onChat);",
   "function onChat() { syncBinding(); }",
   "function onPreset() { syncBinding(); }",
   "function syncBinding() { captureConfig(); applyLive(); }",
@@ -74,6 +75,7 @@ test("indirect callbacks reveal the full-page Observer work chain", () => {
   assert.ok(result.instances[0].calledNames.includes("clearView"));
   assert.ok(result.instances[0].calledNames.includes("addHeader"));
   assert.equal(result.instances[0].calledNames.includes("toggle"), false);
+  assert.equal(result.instances[0].calledNames.includes("checkbox"), false);
   assert.equal(result.instances[0].calledNames.includes("save"), false);
   assert.equal(result.instances[0].riskLevel, "medium");
   assert.equal(result.overallRisk, "medium");
@@ -117,6 +119,7 @@ test("radar reports multi-IIFE and dynamic Function behavior without a name-spec
   const script = report.allScriptReports[0];
   assert.equal(report.totalScriptsScanned, 1);
   assert.equal(report.sourceCoverageMode, "explicit");
+  assert.equal(report.sourceCoverageComplete, false);
   assert.ok(script.bundleInfo.iifeCount >= 2);
   assert.equal(script.executionState.isCompositeScript, true);
   assert.equal(script.eventSubscriptionCount, 3);
@@ -126,6 +129,21 @@ test("radar reports multi-IIFE and dynamic Function behavior without a name-spec
   assert.ok(report.activeLightNotices.some((x) => x.name === script.name));
   assert.ok(report.compatibilityAndSecurityRisks.some((x) => x.name === script.name));
   assert.ok(report.unknownOrPendingVerification.some((x) => x.name === script.name));
+});
+
+test("parenthesized callback expressions are not mistaken for invoked IIFEs", async () => {
+  const radar = createBlackholeRadar();
+  const source = [
+    "const firstHandler = (() => { return true; });",
+    "const secondHandler = (async () => { return true; });",
+    "const thirdHandler = (function () { return true; });",
+  ].join("\\n");
+  const report = await radar.scanBlackholes({
+    scriptTrees: [{ id: "callbacks-only", name: "Callbacks only", enabled: true, content: source }],
+    verifiedAssessmentsOverride: [],
+  });
+  assert.equal(report.allScriptReports[0].bundleInfo.iifeCount, 0);
+  assert.equal(report.allScriptReports[0].executionState.isCompositeScript, false);
 });
 
 test("enabled scripts with no current risk hit remain visible", async () => {
