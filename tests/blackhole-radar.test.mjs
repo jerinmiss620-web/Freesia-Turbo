@@ -4,6 +4,7 @@ import { createBlackholeRadar } from "../modules/blackhole-radar.js";
 import { analyzeMutationObservers, verifyHotPathEvidence } from "../modules/blackhole-risk-classifier.js";
 
 const hiddenMultiEntryFixture = [
+  ";(() => { function render() { checkbox(); } function checkbox() { return true; } })();",
   "const host = window.parent;",
   "const doc = host.document;",
   "const listId = \"completion_prompt_manager_list\";",
@@ -22,7 +23,8 @@ const hiddenMultiEntryFixture = [
   "}",
   "function schedule() { if (!frame) frame = host.requestAnimationFrame(render); }",
   "function clearView() { for (const header of headers) header.remove(); headers.clear(); }",
-  "function addHeader(group) { const header = doc.createElement(\"li\"); group.items[0].row.before(header); headers.add(header); }",
+  "function addHeader(group) { const header = doc.createElement(\"li\"); function toggle() { save(); } header.addEventListener(\"click\", toggle); header.addEventListener(\"dblclick\", () => save()); group.items[0].row.before(header); headers.add(header); }",
+  "function save() { return JSON.stringify(runs); }",
   "function readItems() { return [...list.children].filter(row => row.matches(\"li[data-pm-identifier]\")); }",
   "function buildGroups(items) { return items.map(item => ({ items: [item] })); }",
   "function paint() { for (const group of runs) for (const item of group.items) item.row.classList.toggle(\"hidden\", false); }",
@@ -67,8 +69,27 @@ test("indirect callbacks reveal the full-page Observer work chain", () => {
   assert.equal(result.instances[0].scheduling.hasBatching, true);
   assert.ok(result.instances[0].calledNames.includes("relevant"));
   assert.ok(result.instances[0].calledNames.includes("render"));
+  assert.ok(result.instances[0].calledNames.includes("clearView"));
+  assert.ok(result.instances[0].calledNames.includes("addHeader"));
+  assert.equal(result.instances[0].calledNames.includes("toggle"), false);
+  assert.equal(result.instances[0].calledNames.includes("save"), false);
   assert.equal(result.instances[0].riskLevel, "medium");
   assert.equal(result.overallRisk, "medium");
+});
+
+test("nested length loops in a global Observer callback are high risk", () => {
+  const source = [
+    "let observer;",
+    "function relevant(record) { return record.target.id === \"target\"; }",
+    "function schedule() { requestAnimationFrame(render); }",
+    "function render() { buildGroups(items); }",
+    "function buildGroups(items) { for (let i = 0; i < items.length; i++) { for (let j = i + 1; j < items.length; j++) { if (items[i] === items[j]) return true; } } }",
+    "observer = new MutationObserver(records => { if (records.some(relevant)) schedule(); });",
+    "observer.observe(document.documentElement, { subtree: true, childList: true });",
+  ].join("\n");
+  const result = analyzeMutationObservers(source);
+  assert.equal(result.instances[0].callbackCost.hasNestedLengthLoops, true);
+  assert.equal(result.instances[0].riskLevel, "high");
 });
 
 test("event-source aliases and aliased event constants are traced", () => {
