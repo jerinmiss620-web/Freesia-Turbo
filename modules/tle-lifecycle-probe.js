@@ -59,14 +59,16 @@ export function startLifecycleProbe(win,bus=null) {
     function listener(target,type,cb,opts,adding,kind){if(!valid(target)||!valid(cb)||typeof type!=="string")return;
       const parsed=option(opts);if(!parsed){if(adding){const r=row(kind,site());if(r)r.listenerUncertain++;}return;}
       let types=targets.get(target);if(!types){if(!adding)return;targets.set(target,types=new Map());}
-      const key=kind+":"+type+":"+Number(parsed.capture);let callbacks=types.get(key);if(!callbacks){if(!adding)return;if(types.size>=128){overflow++;return;}types.set(key,callbacks=new WeakMap());}
-      const prior=callbacks.get(cb);if(adding){if(prior&&kind==="event-listener")return;const r=prior?.r||row(kind,site());if(!r)return;callbacks.set(cb,{r,count:(prior?.count||0)+1});r.listenerAdds++;r.explicitOpen++;}
-      else if(prior){prior.r.listenerRemoves++;prior.r.explicitOpen=Math.max(0,prior.r.explicitOpen-1);if(--prior.count<=0)callbacks.delete(cb);}}
+      const key=kind+":"+type+":"+Number(parsed.capture);let bucket=types.get(key);if(!bucket){if(!adding)return;if(types.size>=128){overflow++;return;}types.set(key,bucket={callbacks:new WeakMap(),count:0,byRow:new Map()});}
+      const prior=bucket.callbacks.get(cb);if(adding){if(prior&&kind==="event-listener")return;const r=prior?.r||row(kind,site());if(!r)return;bucket.callbacks.set(cb,{r,count:(prior?.count||0)+1});bucket.count++;bucket.byRow.set(r,(bucket.byRow.get(r)||0)+1);r.listenerAdds++;r.explicitOpen++;}
+      else if(prior){prior.r.listenerRemoves++;prior.r.explicitOpen=Math.max(0,prior.r.explicitOpen-1);bucket.count=Math.max(0,bucket.count-1);const n=(bucket.byRow.get(prior.r)||1)-1;if(n<=0)bucket.byRow.delete(prior.r);else bucket.byRow.set(prior.r,n);if(--prior.count<=0)bucket.callbacks.delete(cb);}}
+    function removeAll(target,type){const types=targets.get(target);if(!types)return;for(const [key,bucket] of types){if(!key.startsWith("host-event-listener:"))continue;if(type!=null&&!key.startsWith("host-event-listener:"+String(type)+":"))continue;
+      for(const [r,count] of bucket.byRow){r.listenerRemoves+=count;r.explicitOpen=Math.max(0,r.explicitOpen-count);}types.delete(key);}}
     for(const [method,adding] of [["addEventListener",true],["removeEventListener",false]])patch(win.EventTarget?.prototype,method,native=>function(type,cb,options){const result=Reflect.apply(native,this,arguments);account(()=>listener(this,type,cb,options,adding,"event-listener"));return result;},method);
     let busDepth=0;
     for(const method of ["once","prependOnceListener","removeAllListeners"]){if(typeof bus?.[method]!=="function")continue;
       patch(bus,method,native=>function(){const outer=busDepth++===0;let result;try{result=Reflect.apply(native,this,arguments);}finally{busDepth--;}
-        if(outer)account(()=>{const r=row("host-event-listener",site());if(r)r.listenerUncertain++;});return result;},"host."+method);}
+        if(outer)account(()=>{if(method==="removeAllListeners")removeAll(this,arguments[0]);else{const r=row("host-event-listener",site());if(r)r.listenerUncertain++;}});return result;},"host."+method);}
     for(const [method,adding] of [["on",true],["addListener",true],["off",false],["removeListener",false]]){
       if(typeof bus?.[method]!=="function")continue;patch(bus,method,native=>function(type,cb){const outer=busDepth++===0;let result;try{result=Reflect.apply(native,this,arguments);}finally{busDepth--;}
         if(outer)account(()=>listener(this,type,cb,false,adding,"host-event-listener"));return result;},"host."+method);}

@@ -18,6 +18,8 @@ test("floor guide gates actual workload and virtual mode",()=>{
  assert.equal(floorPreflight("floor-hide-virtual",true,2,1800),"workload");
  assert.equal(behaviorType("plan-apply","preset"),"role-plan");
  assert.deepEqual(makeBehaviorSteps("floor-hide","floor-hide").map(x=>x.id),["baseline","baseline-scroll","hide","scroll","auto-on","auto-generation","auto-off","restore","cleanup"]);
+ assert.match(makeBehaviorSteps("floor-hide","floor-hide")[7].text,/楼层范围/);
+ assert.match(makeBehaviorSteps("plan-apply","role-binding")[1].text,/另一张已绑定/);
 });
 test("lifecycle matches explicit additions, duplicates and removals; once remains uncertain",()=>{
  const win={EventTarget,performance,setTimeout,clearTimeout,setInterval,clearInterval};const target=new EventTarget(),cb=()=>{},before=EventTarget.prototype.addEventListener;
@@ -44,4 +46,16 @@ test("floor guide confirms actual hidden counts, baseline/hidden scroll, real ge
  auto=false;action("[data-quick-hide-auto]","change");assert.equal(g.confirm(),true);action("[data-chat-action-submit]");chat.forEach(m=>m.is_system=false);assert.equal(g.confirm(),true);
  clock+=801;assert.equal(g.confirm(),true);assert.equal(done,1);
  const r=g.finish({},clock,"complete");assert.equal(r.behavior.steps.length,9);assert.ok(r.windows.some(w=>w.kind==="unhidden-scroll"));assert.ok(r.windows.some(w=>w.kind==="hidden-scroll"));assert.ok(!JSON.stringify(r).includes("private"));g.dispose();
+});
+
+test("role-binding uses host character-change events and never exports character identifiers",()=>{
+ let clock=0,characterId=17,done=0;const listeners=new Map(),issues=[];
+ const doc={addEventListener:(k,f)=>listeners.set(k,f),removeEventListener:k=>listeners.delete(k),querySelector:()=>null,querySelectorAll:()=>[]};
+ const g=createBehaviorGuide({win:{document:doc},context:()=>({characterId}),own:()=>false,virtual:()=>({enabled:false}),scene:"plan-apply",type:"role-binding",initial:{},target:1800,elapsed:()=>clock,deadline(){},complete(){done++},issues,rounds:1});
+ g.mount();assert.equal(g.confirm(),true);
+ characterId=23;g.signal("chat-changed",{characterId});clock+=16;g.frameGap(16);clock+=16;g.frameGap(16);assert.equal(g.confirm(),true);
+ characterId=17;g.signal("chat-changed",{characterId});clock+=16;g.frameGap(16);clock+=16;g.frameGap(16);assert.equal(g.confirm(),true);
+ clock+=801;assert.equal(g.confirm(),true);assert.equal(done,1);
+ const report=g.finish({},clock,"complete");assert.equal(report.behavior.steps[1].after.roleChanged,true);assert.equal(report.behavior.steps[2].after.roleChanged,false);
+ assert.equal(JSON.stringify(report).includes("characterId"),false);assert.equal(JSON.stringify(report).includes("23"),false);g.dispose();
 });

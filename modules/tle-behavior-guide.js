@@ -28,14 +28,17 @@ export function makeBehaviorSteps(scene,type,rounds=3){
     {id:"auto-on",text:"打开楼层侠，勾选自动隐藏，再确认。",action:true},
     {id:"auto-generation",text:"手动发送测试消息，等待真实 AI 回复和自动隐藏完成，再确认。",generation:true},
     {id:"auto-off",text:"打开楼层侠，取消勾选自动隐藏，再确认。",action:true},
-    {id:"restore",text:"用楼层侠恢复全部测试楼层（含新消息），再确认。",action:true},
+    {id:"restore",text:"打开楼层侠 → 楼层范围：起点填 0，终点填当前最后一楼，点击「恢复」。",action:true},
     {id:"cleanup",text:"关闭楼层侠，静置后确认。按需还原测试前设置。",quiet:true},
   ];
   const label=labels[type]||"所选功能",disguise=type==="disguise";
-  const steps=[{id:"baseline",text:"准备 "+label+"："+(disguise?"准备可卸除的测试方案，先卸除。":"选两个可逆状态 A/B，先应用 A。")+"关闭相关面板，确认准备完成。"}];
+  const baseline=type==="role-binding"?"准备：当前角色 A 已有配套方案，确认当前方案已生效。":type==="theme-binding"?"准备：当前角色有包含 UI 主题/背景绑定的配套方案 A，并确认 A 已生效。":"准备 "+label+"："+(disguise?"准备可卸除的测试方案，先卸除。":"选两个可逆状态 A/B，先应用 A。")+"关闭相关面板，确认准备完成.";
+  const steps=[{id:"baseline",text:baseline}];
   for(let i=1;i<=rounds;i++){
-    steps.push({id:"apply-b",round:i,action:true,text:"第 "+i+" 轮："+label+(disguise?" 应用测试方案。":" 切换/应用 B。")+"实际生效后确认。"});
-    steps.push({id:"restore-a",round:i,action:true,text:"第 "+i+" 轮："+(disguise?"卸除测试方案。":"从同一入口恢复 A。")+"实际恢复后确认。"});
+    const applyText=type==="role-binding"?"切换到另一张已绑定不同配套方案的角色卡，等待自动应用完成。":type==="theme-binding"?"通过配套侠应用包含 UI 主题/背景绑定的方案 B。":disguise?"应用伪装侠测试方案。":"通过 "+label+" 切换/应用 B.";
+    const restoreText=type==="role-binding"?"切回原角色 A，等待原配套方案恢复。":type==="theme-binding"?"通过配套侠恢复方案 A。":disguise?"卸除伪装侠测试方案。":"通过同一入口恢复 A.";
+    steps.push({id:"apply-b",round:i,action:true,text:"第 "+i+" 轮："+applyText+"确认实际生效。"});
+    steps.push({id:"restore-a",round:i,action:true,text:"第 "+i+" 轮："+restoreText+"确认状态已恢复。"});
     if(scene==="feature-lifecycle")steps.push({id:"cleanup",round:i,quiet:true,text:"第 "+i+" 轮：关闭相关面板，静置后确认，记录残留。"});
   }
   if(scene!=="feature-lifecycle")steps.push({id:"cleanup",quiet:true,text:"关闭相关面板，确认已恢复初始状态 A，静置后结算。"});
@@ -44,7 +47,7 @@ export function makeBehaviorSteps(scene,type,rounds=3){
 export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,target,elapsed,deadline,complete,issues,rounds=3,checkpoint=()=>null}){
   const steps=makeBehaviorSteps(scene,type,rounds),floor=isFloorBehavior(scene),doc=win.document;
   const records=[],windows=[],clean=[],startVirtual=virtual?.()?.enabled;
-  let index=0,pending=null,quietAt=0,base=null,key=null,keep=null,auto=null,genStart=null,genEnd=null,scrollStart=null,scrollEnd=null,scrollCount=0,scrollGap=null,scrollSlow=0;
+  let index=0,pending=null,quietAt=0,base=null,key=null,keep=null,auto=null,genStart=null,genEnd=null,scrollStart=null,scrollEnd=null,scrollCount=0,scrollGap=null,scrollSlow=0,baseRole=null,lastRole=null,roleChanged=false;
   let prompt=steps[0].text;
   const flag=k=>{if(!issues.includes(k))issues.push(k);};
   const autoState=()=>{const el=doc.querySelector?.("[data-quick-hide-auto]");return typeof el?.checked==="boolean"?el.checked:auto;};
@@ -57,6 +60,7 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
       if(i>=chat.length-keep&&h)latestVisible=false;
     }}
     return {total:chat?.length??null,hidden:count,prefixHidden,latestVisible,
+      roleChanged:type==="role-binding"&&baseRole!==null?c?.characterId!==baseRole:null,
       mounted:doc.querySelectorAll?.("#chat > .mes")?.length??null,domNodes:doc.getElementsByTagName?.("*")?.length??null,
       styleSheets:doc.styleSheets?.length??null,virtualization:virtual?.()?.enabled??null,autoEnabled:floor?autoState():null,keepCount:keep,lifecycle:checkpoint()};
   }
@@ -67,7 +71,7 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
     if(!step.action)return;
     if(floor){
       if(step.id==="hide"&&!(e.type==="click"&&t.closest("[data-quick-hide-submit]")))return;
-      if(step.id==="restore"&&!(e.type==="click"&&t.closest("[data-chat-action-submit]")))return;
+      if(step.id==="restore"&&!(e.type==="click"&&t.closest('[data-chat-action-submit="unhide"]')))return;
       if(["auto-on","auto-off"].includes(step.id)){
         const el=t.closest("[data-quick-hide-auto]");
         if(e.type!=="change"||!el)return;
@@ -77,13 +81,13 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
       // Use exact available selectors for the known TLE paths. A human must
       // still confirm semantic application; other controls are not equivalent.
       if(type==="role-binding"){
-        if(!t.closest("[data-gallery-avatar], #rm_print_characters_block .character_select"))return;
+        return; // Verified from the host chat-change event, not a gallery-card click.
       }else if(type==="disguise"){
         if(!t.closest(step.id==="apply-b"?'[data-mask-hero-action="apply"]':'[data-mask-hero-action="restore"]'))return;
       }else if(type==="prompt-plan"){
         if(e.type!=="change"||!t.closest("[data-companion-prompt-quick]"))return;
-      }else if(type==="role-plan"){
-        const button=t.closest(".tle-companion-plan button, .tle-companion-plan .menu_button");
+      }else if(type==="role-plan"||type==="theme-binding"){
+        const button=t.closest(".tle-companion-plan .tle-companion-actions button, .tle-companion-plan .tle-companion-actions .menu_button");
         if(!button||String(button.textContent||"").trim()!=="应用")return;
       }else if(quick.has(type)){
         if(!t.closest("#tle-quick-picker .tle-quick-option"))return;
@@ -99,6 +103,10 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
   function confirm(){
     if(index>=steps.length)return false;
     const step=steps[index],at=elapsed(),reject=text=>{prompt=text;return false;};
+    if(step.id==="baseline"&&type==="role-binding"){
+      const c=context();if(c?.characterId==null)return reject("当前宿主未提供角色标识，无法核验角色切换。");
+      baseRole=c.characterId;lastRole=c.characterId;roleChanged=false;
+    }
     if(step.id==="baseline"&&floor){
       const c=context(),x=Number(doc.querySelector?.("[data-quick-hide-count]")?.value);
       if(c?.chatId==null||!Array.isArray(c.chat)||c.chat.length!==target)return reject("未确认目标 "+target+" 楼测试聊天。");
@@ -115,6 +123,8 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
       if(after.virtualization!==startVirtual)return reject("虚拟化设置已变化，请恢复本轮状态。");
       if(step.id==="baseline-scroll"&&(after.total!==target||after.hidden!==0))return reject("基线必须保持全部楼层可见。");
       if(step.id==="scroll"&&(after.total!==target||after.hidden!==target-keep))return reject("滚动期间隐藏状态发生变化。");
+      if(type==="role-binding"&&step.id==="apply-b"&&!after.roleChanged)return reject("尚未切换到另一角色，或角色配套方案尚未完成应用。");
+      if(type==="role-binding"&&step.id==="restore-a"&&after.roleChanged)return reject("尚未切回原角色 A。");
       if(step.id==="hide"&&(after.total!==target||after.hidden!==target-keep||!after.latestVisible||!after.prefixHidden))return reject("隐藏结果尚不符合保留 X 楼条件。");
       if(step.id==="auto-on"&&after.autoEnabled!==true)return reject("尚未确认自动隐藏开启。");
       if(step.generation&&(genStart===null||genEnd===null||after.total<=target||after.hidden!==after.total-keep||!after.latestVisible||!after.prefixHidden))return reject("尚未验证真实生成完成及自动隐藏结果，请等待或检查。");
@@ -129,13 +139,23 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
     if(step.scroll){row.scrollCount=scrollCount;row.maxFrameGapMs=round(scrollGap);row.frameGapsOver50=scrollSlow;
       windows.push({kind:step.id==="baseline-scroll"?"unhidden-scroll":"hidden-scroll",offsetMs:round(scrollStart),durationMs:round(scrollEnd-scrollStart)});
       scrollStart=null;scrollEnd=null;scrollCount=0;scrollGap=null;scrollSlow=0;}
-    if(step.generation){row.generationEndedMs=round(genEnd);row.generationDurationMs=round(genEnd-genStart);row.confirmationMs=round(at-genEnd);}
+    if(step.generation){row.generationEndedMs=round(genEnd);row.generationDurationMs=round(genEnd-genStart);row.confirmationMs=round(at-genEnd);
+      windows.push({kind:"generation-active",offsetMs:round(genStart),durationMs:round(genEnd-genStart)});}
     records.push(row);index++;pending=null;quietAt=at;
     if(index>=steps.length){prompt="全部步骤已确认，正在结算";complete(0);}
-    else{prompt=steps[index].text;deadline("wait");}
+    else{const next=steps[index];prompt=next.id==="restore"&&floor?"打开楼层侠 → 楼层范围：起点填 0，终点填 "+Math.max(0,(context()?.chat?.length||1)-1)+"，点击「恢复」。":next.text;deadline("wait");}
     return true;
   }
   function signal(kind,value){
+    if(kind==="chat-changed"&&type==="role-binding"){
+      const role=value?.characterId,step=steps[index];
+      if(role==null||lastRole==null||role===lastRole)return;
+      const expected=step?.id==="apply-b"?role!==baseRole:step?.id==="restore-a"?role===baseRole:false;
+      if(!expected)return;
+      lastRole=role;roleChanged=role!==baseRole;
+      const at=elapsed();if(pending&&at-pending.at<100){pending.triggers++;return;}
+      pending={at,frames:0,secondFrameMs:null,triggers:1};prompt="已检测到角色切换；确认对应配套方案实际生效后继续。";
+    }
     if(kind==="scroll"&&steps[index]?.scroll){const at=elapsed();scrollStart??=at;scrollEnd=at;scrollCount++;}
     if(kind==="generation"&&steps[index]?.generation){
       if(value.active)genStart??=value.active.startMs;

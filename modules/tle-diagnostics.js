@@ -646,6 +646,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   }
   function instructions() {
     const id=stage()||$("scene").value;
+    if(wizard?.mode==="behavior"&&stage()) $("scene").value=stage();
     const multi=panels.has(id)||id==="chat"||(isBehavior(id)&&!isFloorBehavior(id));
     $("behaviorType").hidden=!isBehavior(id)||isFloorBehavior(id);
     if(isBehavior(id)&&!isFloorBehavior(id)){
@@ -653,7 +654,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       field.value=behaviorType(id,field.value);
     }
     $("confirmStep").hidden=!session||!isBehavior(session.scene);
-    $("goal").hidden=!multi;
+    $("goal").hidden=!multi||isBehavior(id);
     const target=readWorkload().targetFloors;
     const mode=timed.has(id)?"定时采样，交互只计已观测操作":id==="scroll"?"确认 "+target+" 楼后，首次滚动开始计时":
       (id==="roundtrip"?"目标 "+target+" 楼，":"")+"按事件完成，所选时长为各步等待上限";
@@ -800,7 +801,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
           const p=latest.page.lifecycle,b=block("生命周期深度归因 · 仅采样窗口");
           line(b,"历史实例、回调耗时、其他 realm 未覆盖；未匹配注册不等于泄漏。once/AbortSignal 及批量清理等隐式生命周期不能精确匹配。");
           for(const x of p.api||[]) line(b,x.kind+" · "+x.status);
-          for(const x of p.details||[]) line(b,x.kind+" · "+(x.extensionId||x.sourceId)+" · 创建 "+x.created+" · observe "+x.observeCalls+" · disconnect "+x.disconnectCalls+" · 调度 "+x.scheduled+" · 取消 "+x.cancelCalls+" · 匹配取消 "+x.matchedCancels+" · 未匹配取消的间隔器 "+x.openAtStop);
+          for(const x of p.details||[]) line(b,x.kind+" · "+(x.extensionId||x.sourceId)+" · 监听新增 "+x.listenerAdds+" · 移除 "+x.listenerRemoves+" · 当前未匹配 "+x.explicitOpen+" · 不确定 "+x.listenerUncertain+" · Observer "+x.created+" / 目标 "+x.activeTargets+" · observe "+x.observeCalls+" · disconnect "+x.disconnectCalls+" · 调度 "+x.scheduled+" · 取消 "+x.cancelCalls+" · 匹配取消 "+x.matchedCancels+" · 未匹配 Interval "+x.openAtStop);
           line(b,"归因计时开销 "+ms(p.hookMs)+" · 超出记录上限 "+p.overflow+" · 未提取来源 "+p.sourceOverflow);
         }
         if (r) {
@@ -971,6 +972,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       if(busy()||armed||session||wizard){update("请先结束当前采样。");return;}
       if(versionSnapshot(live()).health!=="ready"){update("请先等待 TLE 就绪。");return;}
       wizard={mode:"behavior",index:0,control:false,workload:readWorkload(),batch:"behavior-"+Date.now(),skipped:[]};
+      $("scene").value=stage();
       feedback=prefix()+"选择本项功能类型后开始";update(feedback);
     };
     $("confirmStep").onclick=()=>confirmStep();
