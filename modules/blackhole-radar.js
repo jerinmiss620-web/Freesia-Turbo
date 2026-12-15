@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/blackhole-radar.js (v1.3.16)
+// Freesia Turbo · modules/blackhole-radar.js (Blackhole Radar 2.0.0)
 // 脚本与正则性能黑洞雷达（Blackhole Radar）：
 //   - 纯只读静态扫描 + 源码 SHA-256 已核验记录匹配 + 正则盾运行期熔断记录联动，绝不自动禁用或修改第三方脚本
 //   - 严格区分「性能风险 / 兼容性风险 / 安全及行为风险 / 外部资源依赖」，互不污染性能 HIGH 结论
@@ -274,11 +274,11 @@ export function createBlackholeRadar({ regexShield } = {}) {
     const subscriptions = Array.isArray(hotPathEvidence?.subscriptions) ? hotPathEvidence.subscriptions : [];
     const chatChangedHooks = Math.max(
       subscriptions.filter((x) => x.events?.some((e) => e === "CHAT_CHANGED" || e === "chat_id_changed")).length,
-      (s.match(/(?:eventOn|eventSource\\.(?:on|once|makeFirst|makeLast)|subscribe)\\s*\\([^)\\n]{0,80}CHAT_CHANGED/g) || []).length
+      (s.match(/(?:eventOn|eventSource\.(?:on|once|makeFirst|makeLast)|subscribe)\s*\([^\)\n]{0,80}CHAT_CHANGED/g) || []).length
     );
     const messageHooks = Math.max(
       subscriptions.filter((x) => x.events?.some((e) => ["MESSAGE_RECEIVED", "MESSAGE_UPDATED", "CHARACTER_MESSAGE_RENDERED", "STREAM_TOKEN_RECEIVED"].includes(e))).length,
-      (s.match(/(?:eventOn|eventSource\\.(?:on|once|makeFirst|makeLast)|subscribe)\\s*\\([^)\\n]{0,80}(?:MESSAGE_RECEIVED|MESSAGE_UPDATED|CHARACTER_MESSAGE_RENDERED|STREAM_TOKEN_RECEIVED)/g) || []).length
+      (s.match(/(?:eventOn|eventSource\.(?:on|once|makeFirst|makeLast)|subscribe)\s*\([^\)\n]{0,80}(?:MESSAGE_RECEIVED|MESSAGE_UPDATED|CHARACTER_MESSAGE_RENDERED|STREAM_TOKEN_RECEIVED)/g) || []).length
     );
     const iifeCount =
       (s.match(/\(\s*(?:async\s*)?\(\s*\)\s*=>\s*\{/g) || []).length +
