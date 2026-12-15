@@ -98,10 +98,23 @@ test("radar reports multi-IIFE and dynamic Function behavior without a name-spec
   assert.equal(script.executionState.isCompositeScript, true);
   assert.equal(script.eventSubscriptionCount, 2);
   assert.equal(script.performanceRisk.level, "medium");
+  assert.ok(script.performanceRisk.facts.some((x) => x.includes("回调链") && x.includes("render")));
   assert.ok(script.securityRisk.tags.includes("动态 Function 代码执行"));
   assert.ok(report.activeLightNotices.some((x) => x.name === script.name));
   assert.ok(report.compatibilityAndSecurityRisks.some((x) => x.name === script.name));
   assert.ok(report.unknownOrPendingVerification.some((x) => x.name === script.name));
+});
+
+test("enabled scripts with no current risk hit remain visible", async () => {
+  const radar = createBlackholeRadar();
+  const report = await radar.scanBlackholes({
+    scriptTrees: [{ id: "clean-1", name: "Plain script", enabled: true, content: "function init() { return true; }" }],
+    verifiedAssessmentsOverride: [],
+  });
+  assert.equal(report.totalScriptsScanned, 1);
+  assert.equal(report.unflaggedScripts.length, 1);
+  assert.equal(report.unflaggedScripts[0].name, "Plain script");
+  assert.equal(report.allScriptReports.length, 1);
 });
 
 test("script-tree coverage reads global, preset, and character sources and reports partial failures", async () => {
@@ -121,6 +134,8 @@ test("script-tree coverage reads global, preset, and character sources and repor
       return [];
     };
     const radar = createBlackholeRadar();
+    const callbackIndex = radar.buildSyncScriptSearchIndex();
+    assert.equal(callbackIndex.some((x) => x.name === "Character"), false);
     const complete = await radar.scanBlackholes({ verifiedAssessmentsOverride: [] });
     assert.equal(complete.sourceCoverageComplete, true);
     assert.equal(complete.totalScriptsScanned, 3);
