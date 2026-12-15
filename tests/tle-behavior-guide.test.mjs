@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {EventEmitter} from "node:events";
 import {createBehaviorGuide,makeBehaviorSteps,behaviorType,floorPreflight} from "../modules/tle-behavior-guide.js";
 import {startLifecycleProbe} from "../modules/tle-lifecycle-probe.js";
 test("guided behavior requires preparation, scoped trigger, two frames and confirmation",()=>{
@@ -43,9 +44,9 @@ test("floor guide confirms actual hidden counts, baseline/hidden scroll, real ge
  auto=true;action("[data-quick-hide-auto]","change");assert.equal(g.confirm(),true);assert.equal(g.confirm(),false);
  g.signal("generation",{active:{startMs:clock}});clock+=100;
  chat.push({is_system:false});chat[4].is_system=true;g.signal("generation",{active:null,completed:1,lastStatus:"completed"});assert.equal(g.confirm(),true);
- auto=false;action("[data-quick-hide-auto]","change");assert.equal(g.confirm(),true);action("[data-chat-action-submit]");chat.forEach(m=>m.is_system=false);assert.equal(g.confirm(),true);
+ auto=false;action("[data-quick-hide-auto]","change");assert.equal(g.confirm(),true);action('[data-chat-action-submit="jump"]');assert.equal(g.confirm(),false);action('[data-chat-action-submit="unhide"]');chat.forEach(m=>m.is_system=false);assert.equal(g.confirm(),true);
  clock+=801;assert.equal(g.confirm(),true);assert.equal(done,1);
- const r=g.finish({},clock,"complete");assert.equal(r.behavior.steps.length,9);assert.ok(r.windows.some(w=>w.kind==="unhidden-scroll"));assert.ok(r.windows.some(w=>w.kind==="hidden-scroll"));assert.ok(!JSON.stringify(r).includes("private"));g.dispose();
+ const r=g.finish({},clock,"complete");assert.equal(r.behavior.steps.length,9);assert.ok(r.windows.some(w=>w.kind==="unhidden-scroll"));assert.ok(r.windows.some(w=>w.kind==="hidden-scroll"));assert.ok(r.windows.some(w=>w.kind==="generation-active"));assert.ok(!JSON.stringify(r).includes("private"));g.dispose();
 });
 
 test("role-binding uses host character-change events and never exports character identifiers",()=>{
@@ -58,4 +59,16 @@ test("role-binding uses host character-change events and never exports character
  clock+=801;assert.equal(g.confirm(),true);assert.equal(done,1);
  const report=g.finish({},clock,"complete");assert.equal(report.behavior.steps[1].after.roleChanged,true);assert.equal(report.behavior.steps[2].after.roleChanged,false);
  assert.equal(JSON.stringify(report).includes("characterId"),false);assert.equal(JSON.stringify(report).includes("23"),false);g.dispose();
+});
+
+test("EventEmitter removeAllListeners closes tracked explicit registrations",()=>{
+ const win={EventTarget,performance,setTimeout,clearTimeout,setInterval,clearInterval};
+ const bus=new EventEmitter(),cb=()=>{},stop=startLifecycleProbe(win,bus);
+ try{
+  bus.on("chat",cb);assert.equal(stop.checkpoint().listenerOpen,1);
+  bus.on("chat",()=>{});assert.equal(stop.checkpoint().listenerOpen,2);
+  bus.removeAllListeners("chat");assert.equal(stop.checkpoint().listenerOpen,0);
+  bus.once("one-shot",cb);assert.equal(stop.checkpoint().listenerUncertain,1);
+  bus.removeAllListeners();
+ }finally{stop();}
 });
