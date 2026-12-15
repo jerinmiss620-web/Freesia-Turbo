@@ -130,14 +130,15 @@ export function createBlackholeRadar({ regexShield } = {}) {
     return calls;
   }
 
-  function collectTavernHelperScriptTrees(explicitTrees = null) {
+  function collectTavernHelperScriptTrees(explicitTrees = null, { includeCharacter = true } = {}) {
     const buckets = [];
     const sourceDiagnostics = [];
-    const treeSources = [
+    const allTreeSources = [
       ["global", "酒馆助手全局脚本树"],
       ["preset", "当前预设脚本树"],
       ["character", "当前角色脚本树"],
     ];
+    const treeSources = includeCharacter ? allTreeSources : allTreeSources.filter(([type]) => type !== "character");
     const recordSource = (source, status, count = 0, detail = "") => {
       sourceDiagnostics.push({ source, status, count, detail });
     };
@@ -498,7 +499,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
   }
 
   function buildSyncScriptSearchIndex({ scriptTrees = null } = {}) {
-    const { trees: rawTrees } = collectTavernHelperScriptTrees(scriptTrees);
+    const { trees: rawTrees } = collectTavernHelperScriptTrees(scriptTrees, { includeCharacter: false });
     const flat = flattenScriptTree(rawTrees);
     return flat.map((item) => {
       const raw = String(item.content || "");
