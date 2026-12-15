@@ -18,6 +18,8 @@ test("floor guide gates actual workload and virtual mode",()=>{
  assert.equal(floorPreflight("floor-hide",true,1800,1800),"virtualization");
  assert.equal(floorPreflight("floor-hide-virtual",true,2,1800),"workload");
  assert.equal(behaviorType("plan-apply","preset"),"role-plan");
+ assert.equal(behaviorType("quick-switch","world-info"),"world-info");
+ assert.equal(behaviorType("quick-switch","background"),"preset");
  assert.deepEqual(makeBehaviorSteps("floor-hide","floor-hide").map(x=>x.id),["baseline","baseline-scroll","hide","scroll","auto-on","auto-generation","auto-off","restore","cleanup"]);
  assert.match(makeBehaviorSteps("floor-hide","floor-hide")[7].text,/楼层范围/);
  assert.match(makeBehaviorSteps("plan-apply","role-binding")[1].text,/另一张已绑定/);

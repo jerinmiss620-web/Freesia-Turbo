@@ -3,8 +3,9 @@
 export const behaviorStages=Object.freeze(["quick-switch","plan-apply","floor-hide","floor-hide-virtual","feature-lifecycle"]);
 export const isBehavior=s=>behaviorStages.includes(s);
 export const isFloorBehavior=s=>s==="floor-hide"||s==="floor-hide-virtual";
-const labels={preset:"预设",model:"模型",connection:"连接配置",reasoning:"推理格式",theme:"UI 主题",background:"背景",persona:"人设","role-plan":"角色配套方案","prompt-plan":"预设条目方案","role-binding":"角色绑定","theme-binding":"主题绑定背景/脚本",disguise:"伪装侠"};
-const quick=new Set(["preset","model","connection","reasoning","theme","background","persona"]);
+const labels={preset:"预设",model:"模型",connection:"连接配置",reasoning:"推理格式","world-info":"全局世界书",theme:"UI 主题",character:"角色",persona:"User 身份","role-plan":"角色配套方案","prompt-plan":"预设条目方案","role-binding":"角色绑定","theme-binding":"主题绑定背景/脚本",disguise:"伪装侠"};
+const quick=new Set(["preset","model","connection","reasoning","world-info","theme","character","persona"]);
+const quickPanels={preset:"information.quick.preset",model:"information.quick.api",connection:"information.quick.api",reasoning:"information.quick.reasoning","world-info":"information.quick.world-info",theme:"information.quick.theme",character:"information.quick.character",persona:"persona"};
 const plans=new Set(["role-plan","prompt-plan","role-binding","theme-binding"]);
 export function behaviorType(s,t){
   if(isFloorBehavior(s))return "floor-hide";
@@ -90,7 +91,8 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
         const button=t.closest(".tle-companion-plan .tle-companion-actions button, .tle-companion-plan .tle-companion-actions .menu_button");
         if(!button||String(button.textContent||"").trim()!=="应用")return;
       }else if(quick.has(type)){
-        if(!t.closest("#tle-quick-picker .tle-quick-option"))return;
+        const panel=quickPanels[type];
+        if(!panel||!t.closest('#tle-quick-picker[data-tle-quick-panel="'+panel+'"] .tle-quick-option'))return;
       }else if(!t.closest(roots)||!t.closest(controls))return;
       if(t.closest('#tle-chat-tools-toggle, [data-chat-tools-tab], [data-tle-preset-scheme-close], [data-tle-preset-scheme-refresh], [data-companion-action="manager"], [data-mask-hero-action="toggle-scope"]'))return;
       if(e.type==="keydown"&&e.key!=="Enter")return;

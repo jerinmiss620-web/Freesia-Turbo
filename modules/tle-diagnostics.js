@@ -918,7 +918,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       <div class="lt-row">
         <select data-lab="scene" aria-label="使用场景"></select>
         <select data-lab="behaviorType" aria-label="测试功能类型" hidden>
-          <option value="preset">预设</option><option value="model">模型</option><option value="connection">连接配置</option><option value="reasoning">推理格式</option><option value="theme">UI 主题</option><option value="background">背景</option><option value="persona">人设</option><option value="role-plan">角色配套</option><option value="prompt-plan">预设条目方案</option><option value="role-binding">角色绑定</option><option value="theme-binding">主题绑定</option><option value="disguise">伪装侠</option>
+          <option value="preset">预设</option><option value="model">模型</option><option value="connection">连接配置</option><option value="reasoning">推理格式</option><option value="world-info">全局世界书</option><option value="theme">UI 主题</option><option value="character">角色</option><option value="persona">User 身份</option><option value="role-plan">角色配套</option><option value="prompt-plan">预设条目方案</option><option value="role-binding">角色绑定</option><option value="theme-binding">主题绑定</option><option value="disguise">伪装侠</option>
         </select>
         <select data-lab="length" aria-label="采样时长">
           <option value="15">15 秒</option><option value="30" selected>30 秒</option>
