@@ -1408,7 +1408,13 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
 
     let eventsMatched = resolveEventNames(evArg, text);
 
-    if (eventsMatched.length === 0 && /(?:eventSource|\b[A-Za-z_$][\w$]*)\s*\.\s*(?:on|once|makeFirst|makeLast)/.test(m[0])) {
+    const receiverMatch = m[0].match(/^([A-Za-z_$][\w$]*)\s*\./);
+    const receiverName = receiverMatch?.[1] || "";
+    const isEventSourceAlias = receiverName === "eventSource" || Boolean(
+      receiverName &&
+      new RegExp("(?:const|let|var)\\s+" + escapeRegex(receiverName) + "\\s*=\\s*[^;\\n]*\\beventSource\\b").test(text)
+    );
+    if (eventsMatched.length === 0 && isEventSourceAlias) {
       const lookback = text.slice(Math.max(0, m.index - 320), m.index);
       eventsMatched.push(...resolveEventNames(lookback, text));
     }
