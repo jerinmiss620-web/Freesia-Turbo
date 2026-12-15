@@ -357,6 +357,10 @@ function collectIifeScopeRanges(code) {
   return ranges;
 }
 
+export function countInvokedIifeEntries(code) {
+  return collectIifeScopeRanges(code).length;
+}
+
 function extractFunctionDefinitionsMap(code) {
   const map = new Map();
   const iifeRanges = collectIifeScopeRanges(code);
@@ -1541,7 +1545,7 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
   const fnMap = extractFunctionDefinitionsMap(text);
   const subscriptions = [];
 
-  const subRe = /(?:\beventOn|\b[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*(?:on|once|makeFirst|makeLast|addListener|addEventListener)|\bsubscribe|(?:^|[^\w.])on)\s*\(/g;
+  const subRe = /(?:\beventOn|\b[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*(?:on|once|makeFirst|makeLast|addListener)|\bsubscribe|(?:^|[^\w.])on)\s*\(/g;
   let m;
   while ((m = subRe.exec(text)) !== null) {
     const openParen = m.index + m[0].length - 1;
