@@ -446,7 +446,7 @@ function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4) {
     "log", "warn", "error", "includes", "then", "catch", "finally", "on", "once",
     "makeFirst", "makeLast", "addListener", "queueMicrotask",
   ]);
-  let frontier = chunks.slice(1);
+  let frontier = chunks.slice();
   for (let depth = 0; depth < maxDepth && frontier.length > 0; depth++) {
     const nextFrontier = [];
     for (const chunk of frontier) {
