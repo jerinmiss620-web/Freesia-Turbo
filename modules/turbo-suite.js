@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.3)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.4)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -19,7 +19,13 @@ export function tleHealth(live) {
   if (!live?.core) return "no-core";
   if (live.core.ready !== true) return "not-ready";
   if (!live.packages?.length) return "unknown-packages";
-  if (!live.packages.every(p => p.enabled === false || p.status === "active")) return "inactive-package";
+  const inactive=live.packages.filter(p=>p.enabled!==false && p.status!=="active");
+  if(inactive.length) {
+    const patch=/^2\.0\.(\d+)$/.exec(String(live.loader?.version||""));
+    const stableDeferred=live.loader?.channel==="stable" && patch && Number(patch[1])>=11 &&
+      inactive.every(p=>p.id==="regex.grouping" && p.enabled===true && p.status==="registered");
+    return stableDeferred ? "pending-optional" : "inactive-package";
+  }
   return "ready";
 }
 
@@ -46,7 +52,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.3";
+  const VERSION = "1.4.4";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
