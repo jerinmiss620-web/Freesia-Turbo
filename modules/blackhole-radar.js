@@ -18,6 +18,7 @@ import {
   analyzeBackdropFilters,
   analyzeExternalFonts,
   verifyHotPathEvidence,
+  countInvokedIifeEntries,
   buildExecutionState,
   classifyScriptRisks,
 } from "./blackhole-risk-classifier.js";
@@ -166,7 +167,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       return {
         trees: explicitMerged,
         sourceDiagnostics: sourceDiagnostics || [],
-        sourceCoverageComplete: Boolean(includeDiagnostics),
+        sourceCoverageComplete: false,
         sourceCoverageMode: "explicit",
         duplicateCount: explicitDuplicates,
       };
@@ -281,9 +282,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       subscriptions.filter((x) => x.events?.some((e) => ["MESSAGE_RECEIVED", "MESSAGE_UPDATED", "CHARACTER_MESSAGE_RENDERED", "STREAM_TOKEN_RECEIVED"].includes(e))).length,
       (s.match(/(?:eventOn|eventSource\.(?:on|once|makeFirst|makeLast)|subscribe)\s*\([^\)\n]{0,80}(?:MESSAGE_RECEIVED|MESSAGE_UPDATED|CHARACTER_MESSAGE_RENDERED|STREAM_TOKEN_RECEIVED)/g) || []).length
     );
-    const iifeCount =
-      (s.match(/\(\s*(?:async\s*)?\(\s*\)\s*=>\s*\{/g) || []).length +
-      (s.match(/\(\s*(?:async\s+)?function\s*\(/g) || []).length;
+    const iifeCount = countInvokedIifeEntries(s);
 
     const btnNames = new Set();
     for (const bm of s.matchAll(/getButtonEvent\s*\(\s*['"]([^'"]{1,36})['"]\s*\)/g)) {
