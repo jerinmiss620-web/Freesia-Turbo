@@ -711,6 +711,20 @@ export function createBlackholeRadar({ regexShield } = {}) {
       )
       .sort((a, b) => b.unknownReasons.length - a.unknownReasons.length || b.unpackedChars - a.unpackedChars);
 
+    // 未命中当前风险规则的已启用脚本仍单独列出；这不是绝对安全证明。
+    const unflaggedScripts = cleanedReports
+      .filter(
+        (r) =>
+          !r.isVerifiedNormal &&
+          r.enabled &&
+          r.performanceRisk.level === "none" &&
+          r.compatibilityRisk.score === 0 &&
+          r.securityRisk.score === 0 &&
+          (r.resourceDependencies?.count || 0) === 0 &&
+          r.unknownReasons.length === 0
+      )
+      .sort((a, b) => a.name.localeCompare(b.name));
+
     // 兼容旧字段别名
     const activeBlackholes = activeHighPerfIssues;
     const disabledFlaggedScripts = disabledPrecheckScripts;
@@ -723,8 +737,12 @@ export function createBlackholeRadar({ regexShield } = {}) {
 
     return {
       scannedAt: new Date().toISOString(),
-      radarVersion: "1.3.16",
+      radarVersion: "2.0.0",
       totalScriptsScanned: scriptReports.length,
+      sourceDiagnostics,
+      sourceCoverageComplete,
+      sourceCoverageMode,
+      sourceDuplicateCount,
       activeScriptsScanned: scriptReports.filter((r) => r.enabled).length,
       flaggedCount: flaggedScripts.length,
       activeFlaggedCount: activeFlaggedScripts.length,
@@ -735,6 +753,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       verifiedNormalCount: verifiedNormalScripts.length,
       disabledFlaggedCount: disabledPrecheckScripts.length,
       unknownPendingCount: unknownOrPendingVerification.length,
+      unflaggedCount: unflaggedScripts.length,
       includeDisabled: Boolean(includeDisabled),
       regexAlerts,
       folderSummaries,
@@ -745,6 +764,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       verifiedNormalScripts,
       disabledPrecheckScripts,
       unknownOrPendingVerification,
+      unflaggedScripts,
       // 向后兼容字段
       flaggedScripts,
       activeFlaggedScripts,
@@ -761,7 +781,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
         normText: r.normText,
       })),
       disclaimer:
-        "已完整扫描当前所有已导入脚本，并严格区分「性能风险 / 兼容性风险 / 安全与行为风险」、区分「静态声明 vs 运行态状态」、按源码 SHA-256 核对已核验正常清单。未经验证的调用链与运行状态一律明确标注证据不足，绝不将未开启或按需工具误报为运行中高危性能黑洞。",
+        "脚本覆盖范围以 sourceCoverageComplete 与 sourceDiagnostics 为准；只有全局、预设、角色三类脚本树均成功读取或确认为空时才标记为完整覆盖。静态风险、兼容性风险、动态代码及未知调用链分开呈现；未命中当前规则不等于绝对安全。未经验证的调用链与运行状态一律明确标注证据不足。",
     };
   }
 
