@@ -205,6 +205,33 @@ test("sync callback index tolerates an unavailable script-tree API", () => {
   }
 });
 
+test("same-name folders without IDs keep distinct child scripts", async () => {
+  const previousContext = Object.getOwnPropertyDescriptor(globalThis, "SillyTavern");
+  const previousTrees = Object.getOwnPropertyDescriptor(globalThis, "getScriptTrees");
+  try {
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        extensionSettings: { tavern_helper: { scripts: [] } },
+        chatCompletionSettings: { extensions: { tavern_helper: { scripts: [] } } },
+      }),
+    };
+    globalThis.getScriptTrees = ({ type }) => type === "global"
+      ? [
+          { type: "folder", name: "重复名称", scripts: [{ name: "First", content: "function first() {}" }] },
+          { type: "folder", name: "重复名称", scripts: [{ name: "Second", content: "function second() {}" }] },
+        ]
+      : [];
+    const report = await createBlackholeRadar().scanBlackholes({ verifiedAssessmentsOverride: [] });
+    assert.equal(report.totalScriptsScanned, 2);
+    assert.deepEqual(report.allScriptReports.map((x) => x.name).sort(), ["First", "Second"]);
+  } finally {
+    if (previousContext) Object.defineProperty(globalThis, "SillyTavern", previousContext);
+    else delete globalThis.SillyTavern;
+    if (previousTrees) Object.defineProperty(globalThis, "getScriptTrees", previousTrees);
+    else delete globalThis.getScriptTrees;
+  }
+});
+
 test("script-tree coverage reads global, preset, and character sources and reports partial failures", async () => {
   const previousContext = Object.getOwnPropertyDescriptor(globalThis, "SillyTavern");
   const previousTrees = Object.getOwnPropertyDescriptor(globalThis, "getScriptTrees");
