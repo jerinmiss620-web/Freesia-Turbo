@@ -12673,7 +12673,10 @@ button.lt-btn.danger {
       "",
     ];
     if (rep?.sourceDiagnostics?.length) {
-      lines.push(`## 扫描来源覆盖（${rep.sourceCoverageComplete ? "完整" : "部分来源未确认"}）`);
+      const coverageLabel = rep.sourceCoverageMode === "explicit"
+        ? "显式脚本树（范围由调用方限定）"
+        : rep.sourceCoverageComplete ? "完整" : "部分来源未确认";
+      lines.push(`## 扫描来源覆盖（${coverageLabel}）`);
       lines.push(`扫描脚本：${rep.totalScriptsScanned || 0} 个 · 来源重复项去重：${rep.sourceDuplicateCount || 0} 个`);
       for (const source of rep.sourceDiagnostics) {
         const status = {
@@ -12928,8 +12931,11 @@ button.lt-btn.danger {
       const unknownPending = rep.unknownOrPendingVerification || [];
       const unflagged = rep.unflaggedScripts || [];
       const allScripts = rep.allScriptReports || [];
+      const sourceCoverageLabel = rep.sourceCoverageMode === "explicit"
+        ? "显式脚本树（非全来源声明）"
+        : rep.sourceCoverageComplete ? "全局/预设/角色已读取" : "部分来源未确认";
       if (statusEl) {
-        statusEl.textContent = `扫描 ${rep.totalScriptsScanned} 个脚本 · 来源覆盖：${rep.sourceCoverageComplete ? "全局/预设/角色已读取" : "部分来源未确认"} · 🔴 高危 ${activeHighPerf.length} · 🛡️ 兼容/安全 ${compatSecList.length} · ℹ️ 留意 ${activeLightNotices.length} · ✅ 已核验 ${verifiedNormal.length} · 🧪 未开启预检 ${disabledList.length} · 💡 待核验 ${unknownPending.length} · 未命中规则 ${unflagged.length}`;
+        statusEl.textContent = `扫描 ${rep.totalScriptsScanned} 个脚本 · 来源覆盖：${sourceCoverageLabel} · 🔴 高危 ${activeHighPerf.length} · 🛡️ 兼容/安全 ${compatSecList.length} · ℹ️ 留意 ${activeLightNotices.length} · ✅ 已核验 ${verifiedNormal.length} · 🧪 未开启预检 ${disabledList.length} · 💡 待核验 ${unknownPending.length} · 未命中规则 ${unflagged.length}`;
       }
       const sourceRows = (rep.sourceDiagnostics || []).map((source) => {
         const status = {
@@ -12943,7 +12949,7 @@ button.lt-btn.danger {
         }[source.status] || source.status;
         return `<div style="padding:2px 0;">• <b>${esc(source.source)}</b>：${esc(status)} · ${Number(source.count) || 0} 项${source.detail ? " · " + esc(source.detail) : ""}</div>`;
       }).join("");
-      blocks.push(`<div class="lt-info-tip" style="margin-top:4px;">🔎 <b>扫描覆盖：${rep.sourceCoverageComplete ? "全局 / 预设 / 角色三类来源均已读取" : "部分来源未能确认，不能视为全量扫描"}</b> · 去重 ${rep.sourceDuplicateCount || 0} 项</div>`);
+      blocks.push(`<div class="lt-info-tip" style="margin-top:4px;">🔎 <b>扫描覆盖：${sourceCoverageLabel === "显式脚本树（非全来源声明）" ? sourceCoverageLabel : rep.sourceCoverageComplete ? "全局 / 预设 / 角色三类来源均已读取" : "部分来源未能确认，不能视为全量扫描"}</b> · 去重 ${rep.sourceDuplicateCount || 0} 项</div>`);
       blocks.push(`<details class="lt-diag-item" style="font-size:12px;margin-top:3px;"><summary>查看来源读取明细（${(rep.sourceDiagnostics || []).length} 项）</summary>${sourceRows}</details>`);
       blocks.push(
         `<div class="lt-info-tip" style="margin-top:4px;">💡 <b>怎么看这份结果：</b>重点只看「🔴 一、高危性能」与「🔥 熔断正则」；其余多为参考信息。看不懂专业词？点右上<b>「复制清单」直接发给 AI</b>，AI 会直接告诉你哪些脚本在拖慢速度。</div>`
