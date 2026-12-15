@@ -76,7 +76,7 @@ test("three-way report compares matched pure ST, Stable 0.3.475 and latest Test 
   const [group]=compareCohorts([pure,stable,testRun].map(summarize));
   assert.ok(group.complete);
   assert.equal(group.cohorts["pure-st"].n,1);
-  assert.equal(group.cohorts["stable-0475"].version,"0.3.475");
+  assert.equal(group.cohorts["stable-current"].version,"0.3.475");
   assert.equal(group.cohorts["test-latest"].version,"0.3.479");
   assert.equal(group.deltas["stable-vs-pure-st"].metrics.longTaskMsPerSec.after,0.8);
   assert.equal(group.deltas["test-vs-pure-st"].metrics.longTaskMsPerSec.after,0.4);
@@ -93,4 +93,17 @@ test("startup APP_READY and Core Ready are shown separately, never differenced",
   stable.comparison={plan:"three-way-v1",cohort:"stable-0475",verification:"verified"};
   const [group]=compareCohorts([pure,stable].map(summarize));
   assert.deepEqual(group.deltas["stable-vs-pure-st"].metrics,{});
+});
+
+test("different Stable versions never share a median",()=>{
+ const pure=run();pure.control=true;pure.after={health:"no-core"};
+ pure.comparison={plan:"three-way-v1",cohort:"pure-st",verification:"verified"};
+ const stable=structuredClone(pure);stable.id="stable-485";stable.control=false;
+ stable.after={health:"ready",version:"0.3.485",loader:"2.0.8",channel:"stable",packages:[{id:"a",version:"1.0.0"}]};
+ stable.comparison={plan:"three-way-v1",cohort:"stable-current",verification:"verified"};
+ const newer=structuredClone(stable);newer.id="stable-486";newer.after.version="0.3.486";
+ const groups=compareCohorts([pure,stable,newer].map(summarize));
+ assert.equal(groups.length,2);
+ assert.deepEqual(groups.map(g=>g.cohorts["stable-current"].version).sort(),["0.3.485","0.3.486"]);
+ assert.ok(groups.every(g=>g.cohorts["stable-current"].n===1));
 });

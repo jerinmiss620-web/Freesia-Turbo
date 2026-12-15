@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.3.23)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.1)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -46,7 +46,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.3.23";
+  const VERSION = "1.4.1";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -12667,17 +12667,17 @@ button.lt-btn.danger {
     const rep = state.blackholeReport;
     const rxAlerts = blackholeRadar.getRegexTrippedAlerts();
     const lines = [
-      `# Freesia Turbo 性能黑洞雷达体检报告 (v${VERSION})`,
+      `# Freesia Turbo 性能黑洞雷达体检报告 (v${VERSION} · Radar ${rep?.radarVersion || "未知"})`,
       `扫描时间：${rep?.scannedAt || nowTimeStr()}`,
-      `> 💡 **阅读与排查指南（可直接把本报告整段发给 AI 分析）**：优先关注「🔥 已实锤熔断正则」与「第一部分：高危性能问题」；「第二部分」为扩展兼容/改设置行为提示，不等于卡顿；「第六部分」是纯静态扫描的能力边界说明，**不要去手动打开标着“按需加载·保持关闭”的子脚本**。如需确认某个脚本到底卡不卡，可在「测速归因」页点「测一次」切个长聊天做实测印证。`,
+      `> 💡 **阅读与排查指南（可直接把本报告整段发给 AI 分析）**：优先关注「🔥 已实锤熔断正则」与「第一部分：高危静态风险」；「第二部分」为扩展兼容/改设置行为提示，不等于卡顿；「第六部分」是纯静态扫描的能力边界说明，**不要去手动打开标着“按需加载·保持关闭”的子脚本**。如需确认某个脚本到底卡不卡，可在「测速归因」页点「测一次」切个长聊天做实测印证。`,
       "",
     ];
     if (rep?.sourceDiagnostics?.length) {
       const coverageLabel = rep.sourceCoverageMode === "explicit"
         ? "显式脚本树（范围由调用方限定）"
-        : rep.sourceCoverageComplete ? "完整" : "部分来源未确认";
+        : rep.sourceCoverageComplete ? "脚本树完整；不含运行时远程源码" : "部分来源未确认";
       lines.push(`## 扫描来源覆盖（${coverageLabel}）`);
-      lines.push(`扫描脚本：${rep.totalScriptsScanned || 0} 个 · 来源重复项去重：${rep.sourceDuplicateCount || 0} 个`);
+      lines.push(`扫描脚本：${rep.totalScriptsScanned || 0} 个 · 来源顶层重复项去重：${rep.sourceDuplicateCount || 0} 个`);
       for (const source of rep.sourceDiagnostics) {
         const status = {
           read: "读取成功",
@@ -12688,7 +12688,7 @@ button.lt-btn.danger {
           "invalid-shape": "返回格式异常",
           error: "读取失败",
         }[source.status] || source.status;
-        lines.push(`- ${source.source}：${status} · ${source.count || 0} 项${source.detail ? " · " + source.detail : ""}`);
+        lines.push(`- ${source.source}：${status} · ${source.count || 0} 个顶层节点${Number.isInteger(source.scriptCount) ? " · 展开 " + source.scriptCount + " 个脚本（去重前）" : ""}${source.detail ? " · " + source.detail : ""}`);
       }
       lines.push("");
     }
@@ -12720,10 +12720,10 @@ button.lt-btn.danger {
     const disabledPrecheck = rep?.disabledPrecheckScripts || rep?.disabledFlaggedScripts || [];
     const unknownPending = rep?.unknownOrPendingVerification || [];
 
-    // 第一部分：当前运行中的高危性能问题
-    lines.push(`## 第一部分：当前运行中的高危性能问题 (${activeHighPerf.length} 个)`);
+    // 第一部分：已启用脚本的高危静态风险
+    lines.push(`## 第一部分：已启用脚本的高危静态风险 (${activeHighPerf.length} 个)`);
     if (activeHighPerf.length === 0) {
-      lines.push("- 当前未检测到具备明确性能证据的运行中高危性能黑洞。");
+      lines.push("- 当前已启用脚本未命中高危静态风险规则，不代表无运行态开销。");
     } else {
       for (const s of activeHighPerf) {
         const perfTags = s.performanceRisk?.tags?.length ? s.performanceRisk.tags : s.riskTags || [];
@@ -12731,7 +12731,8 @@ button.lt-btn.danger {
         lines.push(
           `- **[${String(s.performanceRisk?.level || s.severity || "high").toUpperCase()}] ${s.folder} → ${s.name}**（状态：${formatBlackholeExecutionLabel(s)} · ${(s.unpackedChars / 1024).toFixed(1)}KB · 性能标签：${perfTags.join("、")}）`
         );
-        for (const fact of perfFacts) lines.push(`  - 性能事实：${fact}`);
+        for (const fact of perfFacts) lines.push(`  - 静态性能线索：${fact}`);
+        if (s.staticRiskScenes?.length) lines.push(`  - 可能涉及：${s.staticRiskScenes.join("、")}（静态归类）`);
         for (const ev of s.performanceRisk?.evidenceChains || []) {
           lines.push(
             `  - 证据链[${ev.confidence}]：事件=${ev.event} | 触发=${ev.triggerCondition} | 回调=${ev.callbackName} | 操作=${(ev.callbackOperations || []).join("；")} | 启用路径=${ev.inActivePath} | 按需条件=${ev.onDemandCondition} | 调用链=${ev.callChainVerified ? "已验证" : "未验证"} | 结论=${ev.conclusion}`
@@ -12781,8 +12782,8 @@ button.lt-btn.danger {
     }
     lines.push("");
 
-    // 第三部分：运行中轻度留意
-    lines.push(`## 第三部分：运行中轻度留意 (${activeLightNotices.length} 个 · 存在轻度静态线索，尚未发现明显实际性能问题)`);
+    // 第三部分：已启用脚本的静态留意项
+    lines.push(`## 第三部分：已启用脚本的静态留意项 (${activeLightNotices.length} 个 · 存在轻度静态线索，尚未发现明显实际性能问题)`);
     if (activeLightNotices.length === 0) {
       lines.push("- 无。");
     } else {
@@ -12891,6 +12892,7 @@ button.lt-btn.danger {
       }
     }
     lines.push("");
+    if (rep) lines.push("## 源码覆盖边界与操作场景", "- 本次只扫描读取到的脚本源码；远程加载的 Loader / Core / 功能包不在完整覆盖声明内。", ...allScripts.filter(s => s.dynamicSourceClues || (s.staticRiskScenes?.length && s.enabled)).map(s => `- ${s.folder} → ${s.name}：${s.staticRiskScenes?.join("、") || "未定位操作场景"}${s.dynamicSourceClues ? "；含动态代码加载线索，后续源码未核验" : ""}`), "");
     lines.push(`> ${rep?.disclaimer || "加速侠仅客观提示性能与行为线索，不会自动禁用任何脚本，是否处理完全由你决定。"}`);
     return lines.join("\n");
   }
@@ -12947,12 +12949,13 @@ button.lt-btn.danger {
           "invalid-shape": "返回格式异常",
           error: "读取失败",
         }[source.status] || source.status;
-        return `<div style="padding:2px 0;">• <b>${esc(source.source)}</b>：${esc(status)} · ${Number(source.count) || 0} 项${source.detail ? " · " + esc(source.detail) : ""}</div>`;
+        return `<div style="padding:2px 0;">• <b>${esc(source.source)}</b>：${esc(status)} · ${Number(source.count) || 0} 个顶层节点${Number.isInteger(source.scriptCount) ? " · 展开 " + source.scriptCount + " 个脚本（去重前）" : ""}${source.detail ? " · " + esc(source.detail) : ""}</div>`;
       }).join("");
       blocks.push(`<div class="lt-info-tip" style="margin-top:4px;">🔎 <b>扫描覆盖：${sourceCoverageLabel === "显式脚本树（非全来源声明）" ? sourceCoverageLabel : rep.sourceCoverageComplete ? "全局 / 预设 / 角色三类来源均已读取" : "部分来源未能确认，不能视为全量扫描"}</b> · 去重 ${rep.sourceDuplicateCount || 0} 项</div>`);
+      blocks.push(`<div class="lt-info-tip">完整覆盖仅指已读取脚本树，不包含远程 Loader / Core / 功能包或运行后动态加载代码。</div>`);
       blocks.push(`<details class="lt-diag-item" style="font-size:12px;margin-top:3px;"><summary>查看来源读取明细（${(rep.sourceDiagnostics || []).length} 项）</summary>${sourceRows}</details>`);
       blocks.push(
-        `<div class="lt-info-tip" style="margin-top:4px;">💡 <b>怎么看这份结果：</b>重点只看「🔴 一、高危性能」与「🔥 熔断正则」；其余多为参考信息。看不懂专业词？点右上<b>「复制清单」直接发给 AI</b>，AI 会直接告诉你哪些脚本在拖慢速度。</div>`
+        `<div class="lt-info-tip" style="margin-top:4px;">💡 <b>怎么看这份结果：</b>重点只看「🔴 一、高危性能」与「🔥 熔断正则」；其余多为参考信息。看不懂专业词？点右上<b>「复制清单」直接发给 AI</b>，AI 可帮助分析风险线索与后续实测方向。</div>`
       );
       for (const f of rep.folderSummaries.slice(0, 6)) {
         const sizeNote =
@@ -13038,7 +13041,7 @@ button.lt-btn.danger {
       };
 
       if (activeHighPerf.length > 0) {
-        blocks.push(`<div style="margin-top:5px;font-size:12px;font-weight:700;">🔴 一、当前运行中的高危性能问题 (${activeHighPerf.length} · 优先排查)</div>`);
+        blocks.push(`<div style="margin-top:5px;font-size:12px;font-weight:700;">🔴 一、已启用脚本的高危静态风险 (${activeHighPerf.length} · 优先排查)</div>`);
         for (const s of activeHighPerf.slice(0, 8)) blocks.push(renderScriptCard(s, "high_perf"));
       }
       if (compatSecList.length > 0) {
@@ -13046,15 +13049,15 @@ button.lt-btn.danger {
         for (const s of compatSecList.slice(0, 8)) blocks.push(renderScriptCard(s, "compat_sec"));
       }
       if (activeLightNotices.length > 0) {
-        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">ℹ️ 三、运行中轻度留意 (${activeLightNotices.length} · 轻度静态线索，通常无明显卡顿)</div>`);
+        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">ℹ️ 三、已启用脚本的静态留意项 (${activeLightNotices.length} · 静态线索，实际耗时未核验)</div>`);
         for (const s of activeLightNotices.slice(0, 6)) blocks.push(renderScriptCard(s, "notice"));
       }
       if (verifiedNormal.length > 0) {
-        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">✅ 四、已核验正常 (${verifiedNormal.length} · 确认无明显性能负担)</div>`);
+        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">✅ 四、已核验正常 (${verifiedNormal.length} · 匹配既有源码核验记录)</div>`);
         for (const s of verifiedNormal.slice(0, 8)) blocks.push(renderScriptCard(s, "verified"));
       }
       if (disabledList.length > 0) {
-        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">🧪 五、未开启脚本静态预检 (${disabledList.length} · 当前关闭零开销，开启前参考)</div>`);
+        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">🧪 五、未开启脚本静态预检 (${disabledList.length} · 宿主标为关闭，开启前参考)</div>`);
         for (const s of disabledList.slice(0, 8)) blocks.push(renderScriptCard(s, "disabled"));
       }
       if (unknownPending.length > 0) {
@@ -13078,7 +13081,7 @@ button.lt-btn.danger {
         ).join("；");
         return `<div style="padding:4px 6px;border-top:1px solid var(--SmartThemeBorderColor,rgba(127,127,127,.25));">
           <b>${esc(s.folder)} → ${esc(s.name)}</b> <span style="opacity:.82;">[${esc(s.enabled ? "已启用" : "未启用")} · 性能 ${esc(level)}]</span><br>
-          <span style="opacity:.78;">来源：${esc(s.origin || "未知")} · Observer ${s.moCount || 0} · 事件 ${s.eventSubscriptionCount || 0} · setInterval ${s.intervalCount || 0} · IIFE ${s.bundleInfo?.iifeCount || 0}${tags.length ? " · " + esc(tags.join(" / ")) : " · 未命中当前风险规则"}${eventChains ? "<br>事件调用链：" + esc(eventChains) : ""}</span>
+          <span style="opacity:.78;">来源：${esc(s.origin || "未知")} · Observer ${s.moCount || 0} · 事件 ${s.eventSubscriptionCount || 0} · setInterval ${s.intervalCount || 0} · IIFE ${s.bundleInfo?.iifeCount || 0}${tags.length ? " · " + esc(tags.join(" / ")) : " · 未命中当前风险规则"}${eventChains ? "<br>事件调用链：" + esc(eventChains) : ""}${s.staticRiskScenes?.length ? "<br>静态场景：" + esc(s.staticRiskScenes.join("、")) : ""}${s.dynamicSourceClues ? "<br>动态代码加载线索；后续源码未扫描" : ""}</span>
         </div>`;
       }).join("");
       blocks.push(`<details class="lt-diag-item" style="font-size:12px;margin-top:5px;"><summary>📋 完整扫描清单（${allScripts.length} 个脚本，包含未命中风险项）</summary>${inventoryRows}</details>`);

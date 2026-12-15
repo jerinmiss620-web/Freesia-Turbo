@@ -255,7 +255,7 @@ test("script-tree coverage reads global, preset, and character sources and repor
     assert.equal(complete.sourceCoverageComplete, true);
     assert.equal(complete.totalScriptsScanned, 3);
     assert.equal(complete.sourceDuplicateCount, 2);
-    assert.ok(complete.sourceDiagnostics.some((x) => x.source === "当前角色脚本树" && x.status === "read"));
+    assert.ok(complete.sourceDiagnostics.some((x) => x.source === "当前角色脚本树" && x.status === "read" && x.scriptCount === 1));
 
     globalThis.getScriptTrees = ({ type }) => {
       if (type === "preset") throw new Error("fixture preset read failure");
@@ -270,4 +270,16 @@ test("script-tree coverage reads global, preset, and character sources and repor
     if (previousTrees) Object.defineProperty(globalThis, "getScriptTrees", previousTrees);
     else delete globalThis.getScriptTrees;
   }
+});
+
+test("static scenes and dynamic source boundaries are explicit, not runtime proof", async () => {
+ const radar=createBlackholeRadar();
+ const report=await radar.scanBlackholes({scriptTrees:[{type:"folder",name:"Folder",scripts:[{id:"scene",name:"Scene",enabled:true,content:hiddenMultiEntryFixture}]}],verifiedAssessmentsOverride:[]});
+ assert.equal(report.sourceDiagnostics[0].count,1);
+ assert.equal(report.sourceDiagnostics[0].scriptCount,1);
+ const entry=report.allScriptReports[0];
+ assert.ok(entry.staticRiskScenes.includes("切换聊天"));
+ assert.ok(entry.staticRiskScenes.includes("预设操作"));
+ assert.equal(entry.dynamicSourceClues,true);
+ assert.equal(entry.moRuntimeActiveCount,"unknown");
 });

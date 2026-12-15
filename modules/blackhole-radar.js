@@ -149,15 +149,15 @@ export function createBlackholeRadar({ regexShield } = {}) {
       }
       return "script:" + String(item.name || "") + ":" + String(item.content || "") + ":" + String(item.info || "");
     };
-    const recordSource = (source, status, count = 0, detail = "") => {
-      if (sourceDiagnostics) sourceDiagnostics.push({ source, status, count, detail });
+    const recordSource = (source, status, count = 0, detail = "", scriptCount = null) => {
+      if (sourceDiagnostics) sourceDiagnostics.push({ source, status, count, scriptCount, detail });
     };
     const pushList = (list, origin, scope, source = origin) => {
       if (!Array.isArray(list)) {
         recordSource(source, "invalid-shape", 0, "返回值不是脚本数组");
         return;
       }
-      recordSource(source, list.length > 0 ? "read" : "empty", list.length);
+      recordSource(source, list.length > 0 ? "read" : "empty", list.length, "", flattenScriptTree(list).length);
       if (list.length > 0) buckets.push({ origin, scope, list });
     };
 
@@ -436,6 +436,26 @@ export function createBlackholeRadar({ regexShield } = {}) {
       isLikelyOnDemandTool,
     });
 
+    // Scene labels describe static trigger/target evidence, never measured costs.
+    const scenes = new Set();
+    for (const sub of hotPathEvidence.subscriptions || []) {
+      for (const event of sub.events || []) {
+        if (/^(?:APP_READY|APP_INITIALIZED)$/i.test(event)) scenes.add("酒馆启动");
+        if (/^(?:CHAT_CHANGED|CHAT_LOADED|chat_id_changed)$/i.test(event)) scenes.add("切换聊天");
+        if (/^(?:GENERATION_.*|STREAM_TOKEN_RECEIVED|MESSAGE_.*|CHARACTER_MESSAGE_RENDERED|USER_MESSAGE_RENDERED)$/i.test(event)) scenes.add("消息与生成");
+        if (/PRESET|PROMPT_MANAGER/i.test(event)) scenes.add("预设操作");
+      }
+      if (sub.hasVisibilityGate) scenes.add("面板可见时");
+    }
+    for (const observer of moAnalysis.instances || []) {
+      if (!observer.observed || observer.riskLevel === "none") continue;
+      if (observer.scope === "chat_container") scenes.add("聊天 DOM 变化");
+      if (observer.scope === "management_panel") scenes.add("管理面板操作");
+      if (observer.isRoot && observer.hasSubtree) scenes.add("全页 DOM 变化（场景不限定）");
+    }
+    if (intervalAnalysis.persistentShortCount > 0) scenes.add("常驻定时器（包括静置）");
+    // A script tree covers the stored source, not the code it may load later.
+    const dynamicSourceClues = /\bimport\s*\(|\b(?:window|host|globalThis)\s*\.\s*Function\s*\(|\bcreateElement\s*\(\s*['"]script['"]\s*\)|\b(?:eval|importScripts)\s*\(/.test(targetText);
     return {
       id: item.id,
       name: item.name,
@@ -469,6 +489,8 @@ export function createBlackholeRadar({ regexShield } = {}) {
       backdropCount: backdropAnalysis.declaredCount,
       listensChatChanged: hotPathEvidence.listensChatChanged,
       eventSubscriptionCount: hotPathEvidence.eventSubscriptionCount || 0,
+      staticRiskScenes: [...scenes],
+      dynamicSourceClues,
       eventSubscriptions: hotPathEvidence.subscriptions.map((x) => ({
         events: x.events,
         callbackName: x.callbackName,
@@ -542,10 +564,10 @@ export function createBlackholeRadar({ regexShield } = {}) {
     if (matchedCount > 0 && maxMeasuredMs !== null) {
       benchmarkNote =
         maxMeasuredMs >= 80
-          ? `最近实测印证：切聊监听耗时最高 ${maxMeasuredMs.toFixed(1)}ms`
-          : `最近实测印证：切聊监听耗时仅 ${maxMeasuredMs.toFixed(1)}ms（无明显卡顿）`;
+          ? `最近切聊测速名称匹配线索：监听耗时最高 ${maxMeasuredMs.toFixed(1)}ms（非源码级身份核验）`
+          : `最近切聊测速名称匹配线索：监听耗时 ${maxMeasuredMs.toFixed(1)}ms（仅限已匹配监听）`;
     } else if (scriptRep.enabled) {
-      benchmarkNote = `最近 ${recent.length} 次切聊测速中未出现在慢监听名单（当前无明显切聊阻塞实证）`;
+      benchmarkNote = `最近 ${recent.length} 次切聊测速未匹配到该名称；不代表 Observer、定时器等其他路径没有开销`;
     }
     return { ...scriptRep, benchmarkNote, recentMaxMeasuredMs: maxMeasuredMs };
   }
@@ -790,7 +812,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
         normText: r.normText,
       })),
       disclaimer:
-        "脚本覆盖范围以 sourceCoverageComplete 与 sourceDiagnostics 为准；只有全局、预设、角色三类脚本树均成功读取或确认为空时才标记为完整覆盖。静态风险、兼容性风险、动态代码及未知调用链分开呈现；未命中当前规则不等于绝对安全。未经验证的调用链与运行状态一律明确标注证据不足。",
+        "脚本树来源覆盖以 sourceCoverageComplete 与 sourceDiagnostics 为准；完整仅指三类已读取脚本树，不表示远程 Loader、Core、动态 import 或执行后生成的代码已扫描。操作场景仅按静态事件及监听目标提示，实际耗时须另行采样。静态风险、兼容性风险、动态代码及未知调用链分开呈现；未命中当前规则不等于绝对安全。未经验证的调用链与运行状态一律明确标注证据不足。",
     };
   }
 
