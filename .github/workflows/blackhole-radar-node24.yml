@@ -1,0 +1,39 @@
+name: Blackhole Radar · Node 24
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  blackhole-radar:
+    name: Blackhole Radar regression tests (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Verify Node.js major version
+        run: |
+          node --version
+          node -e "if (Number(process.versions.node.split('.')[0]) !== 24) throw new Error('Expected Node.js 24')"
+
+      - name: Check JavaScript syntax and manifest version
+        run: |
+          for file in index.js modules/blackhole-radar.js modules/blackhole-risk-classifier.js modules/turbo-suite.js tests/blackhole-radar.test.mjs; do
+            node --check "$file"
+          done
+          node -e "const fs = require('node:fs'); const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8')); if (manifest.version !== '1.4.0') throw new Error('manifest.json version must match 1.4.0')"
+
+      - name: Run repository regression tests
+        run: node --test tests/*.test.mjs

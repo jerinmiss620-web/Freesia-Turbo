@@ -12672,6 +12672,26 @@ button.lt-btn.danger {
       `> 💡 **阅读与排查指南（可直接把本报告整段发给 AI 分析）**：优先关注「🔥 已实锤熔断正则」与「第一部分：高危性能问题」；「第二部分」为扩展兼容/改设置行为提示，不等于卡顿；「第六部分」是纯静态扫描的能力边界说明，**不要去手动打开标着“按需加载·保持关闭”的子脚本**。如需确认某个脚本到底卡不卡，可在「测速归因」页点「测一次」切个长聊天做实测印证。`,
       "",
     ];
+    if (rep?.sourceDiagnostics?.length) {
+      const coverageLabel = rep.sourceCoverageMode === "explicit"
+        ? "显式脚本树（范围由调用方限定）"
+        : rep.sourceCoverageComplete ? "完整" : "部分来源未确认";
+      lines.push(`## 扫描来源覆盖（${coverageLabel}）`);
+      lines.push(`扫描脚本：${rep.totalScriptsScanned || 0} 个 · 来源重复项去重：${rep.sourceDuplicateCount || 0} 个`);
+      for (const source of rep.sourceDiagnostics) {
+        const status = {
+          read: "读取成功",
+          empty: "读取成功（为空）",
+          "not-exposed": "Context 未暴露",
+          "api-unavailable": "API 不可用",
+          "async-unsupported": "异步来源未读取",
+          "invalid-shape": "返回格式异常",
+          error: "读取失败",
+        }[source.status] || source.status;
+        lines.push(`- ${source.source}：${status} · ${source.count || 0} 项${source.detail ? " · " + source.detail : ""}`);
+      }
+      lines.push("");
+    }
     if (rxAlerts.length > 0) {
       lines.push(`## 🔥 已实锤熔断的卡死风险正则 (${rxAlerts.length} 条)`);
       for (const r of rxAlerts) {
@@ -12844,6 +12864,33 @@ button.lt-btn.danger {
     }
     lines.push("");
 
+    const unflagged = rep?.unflaggedScripts || [];
+    lines.push(`## 第七部分：未命中当前风险规则（${unflagged.length} 个 · 不代表绝对安全）`);
+    if (unflagged.length === 0) lines.push("- 无。");
+    else {
+      for (const script of unflagged) {
+        lines.push(`- **${script.folder} → ${script.name}**（${script.enabled ? "已启用" : "未启用"} · Observer ${script.moCount || 0} · 事件订阅 ${script.eventSubscriptionCount || 0} · setInterval ${script.intervalCount || 0} · 独立 IIFE ${script.bundleInfo?.iifeCount || 0}）`);
+      }
+    }
+    lines.push("");
+    const allScripts = rep?.allScriptReports || [];
+    lines.push(`## 第八部分：完整扫描清单（${allScripts.length} 个 · 包含所有未命中风险规则的脚本）`);
+    if (allScripts.length === 0) lines.push("- 本次没有读取到脚本条目；请先核对上方来源覆盖状态。");
+    else {
+      for (const script of allScripts) {
+        const perf = script.performanceRisk?.level || "none";
+        const tags = [
+          ...(script.performanceRisk?.tags || []),
+          ...(script.compatibilityRisk?.tags || []),
+          ...(script.securityRisk?.tags || []),
+        ];
+        const eventChains = (script.eventSubscriptions || []).map((x) =>
+          x.events.join("/") + "：" + [x.callbackName, ...(x.calledNames || []).filter((name) => name !== x.callbackName)].filter(Boolean).join(" → ")
+        ).join("；");
+        lines.push(`- **${script.folder} → ${script.name}**（来源：${script.origin || "未知"} · ${script.enabled ? "已启用" : "未启用"} · 性能：${perf} · Observer ${script.moCount || 0} · 事件 ${script.eventSubscriptionCount || 0} · setInterval ${script.intervalCount || 0} · IIFE ${script.bundleInfo?.iifeCount || 0}）${tags.length ? " — " + tags.join("、") : " — 未命中当前风险规则"}${eventChains ? " | 事件调用链：" + eventChains : ""}`);
+      }
+    }
+    lines.push("");
     lines.push(`> ${rep?.disclaimer || "加速侠仅客观提示性能与行为线索，不会自动禁用任何脚本，是否处理完全由你决定。"}`);
     return lines.join("\n");
   }
@@ -12875,16 +12922,35 @@ button.lt-btn.danger {
       );
     }
 
-    if (rep && rep.folderSummaries?.length > 0) {
+    if (rep) {
       const activeHighPerf = rep.activeHighPerfIssues || rep.activeBlackholes || [];
       const compatSecList = rep.compatibilityAndSecurityRisks || [];
       const activeLightNotices = rep.activeLightNotices || [];
       const verifiedNormal = rep.verifiedNormalScripts || [];
       const disabledList = rep.disabledPrecheckScripts || rep.disabledFlaggedScripts || [];
       const unknownPending = rep.unknownOrPendingVerification || [];
+      const unflagged = rep.unflaggedScripts || [];
+      const allScripts = rep.allScriptReports || [];
+      const sourceCoverageLabel = rep.sourceCoverageMode === "explicit"
+        ? "显式脚本树（非全来源声明）"
+        : rep.sourceCoverageComplete ? "全局/预设/角色已读取" : "部分来源未确认";
       if (statusEl) {
-        statusEl.textContent = `已全量扫描 ${rep.totalScriptsScanned} 个脚本：🔴 高危性能 ${activeHighPerf.length} · 🛡️ 兼容/安全 ${compatSecList.length} · ℹ️ 轻度留意 ${activeLightNotices.length} · ✅ 已核验正常 ${verifiedNormal.length} · 🧪 未开启预检 ${disabledList.length} · 💡 边界说明 ${unknownPending.length}`;
+        statusEl.textContent = `扫描 ${rep.totalScriptsScanned} 个脚本 · 来源覆盖：${sourceCoverageLabel} · 🔴 高危 ${activeHighPerf.length} · 🛡️ 兼容/安全 ${compatSecList.length} · ℹ️ 留意 ${activeLightNotices.length} · ✅ 已核验 ${verifiedNormal.length} · 🧪 未开启预检 ${disabledList.length} · 💡 待核验 ${unknownPending.length} · 未命中规则 ${unflagged.length}`;
       }
+      const sourceRows = (rep.sourceDiagnostics || []).map((source) => {
+        const status = {
+          read: "读取成功",
+          empty: "读取成功（为空）",
+          "not-exposed": "Context 未暴露",
+          "api-unavailable": "API 不可用",
+          "async-unsupported": "异步来源未读取",
+          "invalid-shape": "返回格式异常",
+          error: "读取失败",
+        }[source.status] || source.status;
+        return `<div style="padding:2px 0;">• <b>${esc(source.source)}</b>：${esc(status)} · ${Number(source.count) || 0} 项${source.detail ? " · " + esc(source.detail) : ""}</div>`;
+      }).join("");
+      blocks.push(`<div class="lt-info-tip" style="margin-top:4px;">🔎 <b>扫描覆盖：${sourceCoverageLabel === "显式脚本树（非全来源声明）" ? sourceCoverageLabel : rep.sourceCoverageComplete ? "全局 / 预设 / 角色三类来源均已读取" : "部分来源未能确认，不能视为全量扫描"}</b> · 去重 ${rep.sourceDuplicateCount || 0} 项</div>`);
+      blocks.push(`<details class="lt-diag-item" style="font-size:12px;margin-top:3px;"><summary>查看来源读取明细（${(rep.sourceDiagnostics || []).length} 项）</summary>${sourceRows}</details>`);
       blocks.push(
         `<div class="lt-info-tip" style="margin-top:4px;">💡 <b>怎么看这份结果：</b>重点只看「🔴 一、高危性能」与「🔥 熔断正则」；其余多为参考信息。看不懂专业词？点右上<b>「复制清单」直接发给 AI</b>，AI 会直接告诉你哪些脚本在拖慢速度。</div>`
       );
@@ -12955,6 +13021,10 @@ button.lt-btn.danger {
           pills = [desc.pillText];
           pillClass = desc.pillClass;
           summaryFact = desc.plainText;
+        } else if (tierKind === "clean") {
+          pills = ["未命中当前规则"];
+          pillClass = "lt-pill-info";
+          summaryFact = "本次静态规则未命中明显性能、兼容性或行为风险；不等于绝对安全或零开销。";
         } else {
           pills = [...(s.performanceRisk?.tags || []), ...(s.compatibilityRisk?.tags || []), ...(s.securityRisk?.tags || [])];
           pillClass = "lt-pill-warn";
@@ -12992,6 +13062,26 @@ button.lt-btn.danger {
         blocks.push(`<div style="font-size:12px;opacity:.78;margin-top:2px;">说明：黑洞雷达仅读源码，无法直接判断按需模块此刻有没有运行。<b>请勿手动开启“保持关闭”的子脚本</b>；想确认实际有没有拖慢速度，直接用上方「测一次」切聊实测即可。</div>`);
         for (const s of unknownPending.slice(0, 8)) blocks.push(renderScriptCard(s, "unknown"));
       }
+      if (unflagged.length > 0) {
+        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">🟦 七、未命中当前风险规则 (${unflagged.length} · 不代表绝对安全)</div>`);
+        for (const s of unflagged.slice(0, 8)) blocks.push(renderScriptCard(s, "clean"));
+      }
+      const inventoryRows = allScripts.map((s) => {
+        const tags = [
+          ...(s.performanceRisk?.tags || []),
+          ...(s.compatibilityRisk?.tags || []),
+          ...(s.securityRisk?.tags || []),
+        ];
+        const level = s.performanceRisk?.level || "none";
+        const eventChains = (s.eventSubscriptions || []).map((x) =>
+          x.events.join("/") + "：" + [x.callbackName, ...(x.calledNames || []).filter((name) => name !== x.callbackName)].filter(Boolean).join(" → ")
+        ).join("；");
+        return `<div style="padding:4px 6px;border-top:1px solid var(--SmartThemeBorderColor,rgba(127,127,127,.25));">
+          <b>${esc(s.folder)} → ${esc(s.name)}</b> <span style="opacity:.82;">[${esc(s.enabled ? "已启用" : "未启用")} · 性能 ${esc(level)}]</span><br>
+          <span style="opacity:.78;">来源：${esc(s.origin || "未知")} · Observer ${s.moCount || 0} · 事件 ${s.eventSubscriptionCount || 0} · setInterval ${s.intervalCount || 0} · IIFE ${s.bundleInfo?.iifeCount || 0}${tags.length ? " · " + esc(tags.join(" / ")) : " · 未命中当前风险规则"}${eventChains ? "<br>事件调用链：" + esc(eventChains) : ""}</span>
+        </div>`;
+      }).join("");
+      blocks.push(`<details class="lt-diag-item" style="font-size:12px;margin-top:5px;"><summary>📋 完整扫描清单（${allScripts.length} 个脚本，包含未命中风险项）</summary>${inventoryRows}</details>`);
     } else if (statusEl && rxAlerts.length > 0) {
       statusEl.textContent = `已捕获 ${rxAlerts.length} 条正则卡死熔断实锤；点击「扫描当前脚本包」可进一步透视酒馆助手打包脚本与黑盒载荷。`;
     }
@@ -15195,8 +15285,13 @@ button.lt-btn.danger {
       try {
         state.blackholeReport = await blackholeRadar.scanBlackholes({ recentRecords: state.records });
         renderBlackholeRadarUi();
+        const scanCoverageLabel = state.blackholeReport.sourceCoverageMode === "explicit"
+          ? "显式脚本树"
+          : state.blackholeReport.sourceCoverageComplete
+            ? "全局/预设/角色来源完整"
+            : "来源不完整，请查看来源明细";
         setStatus(
-          `性能黑洞扫描完成：共查 ${state.blackholeReport.totalScriptsScanned} 个脚本（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
+          `性能黑洞扫描完成：${state.blackholeReport.totalScriptsScanned} 个脚本 · ${scanCoverageLabel}（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
           "done"
         );
       } finally {

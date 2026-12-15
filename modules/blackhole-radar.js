@@ -1,10 +1,10 @@
-// Freesia Turbo · modules/blackhole-radar.js (v1.3.16)
+// Freesia Turbo · modules/blackhole-radar.js (Blackhole Radar 2.0.0)
 // 脚本与正则性能黑洞雷达（Blackhole Radar）：
 //   - 纯只读静态扫描 + 源码 SHA-256 已核验记录匹配 + 正则盾运行期熔断记录联动，绝不自动禁用或修改第三方脚本
 //   - 严格区分「性能风险 / 兼容性风险 / 安全及行为风险 / 外部资源依赖」，互不污染性能 HIGH 结论
 //   - 严格区分七态执行状态（宿主已开启 / 子模块已声明 / 已加载 / 运行中 / 按需待命 / 未开启 / 状态未知）
 //   - 四维拆解 MutationObserver（监听范围 / 回调执行成本 / 调度方式 / 生命周期），保留全部真实高危检测能力
-//   - 输出六大报告分区：高危性能问题 / 兼容性与安全风险 / 运行中轻度留意 / 已核验正常 / 未开启静态预检 / 未知及待核验
+//   - 输出风险分区、未命中规则清单与完整脚本清单，并显式显示全局/预设/角色来源覆盖状态
 
 import {
   EXECUTION_STATUS_MAP,
@@ -18,6 +18,7 @@ import {
   analyzeBackdropFilters,
   analyzeExternalFonts,
   verifyHotPathEvidence,
+  countInvokedIifeEntries,
   buildExecutionState,
   classifyScriptRisks,
 } from "./blackhole-risk-classifier.js";
@@ -130,46 +131,128 @@ export function createBlackholeRadar({ regexShield } = {}) {
     return calls;
   }
 
-  function collectTavernHelperScriptTrees(explicitTrees = null) {
-    if (Array.isArray(explicitTrees)) return explicitTrees;
-    const ctx = getSTContext();
+  function collectTavernHelperScriptTrees(explicitTrees = null, { includeCharacter = true, includeDiagnostics = true } = {}) {
     const buckets = [];
-    const pushList = (list, origin) => {
-      if (!Array.isArray(list) || list.length === 0) return;
-      buckets.push({ origin, list });
-    };
-    try {
-      const thPreset = ctx?.chatCompletionSettings?.extensions?.tavern_helper?.scripts;
-      pushList(thPreset, "当前预设配套脚本");
-    } catch (_) {}
-    try {
-      const thGlobal = ctx?.extensionSettings?.tavern_helper?.scripts;
-      pushList(thGlobal, "酒馆助手全局脚本");
-    } catch (_) {}
-    try {
-      const getTrees = WIN.TavernHelper?.getScriptTrees || WIN.getScriptTrees;
-      if (typeof getTrees === "function") {
-        const gTrees = getTrees({ type: "global" });
-        pushList(gTrees, "酒馆助手全局脚本树");
-        try {
-          const pTrees = getTrees({ type: "preset" });
-          pushList(pTrees, "当前预设脚本树");
-        } catch (_) {}
+    const sourceDiagnostics = includeDiagnostics ? [] : null;
+    const allTreeSources = [
+      ["global", "酒馆助手全局脚本树"],
+      ["preset", "当前预设脚本树"],
+      ["character", "当前角色脚本树"],
+    ];
+    const treeSources = includeCharacter ? allTreeSources : allTreeSources.filter(([type]) => type !== "character");
+    const treeItemSignature = (item) => {
+      if (!item || typeof item !== "object") return "";
+      if (item.id) return "id:" + String(item.id);
+      if (item.type === "folder" || Array.isArray(item.scripts)) {
+        const children = Array.isArray(item.scripts) ? item.scripts : [];
+        return "folder:" + String(item.name || "") + ":" + children.map(treeItemSignature).join("|");
       }
-    } catch (_) {}
+      return "script:" + String(item.name || "") + ":" + String(item.content || "") + ":" + String(item.info || "");
+    };
+    const recordSource = (source, status, count = 0, detail = "") => {
+      if (sourceDiagnostics) sourceDiagnostics.push({ source, status, count, detail });
+    };
+    const pushList = (list, origin, scope, source = origin) => {
+      if (!Array.isArray(list)) {
+        recordSource(source, "invalid-shape", 0, "返回值不是脚本数组");
+        return;
+      }
+      recordSource(source, list.length > 0 ? "read" : "empty", list.length);
+      if (list.length > 0) buckets.push({ origin, scope, list });
+    };
 
-    const merged = [];
-    const seenIds = new Set();
-    for (const b of buckets) {
-      for (const item of b.list) {
+    if (Array.isArray(explicitTrees)) {
+      pushList(explicitTrees, "显式传入脚本树", "explicit", "显式传入脚本树");
+      const explicitMerged = [];
+      const explicitSeen = new Set();
+      let explicitDuplicates = 0;
+      for (const item of explicitTrees) {
         if (!item || typeof item !== "object") continue;
-        const id = item.id || `${b.origin}:${item.name || merged.length}`;
-        if (seenIds.has(id)) continue;
-        seenIds.add(id);
-        merged.push({ ...item, _origin: b.origin });
+        const key = item.id ? "explicit:" + item.id : "explicit:" + treeItemSignature(item);
+        if (explicitSeen.has(key)) { explicitDuplicates += 1; continue; }
+        explicitSeen.add(key);
+        explicitMerged.push({ ...item, _origin: "显式传入脚本树" });
+      }
+      return {
+        trees: explicitMerged,
+        sourceDiagnostics: sourceDiagnostics || [],
+        sourceCoverageComplete: false,
+        sourceCoverageMode: "explicit",
+        duplicateCount: explicitDuplicates,
+      };
+    }
+
+    const ctx = getSTContext();
+    const readDirect = (source, scope, reader) => {
+      try {
+        const list = reader(ctx);
+        if (Array.isArray(list)) pushList(list, source, scope, source);
+        else recordSource(source, list == null ? "not-exposed" : "invalid-shape", 0, list == null ? "当前 Context 未暴露该字段" : "返回值不是脚本数组");
+      } catch (error) {
+        recordSource(source, "error", 0, String(error?.message || error).slice(0, 180));
+      }
+    };
+
+    readDirect("当前预设配套脚本", "preset", (c) => c?.chatCompletionSettings?.extensions?.tavern_helper?.scripts);
+    readDirect("酒馆助手全局脚本", "global", (c) => c?.extensionSettings?.tavern_helper?.scripts);
+
+    let getTrees = null;
+    try {
+      getTrees = WIN.TavernHelper?.getScriptTrees || WIN.getScriptTrees;
+    } catch (error) {
+      for (const [, label] of treeSources) recordSource(label, "error", 0, String(error?.message || error).slice(0, 180));
+    }
+
+    if (typeof getTrees === "function") {
+      for (const [type, label] of treeSources) {
+        try {
+          const trees = getTrees({ type });
+          if (trees && typeof trees.then === "function") {
+            recordSource(label, "async-unsupported", 0, "当前脚本树 API 返回 Promise；本次同步静态扫描未等待异步结果");
+          } else {
+            pushList(trees, label, type, label);
+          }
+        } catch (error) {
+          recordSource(label, "error", 0, String(error?.message || error).slice(0, 180));
+        }
+      }
+    } else if (!sourceDiagnostics || !sourceDiagnostics.some((x) => x.status === "error")) {
+      for (const [, label] of treeSources) {
+        recordSource(label, "api-unavailable", 0, "未发现 getScriptTrees API，无法确认该来源是否完整");
       }
     }
-    return merged;
+
+    const merged = [];
+    const seenKeys = new Set();
+    let duplicateCount = 0;
+    for (const bucket of buckets) {
+      for (const item of bucket.list) {
+        if (!item || typeof item !== "object") continue;
+        const id = item.id ? String(item.id) : "";
+        const key = id
+          ? bucket.scope + ":" + id
+          : bucket.scope + ":" + treeItemSignature(item);
+        if (seenKeys.has(key)) { duplicateCount += 1; continue; }
+        seenKeys.add(key);
+        merged.push({ ...item, _origin: bucket.origin });
+      }
+    }
+
+    const treeStatus = new Map(
+      (sourceDiagnostics || []).filter((x) => treeSources.some(([, label]) => label === x.source)).map((x) => [x.source, x.status])
+    );
+    const sourceCoverageComplete = Boolean(includeDiagnostics && treeSources.every(([, label]) => {
+      const status = treeStatus.get(label);
+      return status === "read" || status === "empty";
+    }));
+
+    return {
+      trees: merged,
+      sourceDiagnostics: sourceDiagnostics || [],
+      sourceCoverageComplete,
+      sourceCoverageMode: "tavern-helper-api",
+      duplicateCount,
+    };
   }
 
   function flattenScriptTree(nodes, folderName = "", folderEnabled = true, origin = "") {
@@ -197,10 +280,18 @@ export function createBlackholeRadar({ regexShield } = {}) {
     return out;
   }
 
-  function inspectBundledInternals(targetText) {
+  function inspectBundledInternals(targetText, hotPathEvidence = null) {
     const s = String(targetText || "");
-    const chatChangedHooks = (s.match(/(?:eventOn|eventSource\.(?:on|once|makeFirst|makeLast)|subscribe)\s*\([^)\n]{0,80}CHAT_CHANGED/g) || []).length;
-    const messageHooks = (s.match(/(?:eventOn|eventSource\.(?:on|once|makeFirst|makeLast)|subscribe)\s*\([^)\n]{0,80}(?:MESSAGE_RECEIVED|MESSAGE_UPDATED|CHARACTER_MESSAGE_RENDERED|STREAM_TOKEN_RECEIVED)/g) || []).length;
+    const subscriptions = Array.isArray(hotPathEvidence?.subscriptions) ? hotPathEvidence.subscriptions : [];
+    const chatChangedHooks = Math.max(
+      subscriptions.filter((x) => x.events?.some((e) => e === "CHAT_CHANGED" || e === "chat_id_changed")).length,
+      (s.match(/(?:eventOn|eventSource\.(?:on|once|makeFirst|makeLast)|subscribe)\s*\([^\)\n]{0,80}CHAT_CHANGED/g) || []).length
+    );
+    const messageHooks = Math.max(
+      subscriptions.filter((x) => x.events?.some((e) => ["MESSAGE_RECEIVED", "MESSAGE_UPDATED", "CHARACTER_MESSAGE_RENDERED", "STREAM_TOKEN_RECEIVED"].includes(e))).length,
+      (s.match(/(?:eventOn|eventSource\.(?:on|once|makeFirst|makeLast)|subscribe)\s*\([^\)\n]{0,80}(?:MESSAGE_RECEIVED|MESSAGE_UPDATED|CHARACTER_MESSAGE_RENDERED|STREAM_TOKEN_RECEIVED)/g) || []).length
+    );
+    const iifeCount = countInvokedIifeEntries(s);
 
     const btnNames = new Set();
     for (const bm of s.matchAll(/getButtonEvent\s*\(\s*['"]([^'"]{1,36})['"]\s*\)/g)) {
@@ -241,11 +332,13 @@ export function createBlackholeRadar({ regexShield } = {}) {
       chatChangedHooks >= 2 ||
       buttonEventCount >= 3 ||
       hasModTitlesLoader ||
-      subLabels.length >= 2
+      subLabels.length >= 2 ||
+      iifeCount >= 2
     );
 
     return {
       isMultiBundle,
+      iifeCount,
       chatChangedHooks,
       messageHooks,
       buttonEventCount,
@@ -297,7 +390,8 @@ export function createBlackholeRadar({ regexShield } = {}) {
       }
     }
 
-    const bundleInfo = inspectBundledInternals(targetText);
+    const hotPathEvidence = verifyHotPathEvidence(targetText, { hostEnabled: Boolean(item.enabled) });
+    const bundleInfo = inspectBundledInternals(targetText, hotPathEvidence);
     const modMarkMatch = rawContent.match(/^\/\*@bp-mod:([a-zA-Z0-9_-]+)\*\//);
     const isParentInvocableSubmodule = Boolean(
       !item.enabled && modMarkMatch && stealthLoadedMarks.has(modMarkMatch[1])
@@ -316,7 +410,6 @@ export function createBlackholeRadar({ regexShield } = {}) {
         targetText
       );
 
-    const hotPathEvidence = verifyHotPathEvidence(targetText, { hostEnabled: Boolean(item.enabled) });
     const moAnalysis = analyzeMutationObservers(targetText, { hasSeparateParentDoc });
     const intervalAnalysis = analyzeSetIntervals(targetText);
     const backdropAnalysis = analyzeBackdropFilters(targetText);
@@ -375,6 +468,13 @@ export function createBlackholeRadar({ regexShield } = {}) {
       persistentShortIntervals: intervalAnalysis.persistentShortCount,
       backdropCount: backdropAnalysis.declaredCount,
       listensChatChanged: hotPathEvidence.listensChatChanged,
+      eventSubscriptionCount: hotPathEvidence.eventSubscriptionCount || 0,
+      eventSubscriptions: hotPathEvidence.subscriptions.map((x) => ({
+        events: x.events,
+        callbackName: x.callbackName,
+        calledNames: x.calledNames,
+        hasVisibilityGate: x.hasVisibilityGate,
+      })),
       performanceRisk: riskResult.performanceRisk,
       compatibilityRisk: riskResult.compatibilityRisk,
       securityRisk: riskResult.securityRisk,
@@ -407,7 +507,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
   }
 
   function buildSyncScriptSearchIndex({ scriptTrees = null } = {}) {
-    const rawTrees = collectTavernHelperScriptTrees(scriptTrees);
+    const { trees: rawTrees } = collectTavernHelperScriptTrees(scriptTrees, { includeCharacter: false, includeDiagnostics: false });
     const flat = flattenScriptTree(rawTrees);
     return flat.map((item) => {
       const raw = String(item.content || "");
@@ -456,7 +556,13 @@ export function createBlackholeRadar({ regexShield } = {}) {
     recentRecords = null,
     verifiedAssessmentsOverride = null,
   } = {}) {
-    const rawTrees = collectTavernHelperScriptTrees(scriptTrees);
+    const {
+      trees: rawTrees,
+      sourceDiagnostics,
+      sourceCoverageComplete,
+      sourceCoverageMode,
+      duplicateCount: sourceDuplicateCount,
+    } = collectTavernHelperScriptTrees(scriptTrees);
     const flat = flattenScriptTree(rawTrees);
     const verifiedRecords = await loadVerifiedAssessments({ overrideRecords: verifiedAssessmentsOverride });
 
@@ -614,6 +720,20 @@ export function createBlackholeRadar({ regexShield } = {}) {
       )
       .sort((a, b) => b.unknownReasons.length - a.unknownReasons.length || b.unpackedChars - a.unpackedChars);
 
+    // 未命中当前风险规则的已启用脚本仍单独列出；这不是绝对安全证明。
+    const unflaggedScripts = cleanedReports
+      .filter(
+        (r) =>
+          !r.isVerifiedNormal &&
+          r.enabled &&
+          r.performanceRisk.level === "none" &&
+          r.compatibilityRisk.score === 0 &&
+          r.securityRisk.score === 0 &&
+          (r.resourceDependencies?.count || 0) === 0 &&
+          r.unknownReasons.length === 0
+      )
+      .sort((a, b) => a.name.localeCompare(b.name));
+
     // 兼容旧字段别名
     const activeBlackholes = activeHighPerfIssues;
     const disabledFlaggedScripts = disabledPrecheckScripts;
@@ -626,8 +746,12 @@ export function createBlackholeRadar({ regexShield } = {}) {
 
     return {
       scannedAt: new Date().toISOString(),
-      radarVersion: "1.3.16",
+      radarVersion: "2.0.0",
       totalScriptsScanned: scriptReports.length,
+      sourceDiagnostics,
+      sourceCoverageComplete,
+      sourceCoverageMode,
+      sourceDuplicateCount,
       activeScriptsScanned: scriptReports.filter((r) => r.enabled).length,
       flaggedCount: flaggedScripts.length,
       activeFlaggedCount: activeFlaggedScripts.length,
@@ -638,6 +762,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       verifiedNormalCount: verifiedNormalScripts.length,
       disabledFlaggedCount: disabledPrecheckScripts.length,
       unknownPendingCount: unknownOrPendingVerification.length,
+      unflaggedCount: unflaggedScripts.length,
       includeDisabled: Boolean(includeDisabled),
       regexAlerts,
       folderSummaries,
@@ -648,6 +773,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       verifiedNormalScripts,
       disabledPrecheckScripts,
       unknownOrPendingVerification,
+      unflaggedScripts,
       // 向后兼容字段
       flaggedScripts,
       activeFlaggedScripts,
@@ -664,7 +790,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
         normText: r.normText,
       })),
       disclaimer:
-        "已完整扫描当前所有已导入脚本，并严格区分「性能风险 / 兼容性风险 / 安全与行为风险」、区分「静态声明 vs 运行态状态」、按源码 SHA-256 核对已核验正常清单。未经验证的调用链与运行状态一律明确标注证据不足，绝不将未开启或按需工具误报为运行中高危性能黑洞。",
+        "脚本覆盖范围以 sourceCoverageComplete 与 sourceDiagnostics 为准；只有全局、预设、角色三类脚本树均成功读取或确认为空时才标记为完整覆盖。静态风险、兼容性风险、动态代码及未知调用链分开呈现；未命中当前规则不等于绝对安全。未经验证的调用链与运行状态一律明确标注证据不足。",
     };
   }
 
