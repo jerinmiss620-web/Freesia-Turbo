@@ -35,5 +35,5 @@ jobs:
           done
           node -e "const fs = require('node:fs'); const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8')); if (manifest.version !== '1.4.0') throw new Error('manifest.json version must match 1.4.0')"
 
-      - name: Run blackhole radar regression tests
-        run: node --test tests/blackhole-radar.test.mjs
+      - name: Run repository regression tests
+        run: node --test tests/*.test.mjs
