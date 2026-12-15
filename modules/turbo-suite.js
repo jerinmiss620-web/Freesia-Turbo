@@ -15285,8 +15285,13 @@ button.lt-btn.danger {
       try {
         state.blackholeReport = await blackholeRadar.scanBlackholes({ recentRecords: state.records });
         renderBlackholeRadarUi();
+        const scanCoverageLabel = state.blackholeReport.sourceCoverageMode === "explicit"
+          ? "显式脚本树"
+          : state.blackholeReport.sourceCoverageComplete
+            ? "全局/预设/角色来源完整"
+            : "来源不完整，请查看来源明细";
         setStatus(
-          `性能黑洞扫描完成：共查 ${state.blackholeReport.totalScriptsScanned} 个脚本（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
+          `性能黑洞扫描完成：${state.blackholeReport.totalScriptsScanned} 个脚本 · ${scanCoverageLabel}（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
           "done"
         );
       } finally {
