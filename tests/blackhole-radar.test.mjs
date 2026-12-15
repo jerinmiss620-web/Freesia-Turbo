@@ -140,6 +140,38 @@ test("enabled scripts with no current risk hit remain visible", async () => {
   assert.equal(report.allScriptReports.length, 1);
 });
 
+test("sync callback index tolerates an unavailable script-tree API", () => {
+  const previousContext = Object.getOwnPropertyDescriptor(globalThis, "SillyTavern");
+  const previousTrees = Object.getOwnPropertyDescriptor(globalThis, "getScriptTrees");
+  const previousHelper = Object.getOwnPropertyDescriptor(globalThis, "TavernHelper");
+  try {
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        chatCompletionSettings: {
+          extensions: {
+            tavern_helper: {
+              scripts: [{ id: "preset-callback", name: "Preset callback", enabled: true, content: "function refreshPreset() { return true; }" }],
+            },
+          },
+        },
+        extensionSettings: { tavern_helper: { scripts: [] } },
+      }),
+    };
+    delete globalThis.getScriptTrees;
+    delete globalThis.TavernHelper;
+    const index = createBlackholeRadar().buildSyncScriptSearchIndex();
+    assert.equal(index.length, 1);
+    assert.equal(index[0].name, "Preset callback");
+  } finally {
+    if (previousContext) Object.defineProperty(globalThis, "SillyTavern", previousContext);
+    else delete globalThis.SillyTavern;
+    if (previousTrees) Object.defineProperty(globalThis, "getScriptTrees", previousTrees);
+    else delete globalThis.getScriptTrees;
+    if (previousHelper) Object.defineProperty(globalThis, "TavernHelper", previousHelper);
+    else delete globalThis.TavernHelper;
+  }
+});
+
 test("script-tree coverage reads global, preset, and character sources and reports partial failures", async () => {
   const previousContext = Object.getOwnPropertyDescriptor(globalThis, "SillyTavern");
   const previousTrees = Object.getOwnPropertyDescriptor(globalThis, "getScriptTrees");
