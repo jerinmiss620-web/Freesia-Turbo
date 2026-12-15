@@ -1786,7 +1786,7 @@ export function classifyScriptRisks({
     );
     perfScore += 3;
     perfFacts.push(
-      \`静态声明 \${moAnalysis.declaredCount} 个 MutationObserver（调用 observe \${moAnalysis.observeCallCount} 处，运行态活跃数未知）：\${topMo?.scopeLabel || "根级"} / \${topMo?.scheduling?.label || "直接同步"} / \${topMo?.lifecycleLabel || "常驻"} / 回调链：\${[topMo?.callbackName, ...(topMo?.calledNames || []).filter((x) => x !== topMo?.callbackName)].filter(Boolean).join(" → ") || "未能展开"} — \${(topMo?.riskReasons || []).join("；")}\`
+      `静态声明 ${moAnalysis.declaredCount} 个 MutationObserver（调用 observe ${moAnalysis.observeCallCount} 处，运行态活跃数未知）：${topMo?.scopeLabel || "根级"} / ${topMo?.scheduling?.label || "直接同步"} / ${topMo?.lifecycleLabel || "常驻"} / 回调链：${[topMo?.callbackName, ...(topMo?.calledNames || []).filter((x) => x !== topMo?.callbackName)].filter(Boolean).join(" → ") || "未能展开"} — ${(topMo?.riskReasons || []).join("；")}`
     );
   } else if (moAnalysis.duplicateWorkDetected) {
     perfTags.push("多路 Observer 重复扫描");
@@ -1802,7 +1802,7 @@ export function classifyScriptRisks({
     const topMed = moAnalysis.mediumRiskInstances[0];
     perfFacts.push(
       topMed
-        ? \`静态声明 Observer（\${topMed.scopeLabel} · \${topMed.scheduling.label} · \${topMed.lifecycleLabel} · 回调链：\${[topMed.callbackName, ...(topMed.calledNames || []).filter((x) => x !== topMed.callbackName)].filter(Boolean).join(" → ") || "未能展开"}）：\${topMed.riskReasons.join("；") || "存在中度 DOM 监听线索，尚未证实造成明显卡顿"}\`
+        ? `静态声明 Observer（${topMed.scopeLabel} · ${topMed.scheduling.label} · ${topMed.lifecycleLabel} · 回调链：${[topMed.callbackName, ...(topMed.calledNames || []).filter((x) => x !== topMed.callbackName)].filter(Boolean).join(" → ") || "未能展开"}）：${topMed.riskReasons.join("；") || "存在中度 DOM 监听线索，尚未证实造成明显卡顿"}`
         : `单脚本静态声明 ${moAnalysis.persistentCount} 个常驻 MutationObserver（无运行时证据，不直接等同于实际活跃数量）`
     );
   }
