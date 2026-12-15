@@ -394,8 +394,7 @@ function collectCallbackReferenceNames(code) {
     ["find", 0], ["findIndex", 0], ["reduce", 0], ["flatMap", 0], ["sort", 0],
     ["then", 0], ["catch", 0], ["finally", 0],
     ["requestAnimationFrame", 0], ["setTimeout", 0], ["setInterval", 0],
-    ["queueMicrotask", 0], ["addEventListener", 1], ["addListener", 1],
-    ["on", 1], ["once", 1], ["makeFirst", 1], ["makeLast", 1],
+    ["queueMicrotask", 0],
   ]);
   const source = String(code || "");
   const callRe = /(?:\b[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)?([A-Za-z_$][\w$]*)\s*\(/g;
@@ -421,6 +420,69 @@ function collectCallbackReferenceNames(code) {
     }
   }
   return refs;
+}
+
+function maskCodeRange(source, start, end) {
+  if (end <= start) return source;
+  const masked = source.slice(start, end).replace(/[^\r\n]/g, " ");
+  return source.slice(0, start) + masked + source.slice(end);
+}
+
+function maskDeferredCallbackBodies(code) {
+  let masked = String(code || "");
+  const functionRe = /\bfunction\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{/g;
+  const functionMatches = Array.from(masked.matchAll(functionRe));
+  for (let i = functionMatches.length - 1; i >= 0; i--) {
+    const match = functionMatches[i];
+    const openBrace = match.index + match[0].lastIndexOf("{");
+    const body = extractBalancedSegment(masked, openBrace, "{", "}", 60000);
+    if (body) masked = maskCodeRange(masked, match.index, openBrace + body.length);
+  }
+
+  const deferredCallRe = /(?:\b[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)?(addEventListener|addListener|on|once|makeFirst|makeLast|subscribe)\s*\(/g;
+  const calls = Array.from(masked.matchAll(deferredCallRe));
+  for (let i = calls.length - 1; i >= 0; i--) {
+    const match = calls[i];
+    const method = match[1];
+    const openParen = match.index + match[0].length - 1;
+    const callBlock = extractBalancedSegment(masked, openParen, "(", ")", 6000);
+    if (!callBlock) continue;
+    const args = splitTopLevelArgs(callBlock.slice(1, -1));
+    const callbackIndex = method === "subscribe" ? (args.length > 1 ? 1 : 0) : 1;
+    const callbackArg = String(args[callbackIndex] || "");
+    if (!callbackArg) continue;
+    const argOffset = callBlock.indexOf(callbackArg);
+    if (argOffset < 0) continue;
+    const arrowIndex = callbackArg.indexOf("=>");
+    if (arrowIndex >= 0) {
+      const afterArrow = arrowIndex + 2;
+      const braceRelative = callbackArg.indexOf("{", afterArrow);
+      if (braceRelative >= 0 && callbackArg.slice(afterArrow, braceRelative).trim() === "") {
+        const callbackBody = extractBalancedSegment(callbackArg, braceRelative, "{", "}", 60000);
+        if (callbackBody) {
+          const start = openParen + 1 + argOffset + braceRelative;
+          masked = maskCodeRange(masked, start, start + callbackBody.length);
+        }
+      } else {
+        const start = openParen + 1 + argOffset + afterArrow;
+        const end = openParen + 1 + argOffset + callbackArg.length;
+        masked = maskCodeRange(masked, start, end);
+      }
+      continue;
+    }
+    const functionIndex = callbackArg.indexOf("function");
+    if (functionIndex >= 0) {
+      const braceRelative = callbackArg.indexOf("{", functionIndex);
+      if (braceRelative >= 0) {
+        const callbackBody = extractBalancedSegment(callbackArg, braceRelative, "{", "}", 60000);
+        if (callbackBody) {
+          const start = openParen + 1 + argOffset + braceRelative;
+          masked = maskCodeRange(masked, start, start + callbackBody.length);
+        }
+      }
+    }
+  }
+  return masked;
 }
 
 function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4, sourcePosition = 0) {
@@ -474,13 +536,17 @@ function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4, sourcePosition
   for (let depth = 0; depth < maxDepth && frontier.length > 0; depth++) {
     const nextFrontier = [];
     for (const chunk of frontier) {
-      const code = chunk.code;
+      const code = maskDeferredCallbackBodies(chunk.code);
       const candidates = new Set();
       const callRe = /(?:this\.|\b)([A-Za-z_$][\w$]{2,})\s*\(/g;
       let cm;
       while ((cm = callRe.exec(code)) !== null) {
         const fnName = cm[1];
-        if (!callSkip.has(fnName)) candidates.add(fnName);
+        const openParen = cm.index + cm[0].length - 1;
+        const callBlock = extractBalancedSegment(code, openParen, "(", ")", 2400);
+        const afterCall = callBlock ? code.slice(openParen + callBlock.length).match(/^\s*(.)/)?.[1] : "";
+        if (callSkip.has(fnName) || afterCall === "{") continue;
+        candidates.add(fnName);
       }
       for (const callbackNameRef of collectCallbackReferenceNames(code)) {
         candidates.add(callbackNameRef);
