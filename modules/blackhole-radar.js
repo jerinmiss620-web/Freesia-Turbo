@@ -206,7 +206,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
           recordSource(label, "error", 0, String(error?.message || error).slice(0, 180));
         }
       }
-    } else if (!sourceDiagnostics.some((x) => x.status === "error")) {
+    } else if (!sourceDiagnostics || !sourceDiagnostics.some((x) => x.status === "error")) {
       for (const [, label] of treeSources) {
         recordSource(label, "api-unavailable", 0, "未发现 getScriptTrees API，无法确认该来源是否完整");
       }
