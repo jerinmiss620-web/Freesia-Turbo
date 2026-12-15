@@ -267,7 +267,8 @@ export function compareCohorts(rows) {
   const partitions=items=>{
     const groups=new Map();
     for(const row of items||[]) {
-      const fingerprint=JSON.parse(row.group)[3]||{};
+      const tuple=JSON.parse(row.group);
+      const fingerprint=[tuple[3]||{},tuple[13]??null,tuple[14]??null,tuple[15]??null];
       const key=JSON.stringify(canonical(fingerprint));
       if(!groups.has(key)) groups.set(key,[]);
       groups.get(key).push(row);
