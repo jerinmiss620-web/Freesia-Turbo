@@ -119,7 +119,7 @@ test("radar reports multi-IIFE and dynamic Function behavior without a name-spec
   assert.equal(report.sourceCoverageMode, "explicit");
   assert.ok(script.bundleInfo.iifeCount >= 2);
   assert.equal(script.executionState.isCompositeScript, true);
-  assert.equal(script.eventSubscriptionCount, 2);
+  assert.equal(script.eventSubscriptionCount, 3);
   assert.equal(script.performanceRisk.level, "medium");
   assert.ok(script.performanceRisk.facts.some((x) => x.includes("回调链") && x.includes("render")));
   assert.ok(script.securityRisk.tags.includes("动态 Function 代码执行"));
