@@ -347,3 +347,32 @@ test("a restored unfinished comparison can be resumed rather than silently locke
   assert.ok(h.store.has(arm));
   resumed.destroy();
 });
+
+
+test("Stable deferred regex registration is pending, never healthy before active",()=>{
+  const c={core:{ready:true},loader:{version:"2.0.11",channel:"stable"},packages:[
+    {id:"navigation",enabled:true,status:"active"},
+    {id:"regex.grouping",enabled:true,status:"registered"}
+  ]};
+  assert.equal(tleHealth(c),"pending-optional");
+  c.packages[1].status="failed";assert.equal(tleHealth(c),"inactive-package");
+  c.packages[1].status="registered";c.packages[0].status="registered";
+  assert.equal(tleHealth(c),"inactive-package");
+  c.packages[0].status="active";c.packages[1].status="active";
+  assert.equal(tleHealth(c),"ready");
+  c.packages[1].status="registered";c.loader.version="2.0.10";
+  assert.equal(tleHealth(c),"inactive-package");
+  c.packages[1].enabled=false;assert.equal(tleHealth(c),"ready");
+});
+
+test("startup report preserves verified artifact identity without arbitrary fields",()=>{
+  const bundle="a".repeat(64), loader="b".repeat(64), commit="c".repeat(40);
+  const s=startupReport({schemaVersion:1,buildIdentity:{bundleSha256:bundle,loaderSha256:loader,
+    loaderSourceCommit:commit,bundleVersion:"0.3.494",revision:23,source:"lkg",format:"signed-bundle",secret:"do-not-export"}});
+  assert.equal(s.buildIdentity.bundleSha256,bundle);
+  assert.equal(s.buildIdentity.loaderSha256,loader);
+  assert.equal(s.buildIdentity.loaderSourceCommit,commit);
+  assert.equal(s.buildIdentity.revision,23);
+  assert.equal(s.buildIdentity.secret,undefined);
+  assert.equal(startupReport({schemaVersion:1,buildIdentity:{bundleSha256:"invalid"}}).buildIdentity.bundleSha256,null);
+});
