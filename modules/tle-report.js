@@ -170,7 +170,8 @@ export function summarize(run) {
   const {mountedDom, ...conditions}=e;
   if(guide) {
     delete conditions.mounted;
-    conditions.protocol="guided-v1";
+    conditions.protocol=guide.behavior?"guided-behavior-v1":"guided-v1";
+    if(guide.behavior){conditions.behaviorType=guide.behavior.type;conditions.rounds=guide.behavior.rounds;}
     conditions.goal=guide.goal;
     if(scene==="characters" || scene==="worldbooks") conditions.resourcePath=guide.windows.map(w=>w.kind);
     if(chat) {
@@ -192,6 +193,7 @@ export function summarize(run) {
     s?.buildIdentity?.bundleSha256??null,s?.buildIdentity?.loaderSha256??null,s?.buildIdentity?.revision??null]);
   const reasons=[];
   if(page.lifecycle) reasons.push("lifecycle-probe-enabled");
+  if(guide?.behavior) reasons.push("guided-behavior-confirmation");
   const patch=/^2\.0\.(\d+)$/.exec(String(after.loader||""));
   if(s && after.channel==="stable" && patch && Number(patch[1])>=11 &&
       (!s.buildIdentity?.bundleSha256 || !s.buildIdentity?.loaderSha256 || s.buildIdentity.revision==null))

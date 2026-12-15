@@ -22,8 +22,9 @@ const controls='button, [role="button"], .menu_button, [data-value], [role="opti
 export function makeBehaviorSteps(scene,type,rounds=3){
   if(isFloorBehavior(scene))return [
     {id:"baseline",text:"专用测试聊天：恢复全部楼层，关闭自动隐藏；打开楼层侠，填写保留数量 X，然后确认。"},
-    {id:"hide",text:"点击「隐藏其余楼层」，确认最新 X 楼保留。",action:true},
-    {id:"scroll",text:"关闭面板，上下滚动并回到底部，然后确认。",scroll:true},
+    {id:"baseline-scroll",text:"全部楼层可见：关闭面板，上下滚动并回底，然后确认。",scroll:true},
+    {id:"hide",text:"打开楼层侠，点击「隐藏其余楼层」，确认最新 X 楼保留。",action:true},
+    {id:"scroll",text:"隐藏状态：关闭面板，重复相同的上下滚动并回底，然后确认。",scroll:true},
     {id:"auto-on",text:"打开楼层侠，勾选自动隐藏，再确认。",action:true},
     {id:"auto-generation",text:"手动发送测试消息，等待真实 AI 回复和自动隐藏完成，再确认。",generation:true},
     {id:"auto-off",text:"打开楼层侠，取消勾选自动隐藏，再确认。",action:true},
@@ -43,7 +44,7 @@ export function makeBehaviorSteps(scene,type,rounds=3){
 export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,target,elapsed,deadline,complete,issues,rounds=3,checkpoint=()=>null}){
   const steps=makeBehaviorSteps(scene,type,rounds),floor=isFloorBehavior(scene),doc=win.document;
   const records=[],windows=[],clean=[],startVirtual=virtual?.()?.enabled;
-  let index=0,pending=null,quietAt=0,base=null,key=null,keep=null,auto=null,genStart=null,genEnd=null,scrollStart=null,scrollEnd=null,scrollCount=0;
+  let index=0,pending=null,quietAt=0,base=null,key=null,keep=null,auto=null,genStart=null,genEnd=null,scrollStart=null,scrollEnd=null,scrollCount=0,scrollGap=null,scrollSlow=0;
   let prompt=steps[0].text;
   const flag=k=>{if(!issues.includes(k))issues.push(k);};
   const autoState=()=>{const el=doc.querySelector?.("[data-quick-hide-auto]");return typeof el?.checked==="boolean"?el.checked:auto;};
@@ -61,7 +62,9 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
   }
   function capture(e){
     const step=steps[index],t=e.target;
-    if(!step?.action||own(e)||!t?.closest)return;
+    if(!step||own(e)||!t?.closest)return;
+    if(step.quiet){quietAt=elapsed();return;}
+    if(!step.action)return;
     if(floor){
       if(step.id==="hide"&&!(e.type==="click"&&t.closest("[data-quick-hide-submit]")))return;
       if(step.id==="restore"&&!(e.type==="click"&&t.closest("[data-chat-action-submit]")))return;
@@ -71,7 +74,20 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
         auto=Boolean(el.checked);
       }
     }else{
-      if(!t.closest(roots)||!t.closest(controls))return;
+      // Use exact available selectors for the known TLE paths. A human must
+      // still confirm semantic application; other controls are not equivalent.
+      if(type==="role-binding"){
+        if(!t.closest("[data-gallery-avatar], #rm_print_characters_block .character_select"))return;
+      }else if(type==="disguise"){
+        if(!t.closest(step.id==="apply-b"?'[data-mask-hero-action="apply"]':'[data-mask-hero-action="restore"]'))return;
+      }else if(type==="prompt-plan"){
+        if(e.type!=="change"||!t.closest("[data-companion-prompt-quick]"))return;
+      }else if(type==="role-plan"){
+        const button=t.closest(".tle-companion-plan button, .tle-companion-plan .menu_button");
+        if(!button||String(button.textContent||"").trim()!=="应用")return;
+      }else if(quick.has(type)){
+        if(!t.closest("#tle-quick-picker .tle-quick-option"))return;
+      }else if(!t.closest(roots)||!t.closest(controls))return;
       if(t.closest('#tle-chat-tools-toggle, [data-chat-tools-tab], [data-tle-preset-scheme-close], [data-tle-preset-scheme-refresh], [data-companion-action="manager"], [data-mask-hero-action="toggle-scope"]'))return;
       if(e.type==="keydown"&&e.key!=="Enter")return;
     }
@@ -92,11 +108,13 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
     }
     if(floor){const c=context();if(!key||key[0]!==c?.chatId||key[1]!==c.characterId||key[2]!==c.groupId)return reject("聊天已变化，请返回原测试聊天或停止重试。");}
     if(step.action&&(!pending||pending.secondFrameMs===null))return reject("未捕获实际操作和后续两帧，请执行本步骤再确认。");
-    if(step.scroll&&scrollCount<2)return reject("未捕获足够滚动，请上下滚动后确认。");
+    if(step.scroll&&(scrollCount<2||scrollEnd-scrollStart<500))return reject("未捕获足够滚动，请持续上下滚动至少 0.5 秒后确认。");
     if(step.quiet&&at-quietAt<800)return reject("请静置至少 0.8 秒再确认。");
     const after=snapshot();
     if(floor){
       if(after.virtualization!==startVirtual)return reject("虚拟化设置已变化，请恢复本轮状态。");
+      if(step.id==="baseline-scroll"&&(after.total!==target||after.hidden!==0))return reject("基线必须保持全部楼层可见。");
+      if(step.id==="scroll"&&(after.total!==target||after.hidden!==target-keep))return reject("滚动期间隐藏状态发生变化。");
       if(step.id==="hide"&&(after.total!==target||after.hidden!==target-keep||!after.latestVisible||!after.prefixHidden))return reject("隐藏结果尚不符合保留 X 楼条件。");
       if(step.id==="auto-on"&&after.autoEnabled!==true)return reject("尚未确认自动隐藏开启。");
       if(step.generation&&(genStart===null||genEnd===null||after.total<=target||after.hidden!==after.total-keep||!after.latestVisible||!after.prefixHidden))return reject("尚未验证真实生成完成及自动隐藏结果，请等待或检查。");
@@ -108,7 +126,9 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
     const row={kind:step.id,round:step.round??null,offsetMs:round(at),confirmation:"user-confirmed",before:records.at(-1)?.after||base,after};
     if(step.action){row.triggerCount=pending.triggers;row.triggerOffsetMs=round(pending.at);row.secondFrameMs=round(pending.secondFrameMs);row.confirmationMs=round(at-pending.at);
       windows.push({kind:step.id,offsetMs:row.triggerOffsetMs,durationMs:row.secondFrameMs});}
-    if(step.scroll){row.scrollCount=scrollCount;windows.push({kind:"hidden-scroll",offsetMs:round(scrollStart),durationMs:round(scrollEnd-scrollStart)});}
+    if(step.scroll){row.scrollCount=scrollCount;row.maxFrameGapMs=round(scrollGap);row.frameGapsOver50=scrollSlow;
+      windows.push({kind:step.id==="baseline-scroll"?"unhidden-scroll":"hidden-scroll",offsetMs:round(scrollStart),durationMs:round(scrollEnd-scrollStart)});
+      scrollStart=null;scrollEnd=null;scrollCount=0;scrollGap=null;scrollSlow=0;}
     if(step.generation){row.generationEndedMs=round(genEnd);row.generationDurationMs=round(genEnd-genStart);row.confirmationMs=round(at-genEnd);}
     records.push(row);index++;pending=null;quietAt=at;
     if(index>=steps.length){prompt="全部步骤已确认，正在结算";complete(0);}
@@ -124,7 +144,8 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
     if(kind==="changing"&&floor&&index>0)flag("changed-target");
   }
   return {scene,initial,confirm,signal,mount(){for(const k of ["click","change","keydown"]){doc.addEventListener(k,capture,true);clean.push(()=>doc.removeEventListener(k,capture,true));}},
-    frameGap(){if(pending&&pending.secondFrameMs===null&&++pending.frames>=2)pending.secondFrameMs=elapsed()-pending.at;},
+    frameGap(gap){if(pending&&pending.secondFrameMs===null&&++pending.frames>=2)pending.secondFrameMs=elapsed()-pending.at;
+      if(steps[index]?.scroll&&scrollStart!==null&&Number.isFinite(gap)){scrollGap=Math.max(scrollGap??0,gap);if(gap>50)scrollSlow++;}},
     label(){return Math.min(index+1,steps.length)+"/"+steps.length+" · "+prompt;},setPrompt(v){prompt=v;},
     dispose(){for(const fn of clean.splice(0))try{fn();}catch{}},
     finish(events,duration,reason){

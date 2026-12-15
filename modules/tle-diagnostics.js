@@ -334,7 +334,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     if(!wizard.done && !skip) {startStage();return;}
     const stages=stageList();
     if(wizard.index+1<stages.length) {
-      wizard.index++;wizard.done=false;saveWizard();startStage();return;
+      wizard.index++;wizard.done=false;saveWizard();
+      if(wizard.mode==="behavior"){feedback=prefix()+"下一项："+SCENES[stage()]+" · 展开确认测试类型和条件后开始";update(feedback);return;}
+      startStage();return;
     }
     if(wizard.mode==="comparison") {
       const current=currentCohort();
@@ -472,6 +474,16 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         trace?.totalToCoreReadyMs!=null && Number.isFinite(origin) && origin<duration && origin+trace.totalToCoreReadyMs>0
           ?{start:Math.max(0,origin),end:Math.min(duration,origin+trace.totalToCoreReadyMs)}:null;
       const guide=s.guide.finish(events,duration,reason,startupWindow);
+      if(guide.behavior){
+        for(const row of guide.behavior.steps){
+          const start=row.triggerOffsetMs,end=Number.isFinite(start)&&Number.isFinite(row.secondFrameMs)?start+row.secondFrameMs:null;
+          if(end===null)continue;
+          for(const [field,out] of [["longtask","longTaskOverlapMs"],["longFrame","longFrameOverlapMs"]]){
+            const details=page[field]?.details;
+            row[out]=Array.isArray(details)?round(details.reduce((sum,x)=>sum+Math.max(0,Math.min(end,x.offsetMs+x.durationMs)-Math.max(start,x.offsetMs)),0)):null;
+          }
+        }
+      }
       if(wizard) guide.wizard=wizard.mode==="comparison"?
         {batch:wizard.batch,index:wizard.index,cohortIndex:wizard.cohortIndex,cohort:currentCohort()?.id,skipped:[...wizard.skipped]}:
         {batch:wizard.batch,index:wizard.index,skipped:[...wizard.skipped]};
@@ -569,14 +581,14 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       if(versionSnapshot(live()).health!=="ready"){update("请先启用 TLE 并等待全部已启用功能包就绪。");return;}
       const pre=floorPreflight(scene,virtual?.()?.enabled,context()?.chat?.length,workload.targetFloors);
       if(pre==="virtualization"){update("本项要求虚拟化"+(scene==="floor-hide-virtual"?"开启":"关闭")+"；请手动调整后开始本项。");return;}
-      if(pre==="workload"){update("请先打开实际 "+workload.targetFloors+" 楼的专用测试聊天，再开始本项。");return;}
+      if(pre==="workload"){update("请先打开实际 "+workload.targetFloors+" 楼的专用测试聊天。若上一组真实生成增加了楼层，请手动准备相同初始楼层数的测试副本或恢复测试聊天规模，再开始本项。");return;}
       seconds=Math.max(seconds,90);
     }
     const goal=restoredGoal || (!wizard && (scene==="chat" || panels.has(scene)) ? Number($("goal").value)||1 : 1);
     const cohort=wizard?.mode==="comparison"?currentCohort():null;
     const s=session={scene,control,seconds,workload,goal,comparisonCohort:cohort,
       issues:[],exit:()=>finish("discard"),core:win[CORE],epoch:Date.now(),uiMs:0,
-      behaviorType:isBehavior(scene)?behaviorType(scene,restoredBehaviorType??(wizard?.mode==="behavior"?(scene==="quick-switch"?"preset":"role-plan"):$("behaviorType")?.value)):null,
+      behaviorType:isBehavior(scene)?behaviorType(scene,restoredBehaviorType??$("behaviorType")?.value):null,
       lifecycleDeep:scene==="feature-lifecycle" || (!wizard && !startup && (isBehavior(scene)||["daily","longevity"].includes(scene)) && $("lifecycle")?.checked===true)};
     feedback="";
     win.addEventListener("pagehide",s.exit,{once:true});
@@ -636,6 +648,10 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const id=stage()||$("scene").value;
     const multi=panels.has(id)||id==="chat"||(isBehavior(id)&&!isFloorBehavior(id));
     $("behaviorType").hidden=!isBehavior(id)||isFloorBehavior(id);
+    if(isBehavior(id)&&!isFloorBehavior(id)){
+      const field=$("behaviorType");for(const opt of field.options||[]){opt.disabled=behaviorType(id,opt.value)!==opt.value;opt.hidden=opt.disabled;}
+      field.value=behaviorType(id,field.value);
+    }
     $("confirmStep").hidden=!session||!isBehavior(session.scene);
     $("goal").hidden=!multi;
     const target=readWorkload().targetFloors;
@@ -659,6 +675,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       $("instruction").textContent=wizard ? prefix()+hints[id]+"。点继续进入下一项，展开可重试或退出。" :
         (hints[id]||"")+"。"+mode+"。点胶囊停止，展开可重试。";
     }
+    if(isBehavior(id)&&wizard?.mode==="behavior"&&!session&&!armed&&!wizard.done){$("instruction").textContent=prefix()+hints[id]+"。先确认所测类型和条件，再点击「开始本项」。楼层组要求相同初始楼层数的专用聊天。";}
     $("control").disabled=!!session || !!wizard || armed || !canControl(id);
     $("lifecycle").disabled=!!session || !!wizard || armed || !(isBehavior(id)||["daily","longevity"].includes(id));
   }
@@ -668,6 +685,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const records=history(), latest=records.at(-1)?.detail;
     instructions();
     for(const key of ["goal","target","standard","behavior","behaviorType","scene","length","device","workload","scale","cache","start","enable"]) $(key).disabled=locked;
+    $("behaviorType").disabled=running||armed||(!!wizard&&(wizard.mode!=="behavior"||!!wizard.done));
     $("compare").disabled=false;
     $("compare").textContent=running||armed?"查看当前采样":wizard?.mode==="comparison"?"恢复三组对照":"开始三组对照";
     $("next").hidden=!wizard || running || armed;
@@ -772,13 +790,15 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
           for(const x of behavior.steps||[]) {
             line(b,x.kind+(x.round?" · 第 "+x.round+" 轮":"")+" · 第二帧 "+ms(x.secondFrameMs)+" · 确认上限 "+ms(x.confirmationMs));
             if(x.after?.hidden!=null)line(b,"楼层 "+x.after.total+" · 隐藏 "+x.after.hidden+" · 挂载 "+(x.after.mounted??"—"));
+            if(x.scrollCount)line(b,"滚动 "+x.scrollCount+" 次 · 最大帧间隔 "+ms(x.maxFrameGapMs)+" · 超 50ms "+x.frameGapsOver50+" 次");
+            if(x.longTaskOverlapMs!=null||x.longFrameOverlapMs!=null)line(b,"两帧窗口内长任务重叠 "+ms(x.longTaskOverlapMs)+" · 长帧重叠 "+ms(x.longFrameOverlapMs)+"（非模块独占耗时）");
             if(x.after?.lifecycle)line(b,"窗口内未匹配监听 "+x.after.lifecycle.listenerOpen+" · Observer 目标 "+x.after.lifecycle.observedTargets+" · Interval "+x.after.lifecycle.intervalOpen+"（非历史总量）");
             if(x.before?.domNodes!=null&&x.after?.domNodes!=null)line(b,"DOM 净增 "+(x.after.domNodes-x.before.domNodes)+" · 样式表净增 "+(x.after.styleSheets-x.before.styleSheets));
           }
         }
         if(latest.page?.lifecycle) {
           const p=latest.page.lifecycle,b=block("生命周期深度归因 · 仅采样窗口");
-          line(b,"历史实例、回调耗时、其他 realm 未覆盖；定时器仅统计注册与显式取消。");
+          line(b,"历史实例、回调耗时、其他 realm 未覆盖；未匹配注册不等于泄漏。once/AbortSignal 及批量清理等隐式生命周期不能精确匹配。");
           for(const x of p.api||[]) line(b,x.kind+" · "+x.status);
           for(const x of p.details||[]) line(b,x.kind+" · "+(x.extensionId||x.sourceId)+" · 创建 "+x.created+" · observe "+x.observeCalls+" · disconnect "+x.disconnectCalls+" · 调度 "+x.scheduled+" · 取消 "+x.cancelCalls+" · 匹配取消 "+x.matchedCancels+" · 未匹配取消的间隔器 "+x.openAtStop);
           line(b,"归因计时开销 "+ms(p.hookMs)+" · 超出记录上限 "+p.overflow+" · 未提取来源 "+p.sourceOverflow);
@@ -951,7 +971,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       if(busy()||armed||session||wizard){update("请先结束当前采样。");return;}
       if(versionSnapshot(live()).health!=="ready"){update("请先等待 TLE 就绪。");return;}
       wizard={mode:"behavior",index:0,control:false,workload:readWorkload(),batch:"behavior-"+Date.now(),skipped:[]};
-      startStage();
+      feedback=prefix()+"选择本项功能类型后开始";update(feedback);
     };
     $("confirmStep").onclick=()=>confirmStep();
     $("next").onclick=()=>advance();
@@ -994,7 +1014,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     try {session.guide.confirm();refreshPill();}catch {session.issues.push("probe-failed");session.guide.setPrompt("状态检查失败，请停止重试。");refreshPill();}return true;
   }
   return {
-    confirming:()=>!!session&&isBehavior(session.scene),confirmStep,
+    confirming:()=>!!session&&isBehavior(session.scene),confirmStep,behaviorPending:()=>wizard?.mode==="behavior",
     boot,mount,active:()=>!!session || armed,stop:()=>armed?arm():finish("manual"),
     label:pillLabel,advance:()=>advance(),pending:()=>!!wizard,
     dismiss:()=>{if(!wizard && !session && !armed) feedback="";},

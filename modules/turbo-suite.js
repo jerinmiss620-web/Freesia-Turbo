@@ -14407,7 +14407,7 @@ button.lt-btn.danger {
       e.stopPropagation();
       if (tleLab?.confirming?.()) { tleLab.confirmStep(); return; }
       if (tleLab?.active()) { tleLab.stop(); showLab(); return; }
-      if (!state.running && tleLab?.pending()) { tleLab.advance(); return; }
+      if (!state.running && tleLab?.pending()) { tleLab.advance(); if(tleLab.behaviorPending?.()&&!tleLab.active())showLab(); return; }
       if (!state.running && tleLab?.label()) { showLab(); return; }
       setRunning(!state.running);
     });

@@ -46,7 +46,7 @@ export function startLifecycleProbe(win,bus=null) {
     for(const restore of restorers.reverse()){try{restore();}catch{api.push({kind:"restore",status:"failed"});}}
     sources.clear();restorers.length=0;
     return {status:"observed-window",scope:"host-realm-registration-cancellation-only",
-      coverage:"partial-no-preexisting-inventory-no-callback-timing",api,details:[...rows.values()],
+      coverage:"partial-explicit-registration-only-no-preexisting-inventory-no-callback-timing",api,details:[...rows.values()],
       overflow,sourceOverflow,hookMs,setupMs,cleanupMs:now()-cleanupAt};
   }
   let setupMs=0;
@@ -63,7 +63,11 @@ export function startLifecycleProbe(win,bus=null) {
       const prior=callbacks.get(cb);if(adding){if(prior&&kind==="event-listener")return;const r=prior?.r||row(kind,site());if(!r)return;callbacks.set(cb,{r,count:(prior?.count||0)+1});r.listenerAdds++;r.explicitOpen++;}
       else if(prior){prior.r.listenerRemoves++;prior.r.explicitOpen=Math.max(0,prior.r.explicitOpen-1);if(--prior.count<=0)callbacks.delete(cb);}}
     for(const [method,adding] of [["addEventListener",true],["removeEventListener",false]])patch(win.EventTarget?.prototype,method,native=>function(type,cb,options){const result=Reflect.apply(native,this,arguments);account(()=>listener(this,type,cb,options,adding,"event-listener"));return result;},method);
-    let busDepth=0;for(const [method,adding] of [["on",true],["addListener",true],["off",false],["removeListener",false]]){
+    let busDepth=0;
+    for(const method of ["once","prependOnceListener","removeAllListeners"]){if(typeof bus?.[method]!=="function")continue;
+      patch(bus,method,native=>function(){const outer=busDepth++===0;let result;try{result=Reflect.apply(native,this,arguments);}finally{busDepth--;}
+        if(outer)account(()=>{const r=row("host-event-listener",site());if(r)r.listenerUncertain++;});return result;},"host."+method);}
+    for(const [method,adding] of [["on",true],["addListener",true],["off",false],["removeListener",false]]){
       if(typeof bus?.[method]!=="function")continue;patch(bus,method,native=>function(type,cb){const outer=busDepth++===0;let result;try{result=Reflect.apply(native,this,arguments);}finally{busDepth--;}
         if(outer)account(()=>listener(this,type,cb,false,adding,"host-event-listener"));return result;},"host."+method);}
 

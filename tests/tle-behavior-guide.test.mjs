@@ -17,7 +17,7 @@ test("floor guide gates actual workload and virtual mode",()=>{
  assert.equal(floorPreflight("floor-hide",true,1800,1800),"virtualization");
  assert.equal(floorPreflight("floor-hide-virtual",true,2,1800),"workload");
  assert.equal(behaviorType("plan-apply","preset"),"role-plan");
- assert.deepEqual(makeBehaviorSteps("floor-hide","floor-hide").map(x=>x.id),["baseline","hide","scroll","auto-on","auto-generation","auto-off","restore","cleanup"]);
+ assert.deepEqual(makeBehaviorSteps("floor-hide","floor-hide").map(x=>x.id),["baseline","baseline-scroll","hide","scroll","auto-on","auto-generation","auto-off","restore","cleanup"]);
 });
 test("lifecycle matches explicit additions, duplicates and removals; once remains uncertain",()=>{
  const win={EventTarget,performance,setTimeout,clearTimeout,setInterval,clearInterval};const target=new EventTarget(),cb=()=>{},before=EventTarget.prototype.addEventListener;
@@ -26,4 +26,22 @@ test("lifecycle matches explicit additions, duplicates and removals; once remain
  target.removeEventListener("test",cb);assert.equal(stop.checkpoint().listenerOpen,0);
  target.addEventListener("once",cb,{once:true});assert.equal(stop.checkpoint().listenerUncertain,1);target.removeEventListener("once",cb);
  }finally{stop();}assert.equal(EventTarget.prototype.addEventListener,before);
+});
+
+test("floor guide confirms actual hidden counts, baseline/hidden scroll, real generation and restoration",()=>{
+ let clock=0,done=0,auto=false;const chat=Array.from({length:6},()=>({is_system:false}));const ctx={chatId:"private",characterId:1,chat};
+ const listeners=new Map(),doc={addEventListener:(k,f)=>listeners.set(k,f),removeEventListener:k=>listeners.delete(k),
+ querySelector:s=>s.includes("count")?{value:"2"}:{checked:auto},querySelectorAll:()=>[],getElementsByTagName:()=>[],styleSheets:[]};
+ const g=createBehaviorGuide({win:{document:doc},context:()=>ctx,own:()=>false,virtual:()=>({enabled:false}),scene:"floor-hide",type:"floor-hide",initial:{},target:6,elapsed:()=>clock,deadline(){},complete(){done++},issues:[]});
+ g.mount();assert.equal(g.confirm(),true);
+ const scroll=()=>{g.signal("scroll");clock+=600;g.signal("scroll");assert.equal(g.confirm(),true);};
+ const action=(selector,kind="click")=>{listeners.get(kind)({type:kind,target:{closest:s=>s===selector?{checked:auto}:null}});clock+=16;g.frameGap(16);clock+=16;g.frameGap(16);};
+ scroll();action("[data-quick-hide-submit]");assert.equal(g.confirm(),false);
+ chat.slice(0,4).forEach(m=>m.is_system=true);assert.equal(g.confirm(),true);scroll();
+ auto=true;action("[data-quick-hide-auto]","change");assert.equal(g.confirm(),true);assert.equal(g.confirm(),false);
+ g.signal("generation",{active:{startMs:clock}});clock+=100;
+ chat.push({is_system:false});chat[4].is_system=true;g.signal("generation",{active:null,completed:1,lastStatus:"completed"});assert.equal(g.confirm(),true);
+ auto=false;action("[data-quick-hide-auto]","change");assert.equal(g.confirm(),true);action("[data-chat-action-submit]");chat.forEach(m=>m.is_system=false);assert.equal(g.confirm(),true);
+ clock+=801;assert.equal(g.confirm(),true);assert.equal(done,1);
+ const r=g.finish({},clock,"complete");assert.equal(r.behavior.steps.length,9);assert.ok(r.windows.some(w=>w.kind==="unhidden-scroll"));assert.ok(r.windows.some(w=>w.kind==="hidden-scroll"));assert.ok(!JSON.stringify(r).includes("private"));g.dispose();
 });
