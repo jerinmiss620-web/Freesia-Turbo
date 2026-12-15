@@ -474,7 +474,7 @@ function maskDeferredCallbackBodies(code) {
     if (body) masked = maskCodeRange(masked, match.index, openBrace + body.length);
   }
 
-  const deferredCallRe = /(?:\b[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)?(eventOn|addListener|on|once|makeFirst|makeLast|subscribe)\s*\(/g;
+  const deferredCallRe = /(?:\b[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)?(eventOn|addEventListener|addListener|on|once|makeFirst|makeLast|subscribe)\s*\(/g;
   const calls = Array.from(masked.matchAll(deferredCallRe));
   for (let i = calls.length - 1; i >= 0; i--) {
     const match = calls[i];
