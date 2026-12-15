@@ -182,6 +182,7 @@ export function summarize(run) {
     s?.restoreMode, s?.startSource, !!s?.stages.some(t=>t.name==="core.startup-performance-sampler.start"),
     !!r, !!page.longtask, !!page.longFrame, !!page.interaction, run.control]);
   const reasons=[];
+  if(page.lifecycle) reasons.push("lifecycle-probe-enabled");
   if (!e.workload?.deviceId) reasons.push("missing-device-id");
   if (!e.workload?.taskId) reasons.push("missing-workload-id");
   if (e.hostVersionStatus!=="available") reasons.push("missing-host-version");

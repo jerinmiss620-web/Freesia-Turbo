@@ -2,6 +2,7 @@ import {createGuide,hints,panels,timed,controls,standard,comparisonStages,compar
 import {chatSnapshot} from "./tle-chat.js";
 import { SCENES, round, versionSnapshot, startupReport, runtimeReport, summarize, compareGroups, compareVariants, compareCohorts } from "./tle-report.js";
 import { startProbe } from "./tle-probe.js";
+import { startLifecycleProbe } from "./tle-lifecycle-probe.js";
 import { generationConsistency, quality } from "./tle-metrics.js";
 import { buildTimeline, reportSections } from "./tle-analysis.js";
 import { environmentSnapshot } from "./tle-environment.js";
@@ -19,6 +20,7 @@ const messages = {
   "missing-cache":"未选择缓存条件", "missing-virtualization":"虚拟化状态未知","changed-virtualization":"虚拟化开关发生变化",
   "missing-host-version":"宿主版本未知","missing-tle-version":"TLE 版本或通道不完整","missing-chat-size":"聊天规模未知",
   "missing-device-id":"未填设备代号","missing-workload-id":"未填任务代号","missing-resource-scale":"未选资源规模",
+  "lifecycle-probe-enabled":"生命周期深度归因单独统计，不参加常规对照",
   "mixed-workload":"混入其他聊天操作","insufficient-scroll":"连续滚动不足","missing-window":"缺少有效窗口","changed-chat-size":"聊天规模变化",
   "probe-failed":"部分探针采集失败", "legacy-schema":"旧版报告，保留原始口径",
   "generation-mismatch":"Host 与 Core 生成统计不一致", "detail-overflow":"明细或交互身份超出容量",
@@ -110,6 +112,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         "actions 分别记录可见、后续帧、DOM 变化、静默和关闭。dataReady 未接入时为空，DOM 静默不代表数据完成。",
         "事件时间为本次采样相对时间。CHAT_CHANGED 为收到通知的时刻。Event Timing 仅记录浏览器提供的慢事件。",
         "页面明细有界 Top-K，保留最慢、阻塞、强制布局及首尾；累计统计独立保留。Core 侧已丢弃的数据不能恢复。未知来源不归 TLE。",
+        "page.lifecycle 仅覆盖主动窗口内的注册与取消，不是历史实例清单或回调计时；开启后不参加常规性能对照。",
         "分组只按可观测条件。排除有提示的轮次，少于 20 个有效值省略 P95。缓存模式只反映功能包恢复路径。",
       ]};
   }
@@ -403,6 +406,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     try {s.unsubscribe?.();} catch {s.issues.push("probe-failed");}
     win.removeEventListener("pagehide",s.exit);
     const end=now();
+    let lifecycle=null;
+    try {lifecycle=s.lifecycleStop?.()??null;} catch {s.issues.push("probe-failed");}
     const measured=s.freeze?.(end);
     const raw=releaseSampler(s);
     if (reason==="discard" || destroyed) {
@@ -414,6 +419,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     if (!measured) { feedback="已停止 · 展开重试";update(feedback);return; }
     try {
       const {page,events}=measured;
+      if(lifecycle) page.lifecycle=lifecycle;
       const reportAt=now();
       const {scene,issues}=s, startup=isStartup(scene);
       const current=win[CORE];
@@ -546,7 +552,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const goal=restoredGoal || (!wizard && (scene==="chat" || panels.has(scene)) ? Number($("goal").value)||1 : 1);
     const cohort=wizard?.mode==="comparison"?currentCohort():null;
     const s=session={scene,control,seconds,workload,goal,comparisonCohort:cohort,
-      issues:[],exit:()=>finish("discard"),core:win[CORE],epoch:Date.now(),uiMs:0};
+      issues:[],exit:()=>finish("discard"),core:win[CORE],epoch:Date.now(),uiMs:0,
+      lifecycleDeep:!wizard && !startup && ["daily","longevity"].includes(scene) && $("lifecycle")?.checked===true};
     feedback="";
     win.addEventListener("pagehide",s.exit,{once:true});
     const elapsed=()=>now()-s.start;
@@ -579,6 +586,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         s.guide=createGuide({scene,initial,target:workload.targetFloors||1800,goal,control,elapsed,issues:s.issues,
           deadline:phase=>{win.clearTimeout(s.complete);deadline(phase);},complete});
         s.freeze=startProbe({win,context,own,start:s.start,daily:!startup,guide:s.guide,virtual});
+        if(s.lifecycleDeep) s.lifecycleStop=startLifecycleProbe(win);
         if (!startup && !control) attachSampler(s);
         if (control && hasTle()) s.issues.push("tle-present");
         deadline(timed.has(scene)?"timed":"wait");
@@ -623,6 +631,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         (hints[id]||"")+"。"+mode+"。点胶囊停止，展开可重试。";
     }
     $("control").disabled=!!session || !!wizard || armed || !canControl(id);
+    $("lifecycle").disabled=!!session || !!wizard || armed || !["daily","longevity"].includes(id);
   }
   function render() {
     const running=!!session;
@@ -727,6 +736,13 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
             const state=({open:"展开",closed:"收起",event:"",timeout:"超时",pending:"未完成"})[x.state];
             line(a,"+"+ms(x.offsetMs)+" · "+(SCENES[x.kind] || x.kind)+" "+state+" · 下一帧 "+ms(x.nextFrameMs)+" · 状态变化 "+ms(x.transitionMs)+(x.panelEnd==="quiet"?" · 最后变动 "+ms(x.lastPanelChangeMs):""));
           }
+        }
+        if(latest.page?.lifecycle) {
+          const p=latest.page.lifecycle,b=block("生命周期深度归因 · 仅采样窗口");
+          line(b,"历史实例、回调耗时、其他 realm 未覆盖；定时器仅统计注册与显式取消。");
+          for(const x of p.api||[]) line(b,x.kind+" · "+x.status);
+          for(const x of p.details||[]) line(b,x.kind+" · "+(x.extensionId||x.sourceId)+" · 创建 "+x.created+" · observe "+x.observeCalls+" · disconnect "+x.disconnectCalls+" · 调度 "+x.scheduled+" · 取消 "+x.cancelCalls+" · 匹配取消 "+x.matchedCancels+" · 未匹配取消的间隔器 "+x.openAtStop);
+          line(b,"归因计时开销 "+ms(p.hookMs)+" · 超出记录上限 "+p.overflow+" · 未提取来源 "+p.sourceOverflow);
         }
         if (r) {
           const caps=block("Observer 与调度器能力");
@@ -852,6 +868,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         <select data-lab="cache" aria-label="缓存条件"><option value="unknown">缓存条件未知</option><option value="cold">冷启动</option><option value="warm" selected>热缓存</option><option value="repeat">重复打开</option></select>
       </div>
       <label style="display:flex;align-items:center;gap:5px"><input data-lab="control" type="checkbox">单组纯酒馆模式：已完全关闭 TLE</label>
+      <label style="display:flex;align-items:center;gap:5px"><input data-lab="lifecycle" type="checkbox">生命周期深度归因（仅日常综合 / 长时间运行）</label>
+      <div class="lt-sub-status">临时记录 Observer 和调度器注册/取消；不包裹回调、不盘点历史实例、不参与常规对照，停止后恢复。</div>
       <div class="lt-sub-status">设备及任务代号自动生成，可修改；默认热缓存（如实际不同，请先修改）。三组保持相同缓存及虚拟化设置。TLE 专属面板仅在标准检测中采样。</div>
       <div class="lt-row">
         <button class="lt-btn" data-lab="reload" type="button">记录下次刷新</button>
