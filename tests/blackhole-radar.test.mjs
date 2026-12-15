@@ -90,7 +90,7 @@ test("inline function callbacks on immediate array methods are traced", () => {
     "  records.forEach(function(record) { processRecord(record); });",
     "});",
     "observer.observe(document.documentElement, { subtree: true, childList: true });",
-  ].join("\\n");
+  ].join("\n");
   const result = analyzeMutationObservers(source);
   assert.ok(result.instances[0].calledNames.includes("processRecord"));
   assert.ok(result.instances[0].calledNames.includes("normalizeRecord"));
