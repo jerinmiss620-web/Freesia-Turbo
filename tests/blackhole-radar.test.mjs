@@ -5,6 +5,7 @@ import { analyzeMutationObservers, verifyHotPathEvidence } from "../modules/blac
 
 const hiddenMultiEntryFixture = [
   ";(() => { function render() { checkbox(); } function checkbox() { return true; } })();",
+  ";(() => {",
   "const host = window.parent;",
   "const doc = host.document;",
   "const listId = \"completion_prompt_manager_list\";",
@@ -58,6 +59,7 @@ const hiddenMultiEntryFixture = [
   ";(async () => { await importHost(\"/scripts/openai.js\"); })();",
   ";(() => { if (doc.body) mount(); })();",
   ";(async () => { cleanup(); })();",
+  "})();",
 ].join("\n");
 
 test("indirect callbacks reveal the full-page Observer work chain", () => {
