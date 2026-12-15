@@ -210,7 +210,11 @@ test("pure ST guide excludes TLE-only panels and validates all three comparison 
   assert.equal(verifyComparisonCohort(pure,{health:"no-core",version:null},false).verification,"verified");
   assert.equal(verifyComparisonCohort(pure,{health:"no-core",version:null},true).verification,"mismatch");
   assert.equal(verifyComparisonCohort(stable,{health:"ready",version:"0.3.475",channel:"stable"},false).verification,"verified");
-  assert.equal(verifyComparisonCohort(stable,{health:"ready",version:"0.3.474",channel:"stable"},false).verification,"mismatch");
+  assert.equal(verifyComparisonCohort(stable,{health:"ready",version:"0.3.485",channel:"stable"},false).verification,"verified");
+  const locked={...stable,expectedCoreVersion:"0.3.485"};
+  assert.equal(verifyComparisonCohort(locked,{health:"ready",version:"0.3.485",channel:"stable"},false).verification,"verified");
+  assert.equal(verifyComparisonCohort(locked,{health:"ready",version:"0.3.486",channel:"stable"},false).verification,"mismatch");
+  assert.equal(verifyComparisonCohort(stable,{health:"ready",version:"0.3.485",channel:"test"},false).verification,"mismatch");
   assert.equal(verifyComparisonCohort(test,{health:"ready",version:"0.3.479",channel:"test"},false).verification,"verified");
   assert.equal(verifyComparisonCohort(test,{health:"ready",version:"0.3.479",channel:"stable"},false).verification,"mismatch");
 });

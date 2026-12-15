@@ -28,7 +28,7 @@ export const comparisonStages=Object.freeze(["reload","idle","roundtrip","scroll
 export const standard=control=>control?[...comparisonStages]:[...comparisonStages,"hub","characters","worldbooks"];
 export const comparisonCohorts=Object.freeze([
   {id:"pure-st",label:"纯酒馆 ST",control:true,expectedCoreVersion:null,expectedChannel:null},
-  {id:"stable-0475",label:"Stable 0.3.475",control:false,expectedCoreVersion:"0.3.475",expectedChannel:"stable"},
+  {id:"stable-current",label:"Stable 当前 Core",control:false,expectedCoreVersion:null,expectedChannel:"stable"},
   {id:"test-latest",label:"Test 最新 Core",control:false,expectedCoreVersion:null,expectedChannel:"test"},
 ]);
 export function verifyComparisonCohort(cohort,snapshot,tlePresent) {
@@ -40,13 +40,11 @@ export function verifyComparisonCohort(cohort,snapshot,tlePresent) {
   }
   if(snapshot.health!=="ready" || !snapshot.version)
     return {verification:"mismatch",reason:"core-not-ready"};
-  if(cohort.id==="stable-0475") {
-    const ok=snapshot.version==="0.3.475" && channel==="stable";
-    return {verification:ok?"verified":"mismatch",reason:ok?null:"stable-version-mismatch"};
-  }
-  if(cohort.id==="test-latest") {
-    const ok=channel==="test" && snapshot.version!=="0.3.475";
-    return {verification:ok?"verified":"mismatch",reason:ok?null:"test-channel-mismatch"};
+  if(["stable-current","stable-0475","test-latest"].includes(cohort.id)) {
+    const expectedChannel=cohort.expectedChannel || (cohort.id==="test-latest"?"test":"stable");
+    const expectedVersion=cohort.expectedCoreVersion || (cohort.id==="stable-0475"?"0.3.475":null);
+    const ok=channel===expectedChannel && (!expectedVersion || snapshot.version===expectedVersion);
+    return {verification:ok?"verified":"mismatch",reason:ok?null:"channel-or-version-mismatch"};
   }
   return {verification:"mismatch",reason:"unknown-cohort"};
 }

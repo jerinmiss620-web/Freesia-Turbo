@@ -128,7 +128,13 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     changed();
   }
   let wizard=null, lastRun=null, feedback="", reservation=null, armTimer=null;
-  const currentCohort=()=>wizard?.mode==="comparison"?comparisonCohorts[wizard.cohortIndex]:null;
+  const currentCohort=()=>{
+    if(wizard?.mode!=="comparison") return null;
+    const cohort=comparisonCohorts[wizard.cohortIndex];
+    if(!cohort) return null;
+    const locked=wizard.coreLocks?.[cohort.id];
+    return locked?{...cohort,expectedCoreVersion:locked,label:(cohort.expectedChannel==="stable"?"Stable ":"Test ")+locked}:cohort;
+  };
   const stageList=()=>wizard?(wizard.mode==="comparison"?comparisonStages:standard(wizard.control)):[];
   const stage=()=>wizard&&!wizard.awaitingCohort?stageList()[wizard.index]||null:null;
   const prefix=()=>{
@@ -231,16 +237,16 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       update("目标是 "+cohort.label+"，当前 Loader 通道为 "+(snapshot.channel||"未知")+"。请先手动切换通道。");
       return false;
     }
-    if(scene!=="reload") {
-      if(snapshot.health!=="ready") {update("TLE Core 尚未 Ready，请先完成刷新启动。");return false;}
-      if(cohort.id==="stable-0475" && snapshot.version!=="0.3.475") {
-        update("当前 Core 是 "+(snapshot.version||"未知版本")+"，目标必须是 Stable 0.3.475。请切换版本后重试。");
-        return false;
-      }
-      if(cohort.id==="test-latest" && (!snapshot.version || snapshot.version==="0.3.475")) {
-        update("当前不是可验证的最新 Test Core，请先更新到 Test 通道最新版本。");
-        return false;
-      }
+    if(snapshot.health!=="ready" || !snapshot.version) {
+      update("TLE Core 尚未 Ready 或版本未知，请等待当前 Core 就绪后重试。");return false;
+    }
+    if(cohort.expectedCoreVersion && snapshot.version!==cohort.expectedCoreVersion) {
+      update("本组已锁定 Core "+cohort.expectedCoreVersion+"，当前为 "+snapshot.version+"。请恢复原版本，或退出后新建对照。");
+      return false;
+    }
+    if(!cohort.expectedCoreVersion) {
+      (wizard.coreLocks??={})[cohort.id]=snapshot.version;
+      saveWizard();
     }
     return true;
   }
@@ -266,7 +272,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const env=contextState(win,context,settings,version,workload);
     if(typeof env.boosts?.vlist!=="boolean") {update("当前无法读取虚拟化开关状态，暂不能建立严格对照。");return;}
     wizard={mode:"comparison",index:0,cohortIndex:0,workload,batch:"compare-"+Date.now(),
-      skipped:[],completed:[],awaitingCohort:false,done:false};
+      skipped:[],completed:[],coreLocks:{},awaitingCohort:false,done:false};
     feedback="";
     saveWizard();
     startStage();
@@ -379,6 +385,11 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       const after=versionSnapshot(live());
       const envAfter=contextState(win,context,settings,version,s.workload);
       const runtime=runtimeReport(raw);
+      if(s.comparisonCohort && !s.comparisonCohort.control && !s.comparisonCohort.expectedCoreVersion &&
+          verifyComparisonCohort(s.comparisonCohort,after,hasTle()).verification==="verified" && wizard) {
+        (wizard.coreLocks??={})[s.comparisonCohort.id]=after.version;
+        s.comparisonCohort=currentCohort();saveWizard();
+      }
       const comparisonCheck=s.comparisonCohort?
         verifyComparisonCohort(s.comparisonCohort,after,hasTle()):null;
       if(comparisonCheck && comparisonCheck.verification!=="verified" && !issues.includes("comparison-mismatch"))
@@ -561,7 +572,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     if(wizard?.mode==="comparison" && wizard.awaitingCohort) {
       const cohort=currentCohort();
       const action=cohort?.id==="pure-st"?"关闭 Bootstrap、Loader 和 TLE Core，保持加速侠运行":
-        cohort?.id==="stable-0475"?"手动切换 Stable 通道，并确认目标 Core 为 0.3.475":
+        cohort?.id==="stable-current"?"手动切换 Stable 通道，确认当前 Core 就绪（本组自动锁定版本）":
         "手动切换 Test 通道，并更新到当前最新 Test Core";
       $("instruction").textContent=prefix()+"上一组已结束。现在请"+action+
         "。保持同一聊天、设备、任务代号、缓存和虚拟化设置；完成后点击「我已切换环境，开始下一组」。不会自动改动更新通道。";
@@ -569,7 +580,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       const cohort=currentCohort();
       const boundary=cohort?.control?
         "预约刷新前，请手动关闭 Bootstrap、Loader 和 TLE Core；刷新后若仍检测到残留会拒绝采样。本组只等待酒馆 APP_READY，不要求也不检查 Core Ready。":
-        "本组必须确认目标 Loader 通道及 Core Ready；版本不符的样本会被标记并排除比较。";
+        "本组确认目标 Loader 通道及 Core Ready，锁定实际 Core 版本；版本变化的样本会被排除。";
       $("instruction").textContent=prefix()+hints[id]+"。"+boundary+
         "。三组共用相同场景：刷新、静置、"+target+" 楼开关回合、滚动、真实生成。按胶囊提示操作。";
     } else {
@@ -709,13 +720,13 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       const cohortComparisons=compareCohorts(records.map(x=>x.summary));
       const tri=block("三组对照结果 · "+cohortComparisons.length+" 个匹配场景");
       line(tri,"仅纳入环境核验通过、设备与负载条件一致的样本。每组样本数单独显示；单次数据只作观察。纯 ST 的 APP_READY 与 TLE 的 Core Ready 起止边界不同，分别展示，不计算跨边界差值。");
-      const cohortLabels={"pure-st":"纯酒馆 ST","stable-0475":"Stable 0.3.475","test-latest":"Test 最新 Core"};
+      const cohortLabels={"pure-st":"纯酒馆 ST","stable-current":"Stable","test-latest":"Test 最新 Core"};
       const metricLabels={longTaskMsPerSec:"每秒长任务",maxLongTaskMs:"最长长任务",longFrameMsPerSec:"每秒长帧",
         maxLongFrameMs:"最长长帧",blockingMsPerSec:"每秒阻塞",maxFrameGapMs:"最大帧间隔",
         roundtripFrameMs:"长聊天开关回合",scrollSpanMs:"长聊天滚动",generationActiveMs:"真实生成耗时",firstStreamMs:"首个流式事件"};
       for(const comparison of cohortComparisons) {
         line(tri,SCENES[comparison.scene]+" · "+(comparison.complete?"三组齐全":"缺少 "+comparison.missing.map(x=>cohortLabels[x]).join("、")));
-        for(const id of ["pure-st","stable-0475","test-latest"]) {
+        for(const id of ["pure-st","stable-current","test-latest"]) {
           const cohort=comparison.cohorts[id];if(!cohort) continue;
           line(tri,cohortLabels[id]+" · "+cohort.n+" 轮 · "+(cohort.version||"Core 未提供"));
           if(comparison.scene==="reload") {
@@ -773,7 +784,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         .lt-lab [data-lab=results] {max-height:38vh;overflow:auto;line-height:1.55;font-variant-numeric:tabular-nums}
       </style>
       <div class="lt-row"><span class="lt-section-label">TLE 专项诊断</span><span data-lab="count"></span></div>
-      <div class="lt-sub-status">三组对照：纯酒馆 ST → Stable 0.3.475 → Test 最新 Core。纯酒馆只等待 APP_READY，不要求 Core Ready；TLE 两组等待 Core Ready。手动切换环境，不会自动修改 Loader。</div>
+      <div class="lt-sub-status">三组对照：纯酒馆 ST → Stable 当前 Core → Test 最新 Core。纯酒馆只等待 APP_READY，不要求 Core Ready；TLE 两组等待 Core Ready。手动切换环境，不会自动修改 Loader。</div>
       <div class="lt-row">
         <button class="lt-btn primary" data-lab="compare" type="button">开始三组对照</button>
         <button class="lt-btn" data-lab="standard" type="button">开始标准检测</button>
@@ -783,6 +794,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         <button class="lt-btn" data-lab="exit" type="button">退出向导</button>
         <label>目标楼层 <input class="lt-input" data-lab="target" type="number" min="1" max="1000000" value="1800"></label>
       </div>
+      <div class="lt-sub-status" role="status" data-lab="status"></div>
       <div class="lt-sub-status" data-lab="instruction"></div>
       <div class="lt-row">
         <select data-lab="scene" aria-label="使用场景"></select>
@@ -808,7 +820,6 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         <button class="lt-btn" data-lab="reload" type="button">记录下次刷新</button>
         <button class="lt-btn" data-lab="enable" type="button">记录重新启用</button>
       </div>
-      <div class="lt-sub-status" role="status" data-lab="status"></div>
       <div data-lab="results"></div>
       <div class="lt-row">
         <button class="lt-btn primary" data-lab="download" type="button">导出专项 JSON</button>
@@ -820,7 +831,10 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     }
     restoreInputs(wizard?.workload||session?.workload||lastRun?.workload,
       currentCohort()?.control??wizard?.control??session?.control??lastRun?.control??false);
-    $("compare").onclick=startComparison;
+    $("compare").onclick=()=>{
+      try {startComparison();}
+      catch(error) {update("三组对照启动异常："+(error?.message||String(error)));win.console?.error?.("[Freesia Turbo] comparison start",error);}
+    };
     $("standard").onclick=()=>{
       if(busy() || armed || session || wizard) {update("请先结束当前采样。");return;}
       if($("control").checked && hasTle()) {update("请先手动关闭 TLE。");return;}

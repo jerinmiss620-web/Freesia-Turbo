@@ -230,11 +230,12 @@ export function compareGroups(rows) {
 }
 
 export function compareCohorts(rows) {
-  const order=["pure-st","stable-0475","test-latest"];
+  const order=["pure-st","stable-current","test-latest"];
   const buckets=new Map();
   for(const row of rows) {
+    const cohortId=row.comparisonCohort==="stable-0475"?"stable-current":row.comparisonCohort;
     if(!row.comparisonEligible || row.comparisonPlan!=="three-way-v1" ||
-       row.comparisonVerified!=="verified" || !order.includes(row.comparisonCohort)) continue;
+       row.comparisonVerified!=="verified" || !order.includes(cohortId)) continue;
     let tuple;
     try { tuple=JSON.parse(row.group); } catch { continue; }
     if(!Array.isArray(tuple) || tuple.length<12 || !tuple[2] || typeof tuple[2]!=="object") continue;
@@ -246,10 +247,24 @@ export function compareCohorts(rows) {
     const key=JSON.stringify(canonical([tuple[0],tuple[1],conditions,tuple[9],tuple[10],tuple[11]]));
     if(!buckets.has(key)) buckets.set(key,{scene:tuple[0],conditions,cohorts:{}});
     const bucket=buckets.get(key);
-    (bucket.cohorts[row.comparisonCohort]??=[]).push(row);
+    (bucket.cohorts[cohortId]??=[]).push(row);
   }
   const output=[];
-  for(const bucket of buckets.values()) {
+  // Distinct Core/Loader fingerprints must never share a cohort median.
+  const partitions=items=>{
+    const groups=new Map();
+    for(const row of items||[]) {
+      const fingerprint=JSON.parse(row.group)[3]||{};
+      const key=JSON.stringify(canonical(fingerprint));
+      if(!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push(row);
+    }
+    return groups.size?[...groups.values()]:[[]];
+  };
+  for(const base of buckets.values()) {
+   for(const stable of partitions(base.cohorts["stable-current"])) {
+    for(const test of partitions(base.cohorts["test-latest"])) {
+    const bucket={...base,cohorts:{"pure-st":base.cohorts["pure-st"],"stable-current":stable,"test-latest":test}};
     const present=order.filter(id=>bucket.cohorts[id]?.length);
     if(present.length<2) continue;
     const cohorts={};
@@ -277,11 +292,13 @@ export function compareCohorts(rows) {
       }
       deltas[key]={before:beforeId,after:afterId,metrics};
     };
-    addDelta("stable-vs-pure-st","pure-st","stable-0475");
+    addDelta("stable-vs-pure-st","pure-st","stable-current");
     addDelta("test-vs-pure-st","pure-st","test-latest");
-    addDelta("test-vs-stable","stable-0475","test-latest");
+    addDelta("test-vs-stable","stable-current","test-latest");
     output.push({scene:bucket.scene,conditions:bucket.conditions,cohorts,
       complete:order.every(id=>!!cohorts[id]),missing:order.filter(id=>!cohorts[id]),deltas});
+    }
+   }
   }
   return output;
 }
