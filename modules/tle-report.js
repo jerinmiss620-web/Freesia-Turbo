@@ -39,6 +39,13 @@ export function startupReport(raw) {
     ...ids(raw, "coreVersion startSource loaderCompletionStatus"),
     ...fields(raw, "loaderToCoreEntryMs coreToReadyMs totalToCoreReadyMs loaderStartupTotalMs postCoreReadyLoaderMs"),
     loader: ids(raw.loader,"version channel"),
+    buildIdentity: raw.buildIdentity ? {
+      bundleSha256:/^[a-f0-9]{64}$/.test(raw.buildIdentity.bundleSha256||"")?raw.buildIdentity.bundleSha256:null,
+      loaderSha256:/^[a-f0-9]{64}$/.test(raw.buildIdentity.loaderSha256||"")?raw.buildIdentity.loaderSha256:null,
+      loaderSourceCommit:/^[a-f0-9]{40}$/.test(raw.buildIdentity.loaderSourceCommit||"")?raw.buildIdentity.loaderSourceCommit:null,
+      ...ids(raw.buildIdentity,"bundleVersion source format"), revision:Number.isSafeInteger(raw.buildIdentity.revision)?raw.buildIdentity.revision:null,
+    } : null,
+    allEnabledPackagesReadyMs:round(raw.allEnabledPackagesReadyMs),
     // A blocking update does not prove this is a first install.
     restoreMode: has("core.packages.update") ? "blocking-update" :
       has("core.packages.update.background") ? "local-ready" : "unknown",
@@ -102,7 +109,7 @@ export function summarize(run) {
   const rate = v => Number.isFinite(v) && seconds > 0 ? round(v / seconds) : null;
   const opens=events.actions.filter(x=>x.kind===scene && x.state==="open");
   const metrics = {
-    coreReadyMs: s?.totalToCoreReadyMs ?? null, restoreMs: s?.restoreMs ?? null,
+    coreReadyMs: s?.totalToCoreReadyMs ?? null, allEnabledPackagesReadyMs: s?.allEnabledPackagesReadyMs ?? null, restoreMs: s?.restoreMs ?? null,
     yieldWaitMs: s?.yieldWaitMs ?? null,
     longTaskMsPerSec: rate(page.longtask?.totalMs), maxLongTaskMs: page.longtask?.maxMs ?? null,
     longFrameMsPerSec: rate(page.longFrame?.totalMs), maxLongFrameMs: page.longFrame?.maxMs ?? null,
@@ -180,9 +187,14 @@ export function summarize(run) {
   }
   const group = JSON.stringify([scene, run.requestedSeconds, conditions, after, before?.version,
     s?.restoreMode, s?.startSource, !!s?.stages.some(t=>t.name==="core.startup-performance-sampler.start"),
-    !!r, !!page.longtask, !!page.longFrame, !!page.interaction, run.control]);
+    !!r, !!page.longtask, !!page.longFrame, !!page.interaction, run.control,
+    s?.buildIdentity?.bundleSha256??null,s?.buildIdentity?.loaderSha256??null,s?.buildIdentity?.revision??null]);
   const reasons=[];
   if(page.lifecycle) reasons.push("lifecycle-probe-enabled");
+  const patch=/^2\.0\.(\d+)$/.exec(String(after.loader||""));
+  if(s && after.channel==="stable" && patch && Number(patch[1])>=11 &&
+      (!s.buildIdentity?.bundleSha256 || !s.buildIdentity?.loaderSha256 || s.buildIdentity.revision==null))
+    reasons.push("missing-build-identity");
   if (!e.workload?.deviceId) reasons.push("missing-device-id");
   if (!e.workload?.taskId) reasons.push("missing-workload-id");
   if (e.hostVersionStatus!=="available") reasons.push("missing-host-version");
