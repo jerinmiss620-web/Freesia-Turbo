@@ -24,7 +24,7 @@ const hiddenMultiEntryFixture = [
   "}",
   "function schedule() { if (!frame) frame = host.requestAnimationFrame(render); }",
   "function clearView() { for (const header of headers) header.remove(); headers.clear(); }",
-  "function addHeader(group) { const header = doc.createElement(\"li\"); function toggle() { save(); } header.addEventListener(\"click\", toggle); header.addEventListener(\"dblclick\", () => save()); group.items[0].row.before(header); headers.add(header); }",
+  "function addHeader(group) { const header = doc.createElement(\"li\"); function toggle() { save(); } header.addEventListener(\"click\", toggle); header.addEventListener(\"dblclick\", () => save()); eventOn(\"CHAT_CHANGED\", () => save()); group.items[0].row.before(header); headers.add(header); }",
   "function save() { return JSON.stringify(runs); }",
   "function readItems() { return [...list.children].filter(row => row.matches(\"li[data-pm-identifier]\")); }",
   "function buildGroups(items) { return items.map(item => ({ items: [item] })); }",
