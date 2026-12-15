@@ -1623,13 +1623,19 @@ export function buildExecutionState({
   runtimeConfirmed = false,
 } = {}) {
   const subModulesDeclared = Array.isArray(bundleInfo?.subLabels) ? bundleInfo.subLabels.slice() : [];
-  const isCompositeScript = Boolean(bundleInfo?.isMultiBundle || subModulesDeclared.length >= 2);
+  const independentIifeCount = Math.max(0, Number(bundleInfo?.iifeCount) || 0);
+  const isCompositeScript = Boolean(bundleInfo?.isMultiBundle || subModulesDeclared.length >= 2 || independentIifeCount >= 2);
+  const compositeParts = [];
+  if (subModulesDeclared.length > 0) compositeParts.push(subModulesDeclared.length + " 个已命名子模块");
+  if (independentIifeCount >= 2) compositeParts.push(independentIifeCount + " 个独立 IIFE 入口");
+  const compositeDescription = compositeParts.join("、") || "多个子模块/入口";
 
   if (!hostEnabled && isParentInvocableSubmodule) {
     return {
       hostEnabled: false,
       isCompositeScript,
       subModulesDeclared,
+      independentIifeCount,
       subModuleLoaded: "unknown",
       subModuleExecuted: "unknown",
       subModuleRunning: "unknown",
@@ -1647,6 +1653,7 @@ export function buildExecutionState({
       hostEnabled: false,
       isCompositeScript,
       subModulesDeclared,
+      independentIifeCount,
       subModuleLoaded: "no",
       subModuleExecuted: "no",
       subModuleRunning: "no",
@@ -1664,6 +1671,7 @@ export function buildExecutionState({
       hostEnabled: true,
       isCompositeScript: true,
       subModulesDeclared,
+      independentIifeCount,
       subModuleLoaded: runtimeConfirmed ? "yes" : "unknown",
       subModuleExecuted: runtimeConfirmed ? "yes" : "unknown",
       subModuleRunning: runtimeConfirmed ? "yes" : "unknown",
@@ -1671,7 +1679,7 @@ export function buildExecutionState({
       parentModMark: "",
       statusCode: "host_enabled",
       statusLabel: EXECUTION_STATUS_MAP.host_enabled.label,
-      statusDetail: `宿主脚本处于启用状态；源码内声明了 ${subModulesDeclared.length || "多个"} 个子模块/入口（${EXECUTION_STATUS_MAP.submodule_declared.label}），各子模块当前是否已加载或实际运行需进一步运行时确认。`,
+      statusDetail: "宿主脚本处于启用状态；检测到 " + compositeDescription + "（" + EXECUTION_STATUS_MAP.submodule_declared.label + "），各入口当前是否已加载或实际运行需进一步运行时确认。",
       isConfirmedRunning: true,
     };
   }
@@ -1680,6 +1688,7 @@ export function buildExecutionState({
     hostEnabled: true,
     isCompositeScript: false,
     subModulesDeclared: [],
+    independentIifeCount,
     subModuleLoaded: "not_applicable",
     subModuleExecuted: runtimeConfirmed ? "yes" : "unknown",
     subModuleRunning: runtimeConfirmed ? "yes" : "unknown",
@@ -1886,10 +1895,16 @@ export function classifyScriptRisks({
   const hasStealthDynamicLoader =
     /new\s+Function\s*\([^)]*sourceURL/i.test(targetText) &&
     /\/\*@bp-mod:/i.test(targetText);
+  const hasDynamicFunctionExecution = /(?:new\s+)?(?:[A-Za-z_$][\w$]*\s*\.\s*)?Function\s*\(/.test(targetText);
   if (hasStealthDynamicLoader) {
     secTags.push("绕过开关动态执行子脚本(new Function)");
     secScore += 3;
     secFacts.push("内置 new Function 加载器，具备直接读取并执行酒馆助手中界面开关为关闭状态子脚本源码的能力（属于安全及行为风险，不自动等同于性能 HIGH）");
+  } else if (hasDynamicFunctionExecution) {
+    secTags.push("动态 Function 代码执行");
+    secScore += 2;
+    secFacts.push("通过 host/window/global Function 构造函数动态创建代码；字符串函数体无法像普通函数一样完整展开，属于行为与静态分析覆盖提示，不直接计为主线程性能 HIGH");
+    unknownReasons.push("检测到动态 Function 代码执行，字符串函数体及其后续动态导入未必能被静态调用链完整覆盖");
   }
 
   if (executionState.canBeInvokedOnDemandByParent) {
