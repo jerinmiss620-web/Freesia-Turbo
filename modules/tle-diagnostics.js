@@ -328,8 +328,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     }
     if(skip) {
       if(armed) cancelArm();
+      const skipped=(currentCohort()?.id?currentCohort().id+":":"")+stage();
+      if(!wizard.skipped.includes(skipped)) wizard.skipped.push(skipped);
       if(session) finish("skipped");
-      wizard.skipped.push((currentCohort()?.id?currentCohort().id+":":"")+stage());
     }
     if(!wizard.done && !skip) {startStage();return;}
     const stages=stageList();
@@ -421,7 +422,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       return;
     }
     lastRun={scene:s.scene,seconds:s.seconds,workload:s.workload,control:s.control,goal:s.goal,behaviorType:s.behaviorType};
-    if(wizard) {wizard.done=true;saveWizard();}
+    if(wizard) {wizard.done=true;}
     if (!measured) { feedback="已停止 · 展开重试";update(feedback);return; }
     try {
       const {page,events}=measured;
@@ -474,6 +475,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         trace?.totalToCoreReadyMs!=null && Number.isFinite(origin) && origin<duration && origin+trace.totalToCoreReadyMs>0
           ?{start:Math.max(0,origin),end:Math.min(duration,origin+trace.totalToCoreReadyMs)}:null;
       const guide=s.guide.finish(events,duration,reason,startupWindow);
+      if(wizard?.mode==="behavior" && guide.count<guide.goal && !wizard.skipped.includes(stage())) wizard.skipped.push(stage());
+      if(wizard) saveWizard();
       if(guide.behavior){
         for(const row of guide.behavior.steps){
           const start=row.triggerOffsetMs,end=Number.isFinite(start)&&Number.isFinite(row.secondFrameMs)?start+row.secondFrameMs:null;
