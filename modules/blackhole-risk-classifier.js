@@ -750,7 +750,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
     const argsInner = parenBlock.length >= 2 ? parenBlock.slice(1, -1) : "";
     const args = splitTopLevelArgs(argsInner);
     const cbExpr = args[0] || "";
-    const resolved = resolveCallbackExpandedBody(cbExpr, fnMap, 2);
+    const resolved = resolveCallbackExpandedBody(cbExpr, fnMap, 4);
     const declEnd = openParenIdx + parenBlock.length;
     const enclosingFn = findEnclosingFunctionName(text, dm.index);
 
@@ -1364,7 +1364,7 @@ function resolveEventNames(eventExpression, fullText) {
   let m;
   while ((m = directRe.exec(expression)) !== null) found.add(m[1]);
 
-  const aliases = new Set((expression.match(/[A-Za-z_$][\\w$]*/g) || []).filter((x) => !known.includes(x)));
+  const aliases = new Set((expression.match(/[A-Za-z_$][\w$]*/g) || []).filter((x) => !known.includes(x)));
   for (const alias of aliases) {
     const escapedAlias = escapeRegex(alias);
     for (const eventName of known) {
@@ -1395,7 +1395,7 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
   const fnMap = extractFunctionDefinitionsMap(text);
   const subscriptions = [];
 
-  const subRe = /(?:\\beventOn|\\b[A-Za-z_$][\\w$]*\\s*(?:\\?\\.)?\\s*\\.\\s*(?:on|once|makeFirst|makeLast|addListener|addEventListener)|\\bsubscribe|(?:^|[^\\w.])on)\\s*\\(/g;
+  const subRe = /(?:\beventOn|\b[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*(?:on|once|makeFirst|makeLast|addListener|addEventListener)|\bsubscribe|(?:^|[^\w.])on)\s*\(/g;
   let m;
   while ((m = subRe.exec(text)) !== null) {
     const openParen = m.index + m[0].length - 1;
@@ -1408,7 +1408,7 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
 
     let eventsMatched = resolveEventNames(evArg, text);
 
-    if (eventsMatched.length === 0 && /(?:eventSource|\\b[A-Za-z_$][\\w$]*)\\s*\\.\\s*(?:on|once|makeFirst|makeLast)/.test(m[0])) {
+    if (eventsMatched.length === 0 && /(?:eventSource|\b[A-Za-z_$][\w$]*)\s*\.\s*(?:on|once|makeFirst|makeLast)/.test(m[0])) {
       const lookback = text.slice(Math.max(0, m.index - 320), m.index);
       eventsMatched.push(...resolveEventNames(lookback, text));
     }
@@ -1422,7 +1422,7 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
 
     if (eventsMatched.length === 0) continue;
 
-    const resolved = resolveCallbackExpandedBody(cbArg, fnMap, 2);
+    const resolved = resolveCallbackExpandedBody(cbArg, fnMap, 4);
     const code = resolved.combinedCode;
 
     const onDemandMatch = code.match(
