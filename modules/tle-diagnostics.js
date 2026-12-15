@@ -27,6 +27,8 @@ const messages = {
   "tle-present":"检测到 TLE 实例或界面", "comparison-mismatch":"当前环境与目标对照组不符，样本不参与三组比较", "incomplete-generation":"未观察到生成结束",
   "no-core":"未检测到 Core", "not-ready":"Core 未就绪", "inactive-package":"有功能包异常",
   "unknown-packages":"功能包状态未知", "host-change":"版本、开关或实例发生变化",
+  "pending-optional":"已启用可选功能包尚未就绪", "optional-timeout":"可选功能包未在采样期限内完成",
+  "missing-build-identity":"候选构建身份不完整",
   hidden:"页面进入后台", short:"提前结束", timeout:"等待超时", incomplete:"启动阶段不全",
   "no-signal":"未观察到对应操作", "external-sampler":"TLE 正在独立采样", "sampler-lost":"采样已被其他操作结束",
   "not-idle":"静置期间有操作", "unsettled":"未观察到面板状态变化", "no-probe":"当前环境无可用的长任务或长帧数据",
@@ -442,7 +444,14 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       }
       if (s.control) {
         if (hasTle() || current!==s.core) issues.push("tle-present");
-      } else if (after.health!=="ready") issues.push(after.health);
+      } else if (after.health!=="ready") issues.push(after.health==="pending-optional" && reason==="timeout" ? "optional-timeout" : after.health);
+      if (startup && trace && after.health==="ready") {
+        const enabled=after.packages.filter(p=>p.enabled===true);
+        const initEnds=enabled.map(p=>trace.stages.filter(t=>t.name==="runtime.package.init" && t.packageId===p.id && t.status==="success")
+          .map(t=>t.startOffsetMs+t.durationMs));
+        if(enabled.length && initEnds.every(x=>x.length) && Number.isFinite(trace.totalToCoreReadyMs))
+          trace.allEnabledPackagesReadyMs=round(Math.max(trace.totalToCoreReadyMs,...initEnds.flat()));
+      }
       if (page.hidden) issues.push("hidden");
       if (reason==="manual") issues.push("short");
       if (reason==="timeout") issues.push("timeout");
@@ -528,7 +537,12 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
           Promise.resolve(loader.ready).then(done,done);
         }
       }
-      if (s.loaderDone && now()-s.seen>=1200) { finish("complete"); return; }
+      if (s.loaderDone && now()-s.seen>=1200) {
+        const health=versionSnapshot(live()).health;
+        if (health==="pending-optional") {
+          if(!s.waitingOptional) {s.waitingOptional=true;s.guide.setPrompt("Core 已就绪，等待已启用的可选功能包完成");}
+        } else { finish("complete"); return; }
+      }
     }
     s.poll=win.setTimeout(()=>waitForCore(s),100);
   }
