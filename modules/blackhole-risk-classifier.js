@@ -336,10 +336,42 @@ function splitTopLevelArgs(argListInner) {
   return args;
 }
 
+function collectIifeScopeRanges(code) {
+  const source = String(code || "");
+  const ranges = [];
+  const patterns = [
+    /\(\s*(?:async\s*)?\(\s*\)\s*=>\s*\{/g,
+    /\(\s*(?:async\s+)?function\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{/g,
+  ];
+  for (const pattern of patterns) {
+    let match;
+    while ((match = pattern.exec(source)) !== null) {
+      const openBrace = match.index + match[0].lastIndexOf("{");
+      const body = extractBalancedSegment(source, openBrace, "{", "}", 120000);
+      if (!body) continue;
+      const bodyEnd = openBrace + body.length;
+      if (!/^\s*\)\s*\(/.test(source.slice(bodyEnd, bodyEnd + 24))) continue;
+      ranges.push({ start: match.index, end: bodyEnd });
+    }
+  }
+  return ranges;
+}
+
 function extractFunctionDefinitionsMap(code) {
   const map = new Map();
+  const iifeRanges = collectIifeScopeRanges(code);
+  map.scopeForPosition = (position) => {
+    if (!Number.isFinite(position)) return -1;
+    let best = null;
+    for (const range of iifeRanges) {
+      if (position < range.start || position >= range.end) continue;
+      if (!best || range.end - range.start < best.end - best.start) best = range;
+    }
+    return best ? iifeRanges.indexOf(best) : -1;
+  };
   const addDefinition = (name, definition) => {
     if (!map.has(name)) map.set(name, []);
+    definition.scopeId = map.scopeForPosition(definition.index);
     map.get(name).push(definition);
   };
   const fnDeclRe = /(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/g;
@@ -372,8 +404,13 @@ function extractFunctionDefinitionsMap(code) {
 function resolveFunctionDefinition(fnMap, name, position) {
   const value = fnMap.get(name);
   if (!value) return null;
-  const definitions = Array.isArray(value) ? value : [value];
+  let definitions = Array.isArray(value) ? value : [value];
   if (definitions.length <= 1 || !Number.isFinite(position)) return definitions[0] || null;
+  const callerScopeId = typeof fnMap.scopeForPosition === "function" ? fnMap.scopeForPosition(position) : -1;
+  if (callerScopeId >= 0) {
+    const sameScope = definitions.filter((definition) => definition.scopeId === callerScopeId);
+    if (sameScope.length > 0) definitions = sameScope;
+  }
   let best = null;
   let bestDistance = Infinity;
   for (const definition of definitions) {
