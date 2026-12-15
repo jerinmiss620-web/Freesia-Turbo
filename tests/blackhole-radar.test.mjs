@@ -81,6 +81,21 @@ test("indirect callbacks reveal the full-page Observer work chain", () => {
   assert.equal(result.overallRisk, "medium");
 });
 
+test("inline function callbacks on immediate array methods are traced", () => {
+  const source = [
+    "let observer;",
+    "function processRecord(record) { return normalizeRecord(record); }",
+    "function normalizeRecord(record) { return record.target; }",
+    "observer = new MutationObserver(function(records) {",
+    "  records.forEach(function(record) { processRecord(record); });",
+    "});",
+    "observer.observe(document.documentElement, { subtree: true, childList: true });",
+  ].join("\\n");
+  const result = analyzeMutationObservers(source);
+  assert.ok(result.instances[0].calledNames.includes("processRecord"));
+  assert.ok(result.instances[0].calledNames.includes("normalizeRecord"));
+});
+
 test("nested length loops in a global Observer callback are high risk", () => {
   const source = [
     "let observer;",
