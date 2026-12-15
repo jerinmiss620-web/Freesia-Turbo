@@ -260,17 +260,51 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     begin(scene,scene==="generation"?300:scene==="idle"?60:scene==="scroll"?30:90,
       wizard.workload,cohort?.control??wizard.control);
   }
+  const validCode=value=>/^[\w.:-]{1,40}$/.test(value||"");
+  const deviceKey="freesia.tle.device-id.v1";
+  function anonymousDeviceCode() {
+    let existing;
+    try {existing=win.localStorage?.getItem(deviceKey);} catch {}
+    if(validCode(existing)) return existing;
+    const suffix=win.crypto?.randomUUID?.().slice(0,8) || Math.random().toString(36).slice(2,10);
+    const code="device-"+suffix;
+    try {win.localStorage?.setItem(deviceKey,code);} catch {}
+    return code;
+  }
+  function prepareComparisonInputs() {
+    if(!root) return;
+    const device=$("device"), task=$("workload"), cache=$("cache");
+    device.value=String(device.value||"").trim() || anonymousDeviceCode();
+    task.value=String(task.value||"").trim() || "tle-"+Date.now().toString(36);
+    if(!cache.value) cache.value="warm";
+  }
+  function invalidField(key,message) {
+    update(message);
+    const field=$(key);
+    field.setAttribute?.("aria-invalid","true");
+    field.focus?.();
+    return false;
+  }
   function startComparison() {
-    if(busy() || armed || session || wizard) {update("请先结束当前采样。");return;}
-    const workload=readWorkload();
-    if(!/^[\w.:-]{1,40}$/.test(workload.deviceId||"") ||
-       !/^[\w.:-]{1,40}$/.test(workload.taskId||"") ||
-       !["cold","warm","repeat"].includes(workload.cache)) {
-      update("三组对照需要填写设备代号、任务代号，并选择缓存条件；不要填写聊天名称或正文。");
+    if(busy()) {update("测速归因正在采样，请先停止，再开始三组对照。");return;}
+    if(armed || session) {update("已有采样正在运行，已切回采样胶囊。");minimize();return;}
+    if(wizard?.mode==="comparison") {
+      if(wizard.awaitingCohort || wizard.done) {
+        update("已恢复上次三组向导；请选择「"+$("next").textContent+"」或「重试本项」，也可退出后重新开始。");
+      } else {
+        startStage();
+      }
       return;
     }
+    if(wizard) {update("标准检测向导尚未结束，请先退出向导。");return;}
+    prepareComparisonInputs();
+    const workload=readWorkload();
+    if(!validCode(workload.deviceId)) return invalidField("device","设备代号只允许英文字母、数字、点、下划线、冒号和连字符（1–40 位）。");
+    if(!validCode(workload.taskId)) return invalidField("workload","任务代号只允许英文字母、数字、点、下划线、冒号和连字符（1–40 位）。");
+    if(!["cold","warm","repeat"].includes(workload.cache)) return invalidField("cache","请选择缓存条件（冷启动、热缓存或重复打开），不能将未知缓存纳入严格对照。");
     const env=contextState(win,context,settings,version,workload);
     if(typeof env.boosts?.vlist!=="boolean") {update("当前无法读取虚拟化开关状态，暂不能建立严格对照。");return;}
+    for(const key of ["device","workload","cache"]) $(key).removeAttribute?.("aria-invalid");
     wizard={mode:"comparison",index:0,cohortIndex:0,workload,batch:"compare-"+Date.now(),
       skipped:[],completed:[],coreLocks:{},awaitingCohort:false,done:false};
     feedback="";
@@ -280,6 +314,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   function advance(skip=false) {
     if(!wizard) return;
     if(wizard.awaitingCohort && !skip) {
+      if(!cohortPreflight(currentCohort(),stageList()[wizard.index])) return;
       wizard.awaitingCohort=false;
       saveWizard();
       startStage();
@@ -594,7 +629,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const locked=running||armed||!!wizard;
     const records=history(), latest=records.at(-1)?.detail;
     instructions();
-    for(const key of ["goal","target","standard","compare","scene","length","device","workload","scale","cache","start","enable"]) $(key).disabled=locked;
+    for(const key of ["goal","target","standard","scene","length","device","workload","scale","cache","start","enable"]) $(key).disabled=locked;
+    $("compare").disabled=false;
+    $("compare").textContent=running||armed?"查看当前采样":wizard?.mode==="comparison"?"恢复三组对照":"开始三组对照";
     $("next").hidden=!wizard || running || armed;
     $("next").textContent=wizard?.awaitingCohort?"我已切换环境，开始下一组":
       wizard?.done?(stageList()[wizard.index+1]?"下一项":wizard.mode==="comparison"?
@@ -794,7 +831,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         <button class="lt-btn" data-lab="exit" type="button">退出向导</button>
         <label>目标楼层 <input class="lt-input" data-lab="target" type="number" min="1" max="1000000" value="1800"></label>
       </div>
-      <div class="lt-sub-status" role="status" data-lab="status"></div>
+      <div class="lt-sub-status" role="status" aria-live="polite" data-lab="status"></div>
       <div class="lt-sub-status" data-lab="instruction"></div>
       <div class="lt-row">
         <select data-lab="scene" aria-label="使用场景"></select>
@@ -812,10 +849,10 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       </div>
       <div class="lt-row">
         <select data-lab="scale" aria-label="资源测试规模"><option value="">资源规模未知</option><option value="100">100 条</option><option value="500">500 条</option><option value="1000">1000 条</option></select>
-        <select data-lab="cache" aria-label="缓存条件"><option value="unknown">缓存条件未知</option><option value="cold">冷启动</option><option value="warm">热缓存</option><option value="repeat">重复打开</option></select>
+        <select data-lab="cache" aria-label="缓存条件"><option value="unknown">缓存条件未知</option><option value="cold">冷启动</option><option value="warm" selected>热缓存</option><option value="repeat">重复打开</option></select>
       </div>
       <label style="display:flex;align-items:center;gap:5px"><input data-lab="control" type="checkbox">单组纯酒馆模式：已完全关闭 TLE</label>
-      <div class="lt-sub-status">三组对照要求相同设备代号、任务代号、缓存及虚拟化设置。TLE 专属面板仅在 TLE 标准检测中采样，不纳入纯酒馆组。</div>
+      <div class="lt-sub-status">设备及任务代号自动生成，可修改；默认热缓存（如实际不同，请先修改）。三组保持相同缓存及虚拟化设置。TLE 专属面板仅在标准检测中采样。</div>
       <div class="lt-row">
         <button class="lt-btn" data-lab="reload" type="button">记录下次刷新</button>
         <button class="lt-btn" data-lab="enable" type="button">记录重新启用</button>
@@ -831,9 +868,16 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     }
     restoreInputs(wizard?.workload||session?.workload||lastRun?.workload,
       currentCohort()?.control??wizard?.control??session?.control??lastRun?.control??false);
+    if(!wizard && !session && !armed) prepareComparisonInputs();
+    if(wizard?.mode==="comparison" && !session && !armed) status="已恢复上次三组向导。可继续、重试或退出；已有报告不会删除。";
+    else if(!wizard && !session && !armed) status="参数已准备；确认缓存条件后点击「开始三组对照」。";
     $("compare").onclick=()=>{
       try {startComparison();}
-      catch(error) {update("三组对照启动异常："+(error?.message||String(error)));win.console?.error?.("[Freesia Turbo] comparison start",error);}
+      catch(error) {
+        const message="三组对照启动异常："+(error?.message||String(error));
+        try {update(message);} catch { $("status").textContent=message; }
+        win.console?.error?.("[Freesia Turbo] comparison start",error);
+      }
     };
     $("standard").onclick=()=>{
       if(busy() || armed || session || wizard) {update("请先结束当前采样。");return;}
@@ -845,6 +889,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     $("skip").onclick=()=>advance(true);
     $("exit").onclick=exitWizard;
     $("retry").onclick=retry;
+    for(const key of ["device","workload","cache"]) $(key).oninput=()=>$(key).removeAttribute?.("aria-invalid");
     $("target").onchange=instructions;
     $("scene").onchange=()=>{
       if (!canControl($("scene").value)) $("control").checked=false;

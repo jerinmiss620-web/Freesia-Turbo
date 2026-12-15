@@ -312,3 +312,38 @@ test("three-way wizard starts pure ST on APP_READY without waiting for Core Read
   resumed.destroy();
   h.clean();
 });
+
+test("first-open comparison uses visible defaults and starts with a normal button click",()=>{
+  const h=host(),lab=h.load(true,false);
+  assert.match(h.controls.device.value,/^device-/);
+  assert.match(h.controls.workload.value,/^tle-/);
+  assert.equal(h.controls.cache.value,"warm");
+  h.controls.compare.click();
+  assert.ok(h.store.has(arm));
+  assert.match(h.controls.status.textContent,/纯酒馆 ST/);
+  assert.equal(h.controls.compare.textContent,"查看当前采样");
+  lab.destroy();
+});
+test("empty identifiers are regenerated; unknown cache gives actionable status",()=>{
+  const h=host(),lab=h.load();
+  h.controls.device.value="";h.controls.workload.value="";h.controls.cache.value="unknown";
+  h.controls.compare.click();
+  assert.ok(!h.store.has(arm));
+  assert.match(h.controls.status.textContent,/请选择缓存条件/);
+  h.controls.cache.value="warm";
+  h.controls.compare.click();
+  assert.ok(h.store.has(arm));
+  lab.destroy();
+});
+test("a restored unfinished comparison can be resumed rather than silently locked",()=>{
+  const h=host(),lab=h.load();
+  h.controls.compare.click();lab.destroy();
+  h.store.delete(arm);
+  const resumed=h.load(true,false);
+  assert.equal(h.controls.compare.disabled,false);
+  assert.equal(h.controls.compare.textContent,"恢复三组对照");
+  assert.match(h.controls.status.textContent,/已恢复上次/);
+  h.controls.compare.click();
+  assert.ok(h.store.has(arm));
+  resumed.destroy();
+});

@@ -28,7 +28,7 @@ export function host() {
     disconnect(){this.off=true;}
     takeRecords(){return this.queue.splice(0);}
   }
-  const node=()=>({style:{},add(){},append(){},replaceChildren(){},click(){}});
+  const node=()=>({style:{},add(){},append(){},replaceChildren(){},click(){if(!this.disabled) this.onclick?.({currentTarget:this});}});
   const root={
     set innerHTML(html){for(const m of html.matchAll(/data-lab="(\w+)"/g)) controls[m[1]]=node();},
     querySelector(selector){return controls[selector.split("=")[1].slice(0,-1)];},
@@ -62,14 +62,14 @@ export function host() {
     diagnostics:{collectReport:()=>({secret:"secret-message",startupPerformance:trace})},
   };
   install();
-  function load(virtual=true){
+  function load(virtual=true, useFixtureInputs=true){
     const lab=createTleDiagnostics({win,context:()=>ctx,live:()=>({...contract,health:tleHealth(contract)}),
       own:()=>false,virtual:()=>({enabled:virtual,active:virtual,managed:virtual?ctx.chat.length:null}),settings:()=>({vlist:virtual}),version:"1.3.17",busy:()=>false,minimize(){},changed(){}});
     lab.boot();
     lab.mount(root);
     controls.scene.value="daily";
     controls.length.value="15";
-    controls.target.value="1";controls.cache.value="warm";controls.device.value="fixture-device";controls.workload.value="fixture-task";
+    if(useFixtureInputs) {controls.target.value="1";controls.cache.value="warm";controls.device.value="fixture-device";controls.workload.value="fixture-task";}
     return lab;
   }
   function clean(){
