@@ -365,24 +365,72 @@ function extractFunctionDefinitionsMap(code) {
   return map;
 }
 
-function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 2) {
+function collectCallbackReferenceNames(code) {
+  const refs = [];
+  const seen = new Set();
+  const callbackArgIndex = new Map([
+    ["some", 0], ["filter", 0], ["forEach", 0], ["map", 0], ["every", 0],
+    ["find", 0], ["findIndex", 0], ["reduce", 0], ["flatMap", 0], ["sort", 0],
+    ["then", 0], ["catch", 0], ["finally", 0],
+    ["requestAnimationFrame", 0], ["setTimeout", 0], ["setInterval", 0],
+    ["queueMicrotask", 0], ["addEventListener", 1], ["addListener", 1],
+    ["on", 1], ["once", 1], ["makeFirst", 1], ["makeLast", 1],
+  ]);
+  const source = String(code || "");
+  const callRe = /(?:\b[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)?([A-Za-z_$][\w$]*)\s*\(/g;
+  let m;
+  while ((m = callRe.exec(source)) !== null) {
+    const method = m[1];
+    const open = m.index + m[0].length - 1;
+    const block = extractBalancedSegment(source, open, "(", ")", 2400);
+    if (!block) continue;
+    const args = splitTopLevelArgs(block.slice(1, -1));
+    let indexes = [];
+    if (method === "subscribe") indexes = [args.length > 1 ? 1 : 0];
+    else if (callbackArgIndex.has(method)) indexes = [callbackArgIndex.get(method)];
+    for (const index of indexes) {
+      const candidate = String(args[index] || "").trim();
+      const ident = candidate.match(/^(?:async\s+)?(?:this\.)?([A-Za-z_$][\w$]*)$/);
+      if (!ident) continue;
+      const name = ident[1];
+      if (!seen.has(name)) {
+        seen.add(name);
+        refs.push(name);
+      }
+    }
+  }
+  return refs;
+}
+
+function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4) {
   const expr = String(cbExpr || "").trim();
   if (!expr) return { callbackName: "(anonymous)", combinedCode: "", calledNames: [] };
 
   const calledNames = [];
   const seen = new Set();
   const chunks = [expr];
+  let totalChars = expr.length;
   let callbackName = "(anonymous)";
+  const maxFunctions = 28;
+  const maxCombinedChars = 60000;
+
+  const appendDefinition = (name, frontier) => {
+    if (!name || seen.has(name) || calledNames.length >= maxFunctions) return;
+    const def = fnMap.get(name);
+    if (!def || !def.body) return;
+    const body = String(def.body);
+    if (totalChars + body.length > maxCombinedChars) return;
+    seen.add(name);
+    calledNames.push(name);
+    chunks.push(body);
+    totalChars += body.length;
+    frontier.push(body);
+  };
 
   const directIdent = expr.match(/^(?:this\.)?([A-Za-z_$][\w$]*)$/);
   if (directIdent) {
     callbackName = directIdent[1];
-    const def = fnMap.get(callbackName);
-    if (def) {
-      seen.add(callbackName);
-      calledNames.push(callbackName);
-      chunks.push(def.body);
-    }
+    appendDefinition(callbackName, []);
   } else {
     const namedFn = expr.match(/^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/);
     if (namedFn) callbackName = namedFn[1];
@@ -393,31 +441,32 @@ function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 2) {
     "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame",
     "querySelector", "querySelectorAll", "getElementById", "closest", "matches",
     "contains", "addEventListener", "removeEventListener", "disconnect", "observe",
-    "forEach", "map", "filter", "some", "every", "find", "push", "slice", "splice",
-    "has", "get", "set", "delete", "add", "log", "warn", "error", "includes",
+    "forEach", "map", "filter", "some", "every", "find", "findIndex", "reduce",
+    "flatMap", "push", "slice", "splice", "has", "get", "set", "delete", "add",
+    "log", "warn", "error", "includes", "then", "catch", "finally", "on", "once",
+    "makeFirst", "makeLast", "addListener", "queueMicrotask",
   ]);
-  let frontier = chunks.slice();
-  for (let depth = 0; depth < maxDepth; depth++) {
+  let frontier = chunks.slice(1);
+  for (let depth = 0; depth < maxDepth && frontier.length > 0; depth++) {
     const nextFrontier = [];
     for (const chunk of frontier) {
+      const candidates = new Set();
       const callRe = /(?:this\.|\b)([A-Za-z_$][\w$]{2,})\s*\(/g;
       let cm;
       while ((cm = callRe.exec(chunk)) !== null) {
         const fnName = cm[1];
-        if (callSkip.has(fnName) || seen.has(fnName)) continue;
-        const def = fnMap.get(fnName);
-        if (def) {
-          seen.add(fnName);
-          calledNames.push(fnName);
-          chunks.push(def.body);
-          nextFrontier.push(def.body);
-          if (calledNames.length >= 10) break;
-        }
+        if (!callSkip.has(fnName)) candidates.add(fnName);
       }
-      if (calledNames.length >= 10) break;
+      for (const callbackNameRef of collectCallbackReferenceNames(chunk)) {
+        candidates.add(callbackNameRef);
+      }
+      for (const fnName of candidates) {
+        appendDefinition(fnName, nextFrontier);
+        if (calledNames.length >= maxFunctions || totalChars >= maxCombinedChars) break;
+      }
+      if (calledNames.length >= maxFunctions || totalChars >= maxCombinedChars) break;
     }
     frontier = nextFrontier;
-    if (frontier.length === 0) break;
   }
 
   return {
@@ -550,8 +599,13 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
     /\b(?:processAllMessages|scanAllMessages|rescanAllMessages)\s*\(/.test(code) ||
     /for\s*\([^)]*\bchat\.length\b/.test(code) ||
     /\bchat\.forEach\s*\(/.test(code) ||
-    /getChatMessages\s*\(\s*['"`]0-/.test(code) ||
+    /getChatMessages\s*\(\s*['"\`]0-/.test(code) ||
     (/querySelectorAll\s*\(\s*['"][^'"]*\.mes(?:_text)?['"]\s*\)/.test(code) && /(?:for\s*\(|\.forEach)/.test(code))
+  );
+  const hasGlobalMutationRecordFilter = Boolean(
+    scopeInfo.scope === "full_page_subtree" &&
+    /\b(?:records|mutations|muts)\.(?:some|filter|forEach|find|every)\s*\(/.test(code) &&
+    /(?:target|addedNodes|removedNodes|matches|closest|contains|querySelector)/.test(code)
   );
 
   const layoutReads = (code.match(/\b(?:getBoundingClientRect|offsetHeight|offsetWidth|scrollHeight|clientHeight|getComputedStyle)\b/g) || []).length;
@@ -616,6 +670,7 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
   if (repeatedNodeChurn) reasons.push("回调在循环中反复创建并销毁 DOM 节点");
   if (hasHeavyComputeKeyword) reasons.push("回调包含重型同步计算或大循环处理");
   if (cascadingObserverRisk) reasons.push("回调直接改写被监听 DOM 且缺少防重入保护，可能触发观察器连锁执行");
+  if (hasGlobalMutationRecordFilter) reasons.push("全页面 subtree 监听下，每批 MutationRecord 都进入相关性筛选；目标过滤不能消除整页回调派发成本");
 
   let costLevel = "light";
   if (
@@ -626,7 +681,7 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
     (innerHtmlRewrite && (frequentLayoutReads || repeatedNodeChurn))
   ) {
     costLevel = "heavy";
-  } else if (innerHtmlRewrite || frequentLayoutReads || repeatedNodeChurn || cascadingObserverRisk) {
+  } else if (innerHtmlRewrite || frequentLayoutReads || repeatedNodeChurn || cascadingObserverRisk || hasGlobalMutationRecordFilter) {
     costLevel = "moderate";
   }
 
@@ -646,6 +701,7 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
     repeatedNodeChurn,
     cascadingObserverRisk,
     hasHeavyComputeKeyword,
+    hasGlobalMutationRecordFilter,
     reasons,
     scannedSelectors: Array.from(new Set(scannedSelectors)).slice(0, 6),
   };
@@ -957,7 +1013,11 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
       } else if (lifecycle === "panel_scoped_cleanup" || lifecycle === "on_demand_panel") {
         riskLevel = cost.costLevel === "moderate" ? "low" : "none";
       } else if (scopeInfo.scope === "full_page_subtree") {
-        if (cost.costLevel === "moderate" && !cost.hasLocalTargetFilter && !scheduling.hasBatching) {
+        if (cost.hasGlobalMutationRecordFilter) {
+          riskLevel = "medium";
+          riskReasons.push(...cost.reasons);
+          riskReasons.push("全页面 subtree Observer 会接收整页 MutationRecord 批次；RAF 合批只延后后续工作，不会消除每批回调派发");
+        } else if (cost.costLevel === "moderate" && !cost.hasLocalTargetFilter && !scheduling.hasBatching) {
           riskLevel = "medium";
           riskReasons.push(...cost.reasons);
         } else {
@@ -979,6 +1039,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
         isRoot: scopeInfo.isRoot,
         hasSubtree: scopeInfo.hasSubtree,
         callbackName: d.callbackName,
+        calledNames: d.calledNames,
         callbackCost: cost,
         scheduling,
         lifecycle,
@@ -1290,12 +1351,51 @@ export function analyzeExternalFonts(targetText) {
    § 7. 任务 6：高危热路径八要素证据链核验
 ══════════════════════════════════════════════════════════════════ */
 
+function resolveEventNames(eventExpression, fullText) {
+  const known = [
+    "CHAT_CHANGED", "chat_id_changed", "MESSAGE_RECEIVED", "MESSAGE_UPDATED",
+    "CHARACTER_MESSAGE_RENDERED", "STREAM_TOKEN_RECEIVED", "OAI_PRESET_CHANGED_AFTER",
+    "PRESET_CHANGED", "CHARACTER_CHANGED", "GROUP_UPDATED", "CHAT_CREATED",
+  ];
+  const source = String(fullText || "");
+  const expression = String(eventExpression || "");
+  const found = new Set();
+  const directRe = new RegExp("\\b(" + known.join("|") + ")\\b", "g");
+  let m;
+  while ((m = directRe.exec(expression)) !== null) found.add(m[1]);
+
+  const aliases = new Set((expression.match(/[A-Za-z_$][\\w$]*/g) || []).filter((x) => !known.includes(x)));
+  for (const alias of aliases) {
+    const escapedAlias = escapeRegex(alias);
+    for (const eventName of known) {
+      const assignment = new RegExp(
+        "(?:const|let|var)\\s+" + escapedAlias + "\\s*=\\s*[^;\\n]*\\b" + eventName + "\\b"
+      );
+      if (assignment.test(source)) {
+        found.add(eventName);
+        continue;
+      }
+      const destructuringRe = /(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=/gs;
+      let block;
+      while ((block = destructuringRe.exec(source)) !== null) {
+        for (const property of splitTopLevelArgs(block[1])) {
+          const parts = property.split(":").map((x) => x.trim());
+          const key = parts[0];
+          const value = parts[1] || parts[0];
+          if (key === eventName && value === alias) found.add(eventName);
+        }
+      }
+    }
+  }
+  return Array.from(found);
+}
+
 export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) {
   const text = String(targetText || "");
   const fnMap = extractFunctionDefinitionsMap(text);
   const subscriptions = [];
 
-  const subRe = /(?:\beventOn|eventSource\.(?:on|once|makeFirst|makeLast)|\bsubscribe|(?:^|[^\w.])on)\s*\(/g;
+  const subRe = /(?:\\beventOn|\\b[A-Za-z_$][\\w$]*\\s*(?:\\?\\.)?\\s*\\.\\s*(?:on|once|makeFirst|makeLast|addListener|addEventListener)|\\bsubscribe|(?:^|[^\\w.])on)\\s*\\(/g;
   let m;
   while ((m = subRe.exec(text)) !== null) {
     const openParen = m.index + m[0].length - 1;
@@ -1306,14 +1406,11 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
     let evArg = args[0] || "";
     let cbArg = args[1] || "";
 
-    let eventsMatched = [];
-    const evNamesRe = /\b(CHAT_CHANGED|chat_id_changed|MESSAGE_RECEIVED|MESSAGE_UPDATED|CHARACTER_MESSAGE_RENDERED|STREAM_TOKEN_RECEIVED)\b/g;
-    let em;
-    while ((em = evNamesRe.exec(evArg)) !== null) eventsMatched.push(em[1]);
+    let eventsMatched = resolveEventNames(evArg, text);
 
-    if (eventsMatched.length === 0 && /eventSource\.(?:on|once|makeFirst|makeLast)/.test(m[0])) {
+    if (eventsMatched.length === 0 && /(?:eventSource|\\b[A-Za-z_$][\\w$]*)\\s*\\.\\s*(?:on|once|makeFirst|makeLast)/.test(m[0])) {
       const lookback = text.slice(Math.max(0, m.index - 320), m.index);
-      while ((em = evNamesRe.exec(lookback)) !== null) eventsMatched.push(em[1]);
+      eventsMatched.push(...resolveEventNames(lookback, text));
     }
 
     if (eventsMatched.length === 0 && /\bsubscribe\s*\($/.test(m[0]) && args.length === 1) {
@@ -1342,6 +1439,7 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
       events: Array.from(new Set(eventsMatched)),
       callbackName: resolved.callbackName,
       calledNames: resolved.calledNames,
+      subscriptionMethod: m[0].trim().replace(/\s+/g, ""),
       code,
       hasVisibilityGate,
       onDemandCondition: hasVisibilityGate ? onDemandMatch[0].trim() : "无明显面板可见/按需前置门控",
@@ -1498,6 +1596,7 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
 
   return {
     subscriptions,
+    eventSubscriptionCount: subscriptions.length,
     listensChatChanged,
     listensHotMessageEvents,
     onHotChatPath,
