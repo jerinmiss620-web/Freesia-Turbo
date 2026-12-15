@@ -670,6 +670,18 @@ function classifyObserverScope(obsTarget, optionsStr) {
   return { scope: "local_component", label: "局部组件", isRoot: false, hasSubtree, hasChildList, hasAttributes };
 }
 
+function detectNestedLengthLoops(code) {
+  const source = String(code || "");
+  const outerLoopRe = /for\s*\([^)]*;\s*[^)]*\.length\b[^)]*\)\s*\{/g;
+  let match;
+  while ((match = outerLoopRe.exec(source)) !== null) {
+    const openBrace = match.index + match[0].lastIndexOf("{");
+    const body = extractBalancedSegment(source, openBrace, "{", "}", 16000);
+    if (body && /for\s*\([^)]*;\s*[^)]*\.length\b[^)]*\)\s*\{/.test(body)) return true;
+  }
+  return false;
+}
+
 function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
   const raw = String(cbRaw || "");
   const code = String(combinedCode || raw);
@@ -695,6 +707,7 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
     /getChatMessages\s*\(\s*['"\`]0-/.test(code) ||
     (/querySelectorAll\s*\(\s*['"][^'"]*\.mes(?:_text)?['"]\s*\)/.test(code) && /(?:for\s*\(|\.forEach)/.test(code))
   );
+  const hasNestedLengthLoops = detectNestedLengthLoops(code);
   const hasGlobalMutationRecordFilter = Boolean(
     scopeInfo.scope === "full_page_subtree" &&
     /\b(?:records|mutations|muts)\.(?:some|filter|forEach|find|every)\s*\(/.test(code) &&
@@ -762,6 +775,7 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
   if (innerHtmlRewrite) reasons.push("回调执行 innerHTML/outerHTML 重写");
   if (repeatedNodeChurn) reasons.push("回调在循环中反复创建并销毁 DOM 节点");
   if (hasHeavyComputeKeyword) reasons.push("回调包含重型同步计算或大循环处理");
+  if (hasNestedLengthLoops) reasons.push("回调调用链存在嵌套数组长度遍历，最坏情况下工作量呈 O(n²) 增长");
   if (cascadingObserverRisk) reasons.push("回调直接改写被监听 DOM 且缺少防重入保护，可能触发观察器连锁执行");
   if (hasGlobalMutationRecordFilter) reasons.push("全页面 subtree 监听下，每批 MutationRecord 都进入相关性筛选；目标过滤不能消除整页回调派发成本");
 
@@ -771,6 +785,7 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
     hasBroadPageScan ||
     hasFullChatTraversal ||
     hasHeavyComputeKeyword ||
+    hasNestedLengthLoops ||
     (innerHtmlRewrite && (frequentLayoutReads || repeatedNodeChurn))
   ) {
     costLevel = "heavy";
@@ -795,6 +810,7 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
     cascadingObserverRisk,
     hasHeavyComputeKeyword,
     hasGlobalMutationRecordFilter,
+    hasNestedLengthLoops,
     reasons,
     scannedSelectors: Array.from(new Set(scannedSelectors)).slice(0, 6),
   };
