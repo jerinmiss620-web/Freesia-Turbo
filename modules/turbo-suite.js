@@ -1,9 +1,19 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.3.18)
+// Freesia Turbo · modules/turbo-suite.js (v1.3.23)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar } from "./blackhole-radar.js";
+
+export function selectLiveTleLoader(win) {
+  const candidates=[win?.__TLE_REMOTE_LOADER_TEST_V1__,win?.__TLE_REMOTE_LOADER_STABLE_V1__]
+    .filter(item=>item && item.diagnostics?.destroyed!==true);
+  const active=candidates.filter(item=>!!item.diagnostics?.activeVersion);
+  if(active.length===1) return {loader:active[0],ambiguous:false};
+  if(active.length>1) return {loader:null,ambiguous:true};
+  if(candidates.length===1) return {loader:candidates[0],ambiguous:false};
+  return {loader:null,ambiguous:candidates.length>1};
+}
 
 export function tleHealth(live) {
   if (!live?.core) return "no-core";
@@ -36,7 +46,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.3.19";
+  const VERSION = "1.3.23";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -6983,6 +6993,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
     style.id = STYLE_ID;
     style.textContent = `
 #${MIN_PILL_ID}{position:fixed;right:12px;top:76px;z-index:4101;display:none;flex-direction:column;align-items:stretch;gap:5px;max-width:min(312px,calc(100vw - 24px));box-sizing:border-box;padding:7px 10px;border-radius:14px;border:0;background:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);color:var(--SmartThemeBodyColor,#f4f4f5);box-shadow:0 1px 2px rgba(0,0,0,.34);font-family:var(--mainFontFamily,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif);font-size:12px;line-height:1.35;user-select:none;touch-action:none;cursor:grab}
+@supports not (color:rgb(from red r g b)){#${MIN_PILL_ID}{background:var(--SmartThemeBlurTintColor,#25252b)}}
 #${MIN_PILL_ID}:active{cursor:grabbing}
 #${MIN_PILL_ID} .lt-pill-row{display:flex;align-items:center;gap:6px;min-width:0}
 #${MIN_PILL_ID} .lt-pill-row-actions{justify-content:space-between}
@@ -6992,6 +7003,8 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
 #${MIN_PILL_ID} .lt-pill-count{flex:none;padding:1px 7px;border-radius:999px;background:rgba(127,127,127,.22);font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 #${MIN_PILL_ID} .lt-pill-count.warn{background:rgba(239,68,68,.20);color:color-mix(in srgb,var(--SmartThemeBodyColor,#f4f4f5) 45%,#dc2626)}
 #${MIN_PILL_ID} .lt-pill-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+#${MIN_PILL_ID}[data-lab] .lt-pill-text{white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#${MIN_PILL_ID}[data-lab]{z-index:10060}
 #${MIN_PILL_ID} .lt-pill-btns{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 #${MIN_PILL_ID} .lt-pill-btn{border:1px solid transparent;background:rgba(127,127,127,.25);color:inherit;border-radius:999px;padding:2px 10px;font-size:12px;cursor:pointer;line-height:1.4;font-weight:600;white-space:nowrap}
 #${MIN_PILL_ID} .lt-pill-btn.primary{background:var(--SmartThemeQuoteColor,#4a76a8);color:#fff;border-color:transparent}
@@ -7206,6 +7219,10 @@ select {
 select option {
   background: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
   color: var(--SmartThemeBodyColor, #f4f4f5);
+}
+
+@supports not (color:rgb(from red r g b)) {
+  .lt-card, select, select option, input.lt-input {background:var(--SmartThemeBlurTintColor,#25252b)}
 }
 
 input.lt-input:focus {
@@ -8219,17 +8236,20 @@ button.lt-btn.danger {
   }
   function captureLiveTleContract() {
     const core = WIN.__TAVERN_LAYOUT_ENGINE_V02__;
-    const loader = [WIN.__TLE_REMOTE_LOADER_TEST_V1__, WIN.__TLE_REMOTE_LOADER_STABLE_V1__]
-      .find(item => item && item.diagnostics?.destroyed !== true);
+    const selection=selectLiveTleLoader(WIN);
+    const loader=selection.loader;
     const diagnostics = WIN.__TLE_REMOTE_LOADER_DIAGNOSTICS__;
-    const out = {core:null,loader:null,packages:[],manifestVersion:null,manifestEvidence:"not-exposed"};
+    const out = {core:null,loader:null,bootstrap:{version:WIN.__TLE_REMOTE_BOOTSTRAP_V1__?.version??null},packages:[],manifestVersion:null,manifestEvidence:"not-exposed"};
     try { if (core && typeof core.version === "string" && typeof core.getStatus === "function" && core.state?.destroyed !== true) {
       out.core={version:core.version,apiVersion:core.apiVersion,ready:core.state?.ready??null,global:"__TAVERN_LAYOUT_ENGINE_V02__"};
       const rows=core.getStatus();
       if (Array.isArray(rows)) out.packages=rows.slice(0,100).map(x=>({id:x.id,version:x.version,status:x.status,enabled:x.enabled}));
     }} catch (_) {}
-    try { if (loader && loader.diagnostics?.destroyed !== true) out.loader={version:loader.version,channel:loader.channel,activeVersion:loader.diagnostics?.activeVersion??null,global:loader === WIN.__TLE_REMOTE_LOADER_TEST_V1__ ? "__TLE_REMOTE_LOADER_TEST_V1__" : "__TLE_REMOTE_LOADER_STABLE_V1__"};
-      else if (diagnostics && diagnostics.destroyed !== true) out.loader={version:diagnostics.version,channel:diagnostics.channel,activeVersion:diagnostics.activeVersion??null,global:"__TLE_REMOTE_LOADER_DIAGNOSTICS__"}; } catch (_) {}
+    try {
+      if(selection.ambiguous) out.loader={version:null,channel:"ambiguous",activeVersion:null,global:"multiple-loader-candidates"};
+      else if (loader && loader.diagnostics?.destroyed !== true) out.loader={version:loader.version,channel:loader.diagnostics?.channel??loader.channel,activeVersion:loader.diagnostics?.activeVersion??null,global:loader === WIN.__TLE_REMOTE_LOADER_TEST_V1__ ? "__TLE_REMOTE_LOADER_TEST_V1__" : "__TLE_REMOTE_LOADER_STABLE_V1__"};
+      else if (diagnostics && diagnostics.destroyed !== true) out.loader={version:diagnostics.version,channel:diagnostics.channel,activeVersion:diagnostics.activeVersion??null,global:"__TLE_REMOTE_LOADER_DIAGNOSTICS__"};
+    } catch (_) {}
     out.health = tleHealth(out);
     return out;
   }
@@ -12652,6 +12672,26 @@ button.lt-btn.danger {
       `> 💡 **阅读与排查指南（可直接把本报告整段发给 AI 分析）**：优先关注「🔥 已实锤熔断正则」与「第一部分：高危性能问题」；「第二部分」为扩展兼容/改设置行为提示，不等于卡顿；「第六部分」是纯静态扫描的能力边界说明，**不要去手动打开标着“按需加载·保持关闭”的子脚本**。如需确认某个脚本到底卡不卡，可在「测速归因」页点「测一次」切个长聊天做实测印证。`,
       "",
     ];
+    if (rep?.sourceDiagnostics?.length) {
+      const coverageLabel = rep.sourceCoverageMode === "explicit"
+        ? "显式脚本树（范围由调用方限定）"
+        : rep.sourceCoverageComplete ? "完整" : "部分来源未确认";
+      lines.push(`## 扫描来源覆盖（${coverageLabel}）`);
+      lines.push(`扫描脚本：${rep.totalScriptsScanned || 0} 个 · 来源重复项去重：${rep.sourceDuplicateCount || 0} 个`);
+      for (const source of rep.sourceDiagnostics) {
+        const status = {
+          read: "读取成功",
+          empty: "读取成功（为空）",
+          "not-exposed": "Context 未暴露",
+          "api-unavailable": "API 不可用",
+          "async-unsupported": "异步来源未读取",
+          "invalid-shape": "返回格式异常",
+          error: "读取失败",
+        }[source.status] || source.status;
+        lines.push(`- ${source.source}：${status} · ${source.count || 0} 项${source.detail ? " · " + source.detail : ""}`);
+      }
+      lines.push("");
+    }
     if (rxAlerts.length > 0) {
       lines.push(`## 🔥 已实锤熔断的卡死风险正则 (${rxAlerts.length} 条)`);
       for (const r of rxAlerts) {
@@ -12824,6 +12864,33 @@ button.lt-btn.danger {
     }
     lines.push("");
 
+    const unflagged = rep?.unflaggedScripts || [];
+    lines.push(`## 第七部分：未命中当前风险规则（${unflagged.length} 个 · 不代表绝对安全）`);
+    if (unflagged.length === 0) lines.push("- 无。");
+    else {
+      for (const script of unflagged) {
+        lines.push(`- **${script.folder} → ${script.name}**（${script.enabled ? "已启用" : "未启用"} · Observer ${script.moCount || 0} · 事件订阅 ${script.eventSubscriptionCount || 0} · setInterval ${script.intervalCount || 0} · 独立 IIFE ${script.bundleInfo?.iifeCount || 0}）`);
+      }
+    }
+    lines.push("");
+    const allScripts = rep?.allScriptReports || [];
+    lines.push(`## 第八部分：完整扫描清单（${allScripts.length} 个 · 包含所有未命中风险规则的脚本）`);
+    if (allScripts.length === 0) lines.push("- 本次没有读取到脚本条目；请先核对上方来源覆盖状态。");
+    else {
+      for (const script of allScripts) {
+        const perf = script.performanceRisk?.level || "none";
+        const tags = [
+          ...(script.performanceRisk?.tags || []),
+          ...(script.compatibilityRisk?.tags || []),
+          ...(script.securityRisk?.tags || []),
+        ];
+        const eventChains = (script.eventSubscriptions || []).map((x) =>
+          x.events.join("/") + "：" + [x.callbackName, ...(x.calledNames || []).filter((name) => name !== x.callbackName)].filter(Boolean).join(" → ")
+        ).join("；");
+        lines.push(`- **${script.folder} → ${script.name}**（来源：${script.origin || "未知"} · ${script.enabled ? "已启用" : "未启用"} · 性能：${perf} · Observer ${script.moCount || 0} · 事件 ${script.eventSubscriptionCount || 0} · setInterval ${script.intervalCount || 0} · IIFE ${script.bundleInfo?.iifeCount || 0}）${tags.length ? " — " + tags.join("、") : " — 未命中当前风险规则"}${eventChains ? " | 事件调用链：" + eventChains : ""}`);
+      }
+    }
+    lines.push("");
     lines.push(`> ${rep?.disclaimer || "加速侠仅客观提示性能与行为线索，不会自动禁用任何脚本，是否处理完全由你决定。"}`);
     return lines.join("\n");
   }
@@ -12855,16 +12922,35 @@ button.lt-btn.danger {
       );
     }
 
-    if (rep && rep.folderSummaries?.length > 0) {
+    if (rep) {
       const activeHighPerf = rep.activeHighPerfIssues || rep.activeBlackholes || [];
       const compatSecList = rep.compatibilityAndSecurityRisks || [];
       const activeLightNotices = rep.activeLightNotices || [];
       const verifiedNormal = rep.verifiedNormalScripts || [];
       const disabledList = rep.disabledPrecheckScripts || rep.disabledFlaggedScripts || [];
       const unknownPending = rep.unknownOrPendingVerification || [];
+      const unflagged = rep.unflaggedScripts || [];
+      const allScripts = rep.allScriptReports || [];
+      const sourceCoverageLabel = rep.sourceCoverageMode === "explicit"
+        ? "显式脚本树（非全来源声明）"
+        : rep.sourceCoverageComplete ? "全局/预设/角色已读取" : "部分来源未确认";
       if (statusEl) {
-        statusEl.textContent = `已全量扫描 ${rep.totalScriptsScanned} 个脚本：🔴 高危性能 ${activeHighPerf.length} · 🛡️ 兼容/安全 ${compatSecList.length} · ℹ️ 轻度留意 ${activeLightNotices.length} · ✅ 已核验正常 ${verifiedNormal.length} · 🧪 未开启预检 ${disabledList.length} · 💡 边界说明 ${unknownPending.length}`;
+        statusEl.textContent = `扫描 ${rep.totalScriptsScanned} 个脚本 · 来源覆盖：${sourceCoverageLabel} · 🔴 高危 ${activeHighPerf.length} · 🛡️ 兼容/安全 ${compatSecList.length} · ℹ️ 留意 ${activeLightNotices.length} · ✅ 已核验 ${verifiedNormal.length} · 🧪 未开启预检 ${disabledList.length} · 💡 待核验 ${unknownPending.length} · 未命中规则 ${unflagged.length}`;
       }
+      const sourceRows = (rep.sourceDiagnostics || []).map((source) => {
+        const status = {
+          read: "读取成功",
+          empty: "读取成功（为空）",
+          "not-exposed": "Context 未暴露",
+          "api-unavailable": "API 不可用",
+          "async-unsupported": "异步来源未读取",
+          "invalid-shape": "返回格式异常",
+          error: "读取失败",
+        }[source.status] || source.status;
+        return `<div style="padding:2px 0;">• <b>${esc(source.source)}</b>：${esc(status)} · ${Number(source.count) || 0} 项${source.detail ? " · " + esc(source.detail) : ""}</div>`;
+      }).join("");
+      blocks.push(`<div class="lt-info-tip" style="margin-top:4px;">🔎 <b>扫描覆盖：${sourceCoverageLabel === "显式脚本树（非全来源声明）" ? sourceCoverageLabel : rep.sourceCoverageComplete ? "全局 / 预设 / 角色三类来源均已读取" : "部分来源未能确认，不能视为全量扫描"}</b> · 去重 ${rep.sourceDuplicateCount || 0} 项</div>`);
+      blocks.push(`<details class="lt-diag-item" style="font-size:12px;margin-top:3px;"><summary>查看来源读取明细（${(rep.sourceDiagnostics || []).length} 项）</summary>${sourceRows}</details>`);
       blocks.push(
         `<div class="lt-info-tip" style="margin-top:4px;">💡 <b>怎么看这份结果：</b>重点只看「🔴 一、高危性能」与「🔥 熔断正则」；其余多为参考信息。看不懂专业词？点右上<b>「复制清单」直接发给 AI</b>，AI 会直接告诉你哪些脚本在拖慢速度。</div>`
       );
@@ -12935,6 +13021,10 @@ button.lt-btn.danger {
           pills = [desc.pillText];
           pillClass = desc.pillClass;
           summaryFact = desc.plainText;
+        } else if (tierKind === "clean") {
+          pills = ["未命中当前规则"];
+          pillClass = "lt-pill-info";
+          summaryFact = "本次静态规则未命中明显性能、兼容性或行为风险；不等于绝对安全或零开销。";
         } else {
           pills = [...(s.performanceRisk?.tags || []), ...(s.compatibilityRisk?.tags || []), ...(s.securityRisk?.tags || [])];
           pillClass = "lt-pill-warn";
@@ -12972,6 +13062,26 @@ button.lt-btn.danger {
         blocks.push(`<div style="font-size:12px;opacity:.78;margin-top:2px;">说明：黑洞雷达仅读源码，无法直接判断按需模块此刻有没有运行。<b>请勿手动开启“保持关闭”的子脚本</b>；想确认实际有没有拖慢速度，直接用上方「测一次」切聊实测即可。</div>`);
         for (const s of unknownPending.slice(0, 8)) blocks.push(renderScriptCard(s, "unknown"));
       }
+      if (unflagged.length > 0) {
+        blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">🟦 七、未命中当前风险规则 (${unflagged.length} · 不代表绝对安全)</div>`);
+        for (const s of unflagged.slice(0, 8)) blocks.push(renderScriptCard(s, "clean"));
+      }
+      const inventoryRows = allScripts.map((s) => {
+        const tags = [
+          ...(s.performanceRisk?.tags || []),
+          ...(s.compatibilityRisk?.tags || []),
+          ...(s.securityRisk?.tags || []),
+        ];
+        const level = s.performanceRisk?.level || "none";
+        const eventChains = (s.eventSubscriptions || []).map((x) =>
+          x.events.join("/") + "：" + [x.callbackName, ...(x.calledNames || []).filter((name) => name !== x.callbackName)].filter(Boolean).join(" → ")
+        ).join("；");
+        return `<div style="padding:4px 6px;border-top:1px solid var(--SmartThemeBorderColor,rgba(127,127,127,.25));">
+          <b>${esc(s.folder)} → ${esc(s.name)}</b> <span style="opacity:.82;">[${esc(s.enabled ? "已启用" : "未启用")} · 性能 ${esc(level)}]</span><br>
+          <span style="opacity:.78;">来源：${esc(s.origin || "未知")} · Observer ${s.moCount || 0} · 事件 ${s.eventSubscriptionCount || 0} · setInterval ${s.intervalCount || 0} · IIFE ${s.bundleInfo?.iifeCount || 0}${tags.length ? " · " + esc(tags.join(" / ")) : " · 未命中当前风险规则"}${eventChains ? "<br>事件调用链：" + esc(eventChains) : ""}</span>
+        </div>`;
+      }).join("");
+      blocks.push(`<details class="lt-diag-item" style="font-size:12px;margin-top:5px;"><summary>📋 完整扫描清单（${allScripts.length} 个脚本，包含未命中风险项）</summary>${inventoryRows}</details>`);
     } else if (statusEl && rxAlerts.length > 0) {
       statusEl.textContent = `已捕获 ${rxAlerts.length} 条正则卡死熔断实锤；点击「扫描当前脚本包」可进一步透视酒馆助手打包脚本与黑盒载荷。`;
     }
@@ -14118,6 +14228,8 @@ button.lt-btn.danger {
         win: WIN, version: VERSION, context: getSTContext, live: captureLiveTleContract,
         own: isOwnUiEvent, busy: () => state.running || state.measuring,
         minimize: () => setMinimized(true), changed: updateMinPill,
+        virtual: () => ({ enabled: state.vListEnabled, active: vEngine.active,
+          managed: vEngine.active ? vEngine.items.length : null }),
         settings: () => {
           const {records, ...flags} = getSummaryState();
           return { ...flags, shieldRules: state.shieldRules.length, deep: forensic.deep,
@@ -14144,10 +14256,23 @@ button.lt-btn.danger {
     const text = pill.querySelector(".lt-pill-text");
     const toggle = pill.querySelector(".lt-pill-toggle");
 
-    if (tleLab?.active()) {
-      if (dot) dot.className = "lt-pill-dot measuring";
-      if (toggle) { toggle.classList.remove("primary"); toggle.classList.add("danger"); toggle.textContent = "停止"; }
-      if (text) text.textContent = tleLab.label();
+    const label = !state.running && tleLab?.label();
+    pill.toggleAttribute("data-lab", Boolean(label));
+    if (label) {
+      const running = tleLab.active();
+      if (text?.textContent === label && toggle?.textContent === (running ? "停止" : tleLab.pending() ? "继续" : "报告")) return;
+      if (dot) dot.className = "lt-pill-dot " + (running ? "measuring" : "waiting");
+      if (toggle) {
+        toggle.classList.toggle("primary", !running);
+        toggle.classList.toggle("danger", running);
+        toggle.textContent = running ? "停止" : tleLab.pending() ? "继续" : "报告";
+      }
+      if (countBadge) {
+        countBadge.classList.remove("warn");
+        countBadge.textContent = "TLE 专项";
+        countBadge.title = "展开可查看报告、重试或退出";
+      }
+      if (text && text.textContent !== label) text.textContent = label;
       return;
     }
     if (dot) {
@@ -14261,15 +14386,24 @@ button.lt-btn.danger {
       state.pillY = y;
     });
 
+    const showLab = () => {
+      tleLab.dismiss();
+      state.activeTab = "tle";
+      openPanel();
+      setActiveTab("tle", false);
+    };
     pill.querySelector(".lt-pill-toggle")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (tleLab?.active()) { tleLab.stop(); setMinimized(false); return; }
+      if (tleLab?.active()) { tleLab.stop(); showLab(); return; }
+      if (!state.running && tleLab?.pending()) { tleLab.advance(); return; }
+      if (!state.running && tleLab?.label()) { showLab(); return; }
       setRunning(!state.running);
     });
 
     pill.querySelector(".lt-pill-expand")?.addEventListener("click", (e) => {
       e.stopPropagation();
-      setMinimized(false);
+      if (!state.running && tleLab?.label()) showLab();
+      else setMinimized(false);
     });
 
     updateMinPill();
@@ -15151,8 +15285,13 @@ button.lt-btn.danger {
       try {
         state.blackholeReport = await blackholeRadar.scanBlackholes({ recentRecords: state.records });
         renderBlackholeRadarUi();
+        const scanCoverageLabel = state.blackholeReport.sourceCoverageMode === "explicit"
+          ? "显式脚本树"
+          : state.blackholeReport.sourceCoverageComplete
+            ? "全局/预设/角色来源完整"
+            : "来源不完整，请查看来源明细";
         setStatus(
-          `性能黑洞扫描完成：共查 ${state.blackholeReport.totalScriptsScanned} 个脚本（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
+          `性能黑洞扫描完成：${state.blackholeReport.totalScriptsScanned} 个脚本 · ${scanCoverageLabel}（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
           "done"
         );
       } finally {

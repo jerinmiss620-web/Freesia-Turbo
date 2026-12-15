@@ -1,0 +1,16 @@
+{
+  "evidence": "synthetic-contract-fixture",
+  "realHost": false,
+  "coverage": {
+    "scope": "browser-exposed-script-duration",
+    "scriptMs": 1000,
+    "attributedMs": 850,
+    "unknownMs": 150,
+    "percent": 85,
+    "frames": 12,
+    "framesWithScripts": 10,
+    "note": "Not CPU utilization. Frames without scripts and browser/renderer work remain unassigned."
+  },
+  "unobservedFrames": 2,
+  "realHostCoverage": null
+}

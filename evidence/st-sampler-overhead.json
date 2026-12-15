@@ -1,0 +1,49 @@
+{
+  "evidence": "ST-real-host",
+  "realHost": true,
+  "targetRatio": 0.005,
+  "samples": [
+    {
+      "file": "st-idle.json",
+      "durationMs": 60003.5,
+      "probe": {
+        "callbacksMs": 272.8000000715256,
+        "setupMs": 1.800000011920929,
+        "cleanupMs": 0.19999998807907104,
+        "callbackCount": 7107,
+        "totalMs": 274.8000000715256,
+        "scope": "Turbo setup, callbacks and cleanup; Core and report serialization separate",
+        "ratio": 0.00457973285010917
+      },
+      "reportProcessingMs": 0.5999999940395355,
+      "withinProbeTarget": true,
+      "core": {
+        "longTaskObserverProcessingMs": 0,
+        "longFrameObserverProcessingMs": 0.7
+      }
+    },
+    {
+      "file": "st-generation.json",
+      "durationMs": 60010.5,
+      "probe": {
+        "callbacksMs": 198.70000034570694,
+        "setupMs": 2.300000011920929,
+        "cleanupMs": 0.7000000178813934,
+        "callbackCount": 6261,
+        "totalMs": 201.70000037550926,
+        "scope": "Turbo setup, callbacks and cleanup; Core and report serialization separate",
+        "ratio": 0.0033610784841904212
+      },
+      "reportProcessingMs": 13.299999982118607,
+      "withinProbeTarget": true,
+      "core": {
+        "longTaskObserverProcessingMs": 1.6,
+        "longFrameObserverProcessingMs": 8.2
+      }
+    }
+  ],
+  "limitations": [
+    "Probe timing excludes Core internal instrumentation, JSON export and UI rendering.",
+    "Real-host scenarios are not the synthetic stress workload."
+  ]
+}

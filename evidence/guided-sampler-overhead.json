@@ -1,0 +1,40 @@
+{
+  "evidence": "60-second-node-synthetic-entry-replay",
+  "realHost": false,
+  "node": "v24.24.0",
+  "platform": "linux",
+  "architecture": "x64",
+  "durationMs": 60002.205285,
+  "batches": 598,
+  "counts": {
+    "longtasks": 29900,
+    "longFrames": 2392,
+    "events": 29900,
+    "streams": 29900
+  },
+  "overhead": {
+    "callbacksMs": 415.2517670003804,
+    "setupMs": 0.5779919999999947,
+    "cleanupMs": 5.988706000003731,
+    "callbackCount": 35362,
+    "totalMs": 421.7971640003835,
+    "scope": "Turbo setup, callbacks and cleanup; Core and report serialization separate",
+    "ratio": 0.007029694358680995
+  },
+  "labelMs": 11.218578000062621,
+  "targetRatio": 0.005,
+  "meetsTargetInThisHarness": false,
+  "serializedBytes": 28412,
+  "interactionOverflowEvents": 13516,
+  "cleanup": {
+    "listeners": 0,
+    "raf": 0,
+    "busListeners": 0,
+    "allObserversDisconnected": true
+  },
+  "limitations": [
+    "Synthetic entries, no native browser or TLE Core",
+    "No current Windows ST or TT measurement in this harness",
+    "Label computation reported separately. DOM UI, Core, setup before probe, reporting and harness scheduling excluded"
+  ]
+}

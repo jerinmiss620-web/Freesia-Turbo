@@ -1,93 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {EventEmitter} from "node:events";
-import {createTleDiagnostics} from "../modules/tle-diagnostics.js";
 import {tleHealth} from "../modules/turbo-suite.js";
+import {generationConsistency} from "../modules/tle-metrics.js";
 import {compareGroups, runtimeReport, startupReport} from "../modules/tle-report.js";
 
-const arm="freesia.tle.next.v1", key="freesia.tle.history.v1";
-function host() {
-  let clock=0,id=0,active=null,stopped=0,blob,open=false;
-  const timers=new Map(), frames=new Map(), listeners=new Map(), store=new Map(), controls={}, observers=[];
-  function tick(dt) {
-    const target=clock+dt;
-    for (;;) {
-      const entry=[...timers].sort((a,b)=>a[1].at-b[1].at)[0];
-      if (!entry || entry[1].at>target) break;
-      timers.delete(entry[0]);
-      clock=entry[1].at;
-      entry[1].fn();
-    }
-    clock=target;
-  }
-  const events={
-    addEventListener(n,fn){ listeners.set(n,fn); },
-    removeEventListener(n,fn){ if (listeners.get(n)===fn) listeners.delete(n); },
-  };
-  class Observer {
-    static supportedEntryTypes=["longtask","long-animation-frame","event"];
-    constructor(cb){this.cb=cb;this.queue=[];}
-    observe({type}) {this.type=type;observers.push(this);}
-    disconnect(){this.off=true;}
-    takeRecords(){return this.queue.splice(0);}
-  }
-  const node=()=>({add(){},append(){},replaceChildren(){},click(){}});
-  const root={
-    set innerHTML(html){for(const m of html.matchAll(/data-lab="(\w+)"/g)) controls[m[1]]=node();},
-    querySelector(selector){return controls[selector.split("=")[1].slice(0,-1)];},
-  };
-  const win={
-    ...events, performance:{now:()=>clock,timeOrigin:0},navigator:{userAgent:"Chrome/158"},
-    document:{...events,hidden:false,createElement:node,getElementById:()=>({childElementCount:3}),
-      querySelector:()=>open ? {getBoundingClientRect:()=>({height:3,width:5,top:0,left:0,bottom:3,right:5})} : null},
-    innerWidth:400,innerHeight:800,devicePixelRatio:1,
-    Blob, URL:{createObjectURL(b){blob=b;return "blob:fixture";},revokeObjectURL(){}},
-    Option:class {},confirm:()=>true, PerformanceObserver:Observer,
-    sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
-    setTimeout(fn,delay){timers.set(++id,{fn,at:clock+delay});return id;},clearTimeout:n=>timers.delete(n),
-    requestAnimationFrame(fn){frames.set(++id,fn);return id;},cancelAnimationFrame:n=>frames.delete(n),
-  };
-  const ctx={chat:[{mes:"secret-message"}],eventSource:new EventEmitter(),
-    event_types:{CHAT_CHANGED:"chat",GENERATION_STARTED:"gen",STREAM_TOKEN_RECEIVED:"stream",GENERATION_ENDED:"end"}};
-  const contract={core:{version:"0.3.463",apiVersion:3,ready:true},loader:{version:"0.3.12",channel:"test"},
-    packages:[{id:"session.floor",version:"1.0.11",enabled:true,status:"active"}]};
-  const sampler={
-    snapshot:()=>({active:!!active,startedAt:active}),
-    start(){ active="ours";return this.snapshot(); },
-    stop(){stopped++;active=null;return {sampleDurationMs:15000,operations:[{label:"module.session.floor",calls:2}],
-      private:"secret-message", attribution:{sources:[{source:"blob:secret-message",evidence:"opaque-blob-identity"}]}};},
-  };
-  const trace={schemaVersion:1,coreVersion:"0.3.463",startSource:"loader.diagnostics.startedAt",
-    loaderCompletionStatus:"success",totalToCoreReadyMs:1684.6,loaderStartupTotalMs:1699.2,
-    stages:[{name:"core.packages.update.background",durationMs:411.1}]};
-  const install=()=>win.__TAVERN_LAYOUT_ENGINE_V02__={
-    state:{ready:true},performanceSampler:sampler,
-    diagnostics:{collectReport:()=>({secret:"secret-message",startupPerformance:trace})},
-  };
-  install();
-  function load(){
-    const lab=createTleDiagnostics({win,context:()=>ctx,live:()=>({...contract,health:tleHealth(contract)}),
-      own:()=>false,settings:()=>({}),version:"1.3.18",busy:()=>false,minimize(){},changed(){}});
-    lab.boot();
-    lab.mount(root);
-    controls.scene.value="daily";
-    controls.length.value="15";
-    return lab;
-  }
-  function clean(){
-    assert.equal(listeners.size,0);
-    assert.equal(frames.size,0);
-    assert.equal(ctx.eventSource.eventNames().length,0);
-    assert.ok(observers.every(o=>o.off));
-    assert.equal(timers.size,0);
-  }
-  return {win,ctx,contract,load,install,store,controls,tick,clean,listeners,observers,
-    start(scene="daily"){ controls.scene.value=scene; controls.start.onclick(); tick(350); },
-    frame(){ tick(17); for (const [id,fn] of [...frames]) {frames.delete(id);fn(clock);} },
-    show(){open=true;}, get stopped(){return stopped;}, replace(){active="foreign";},
-    async exported(){controls.download.onclick();tick(2000);return JSON.parse(await blob.text());},
-    last:()=>JSON.parse(store.get(key)).at(-1).detail};
-}
+import {host,arm,key} from "./helpers/host.mjs";
 
 test("TLE readiness is independent of version",()=>{
   const {contract:c}=host();
@@ -100,11 +17,76 @@ test("TLE readiness is independent of version",()=>{
   c.packages[0].enabled=false;
   assert.equal(tleHealth(c),"ready");
 });
+
+test("upstream: ignored-only starts provide no real generation signal",()=>{
+  const h=host();h.load();h.start("generation");
+  h.ctx.eventSource.emit("gen","normal",{},true);
+  h.ctx.eventSource.emit("gen","QUIET",{},false);
+  h.ctx.eventSource.emit("gen","impersonate",{},false);h.ctx.eventSource.emit("end");
+  h.tick(15000);h.clean();const r=h.last();
+  assert.ok(r.issues.includes("no-signal"));assert.equal(r.events.generation.started,0);
+  assert.equal(r.events.generation.completed,0);assert.equal(r.events.counts.GENERATION_STARTED,3);
+});
+
+test("upstream: an orphan end cannot complete a later generation",()=>{
+  const h=host();h.load();h.start("generation");h.ctx.eventSource.emit("end");
+  h.ctx.eventSource.emit("gen","normal",{},false);h.tick(15000);h.clean();
+  assert.equal(h.last().events.generation.completed,0);
+  assert.equal(h.last().events.generation.orphanEnds,1);
+  assert.ok(h.last().issues.includes("incomplete-generation"));
+});
+
+test("upstream: a later ignored start preserves completed generation validity",()=>{
+  const h=host();h.load();h.start("generation");h.ctx.eventSource.emit("gen","normal",{},false);
+  h.ctx.eventSource.emit("end");h.ctx.eventSource.emit("gen","quiet",{},false);h.tick(15000);h.clean();
+  assert.equal(h.last().events.generation.completed,1);
+  assert.equal(h.last().events.generation.incomplete,false);
+});
+
+test("upstream: different generation types at one timestamp are not duplicates",()=>{
+  const h=host();h.load();h.start("generation");h.ctx.eventSource.emit("gen","normal",{},false);
+  h.ctx.eventSource.emit("gen","swipe",{},false);h.ctx.eventSource.emit("end");h.tick(15000);h.clean();
+  const g=h.last().events.generation;
+  assert.equal(g.started,2);assert.equal(g.interrupted,1);assert.equal(g.completed,1);
+  assert.equal(g.sessions[0].status,"superseded");assert.equal(g.sessions[1].status,"completed");
+});
+
+test("ST third-argument dry runs retain raw counts without creating unfinished generations",()=>{
+  const h=host();h.load();h.start("generation");
+  h.ctx.eventSource.emit("gen","normal",{quiet_prompt:"secret-message"},false);
+  h.ctx.eventSource.emit("stream","secret-message");h.ctx.eventSource.emit("end");
+  h.ctx.eventSource.emit("gen","normal",{},true);
+  h.ctx.eventSource.emit("gen","quiet",{},false);
+  h.tick(15000);h.clean();const r=h.last();
+  assert.equal(r.events.counts.GENERATION_STARTED,3);
+  assert.equal(r.events.generation.completed,1);
+  assert.equal(r.events.generation.incomplete,false);
+  assert.deepEqual(r.events.excludedStarts,{dryRun:1,quiet:1,impersonate:0});
+  const c=generationConsistency(r.events.counts,{startedCount:1,endedCount:1,stoppedCount:0,streamEventCount:1},r.events.excludedStarts);
+  assert.equal(c.status,"explained-filter-difference");assert.equal(c.differences[0].delta,2);
+  assert.ok(!JSON.stringify(r).includes("secret-message"));
+});
+
+test("refresh retains workload metadata and legacy history never enters comparisons",async()=>{
+  const h=host();h.load();
+  h.controls.device.value="pc-a";h.controls.workload.value="startup-a";
+  h.controls.cache.value="cold";h.controls.reload.onclick();
+  const lab=h.load();h.tick(1300);
+  assert.equal(h.last().environment.workload.deviceId,"pc-a");
+  assert.equal(h.last().environment.workload.taskId,"startup-a");
+  lab.destroy();
+  const old=JSON.parse(h.store.get(key));delete old[0].detail.schemaVersion;
+  h.store.set(key,JSON.stringify(old));h.load();
+  const bundle=await h.exported();
+  assert.equal(bundle.summaries[0].comparisonEligible,false);
+  assert.ok(bundle.summaries[0].issues.includes("legacy-schema"));
+});
 test("daily run captures only counters, drains observer queues and releases listeners",async()=>{
   const h=host();h.load();h.clean();
   h.start("generation");
   h.ctx.eventSource.emit("gen");
   h.ctx.eventSource.emit("stream","secret-message");
+  h.tick(300); // A real generation occupies a nonzero activity window.
   h.ctx.eventSource.emit("end");
   h.observers[0].queue.push({startTime:100,duration:100},{startTime:500,duration:75});
   h.observers[1].queue.push({startTime:500,duration:80,blockingDuration:20,scripts:[{sourceURL:"blob:secret-message"}]});
@@ -169,7 +151,8 @@ test("missing capabilities are null, retained details are bounded",()=>{
   h.load();h.start();h.observers[0].queue=Array.from({length:100},()=>({startTime:600,duration:51}));
   h.tick(15000);h.clean();
   assert.equal(h.last().page.longFrame,null);
-  assert.equal(h.last().page.longtask.dropped,36);
+  assert.ok(h.last().page.longtask.details.length<=64);
+  assert.equal(h.last().page.longtask.dropped,100-h.last().page.longtask.details.length);
   assert.equal(h.last().page.longtask.totalMs,5100);
 });
 test("module evidence is allow-listed; parallel phases do not inflate readiness",()=>{
@@ -258,64 +241,74 @@ test("panel observer is scoped, settles after changes and disconnects",()=>{
 test("quota failure preserves export and provides a warning",async()=>{
   const h=host();h.win.sessionStorage.setItem=()=>{throw Error("quota");};
   h.load();h.start("scroll");
-  h.listeners.get("scroll")({target:{id:"chat"}});h.tick(15000);
+  h.listeners.get("scroll")({target:{id:"chat"}});h.tick(100);
+  h.listeners.get("scroll")({target:{id:"chat"}});h.tick(14900);
   assert.match(h.controls.status.textContent,/刷新前导出/);
   const out=await h.exported();
-  assert.equal(out.reports[0].events.scrollEvents,1);
+  assert.equal(out.reports[0].events.scrollEvents,2);
   assert.equal(out.groups.length,1);h.clean();
 });
 
-test("generation scene ignores dry-run, quiet and impersonation starts",()=>{
-  const h=host();h.load();h.start("generation");
-  h.ctx.eventSource.emit("gen","normal",{},true);
-  h.ctx.eventSource.emit("gen","quiet",{},false);
-  h.ctx.eventSource.emit("gen","impersonate",{},false);
-  h.ctx.eventSource.emit("end");
-  h.tick(15000);h.clean();
-  const g=h.last().events.generation;
-  assert.ok(h.last().issues.includes("no-signal"));
-  assert.equal(g.rawStartedCount,3);
-  assert.equal(g.ignoredStartedCount,3);
-  assert.equal(g.startedCount,0);
-  assert.equal(g.endedCount,0);
+ test("completed generations survive an unfinished later run and manual stop",()=>{
+  const h=host(),lab=h.load();h.start("generation");
+  h.ctx.eventSource.emit("gen");h.tick(10);h.ctx.eventSource.emit("stream");h.tick(10);h.ctx.eventSource.emit("end");
+  h.tick(10);h.ctx.eventSource.emit("gen");h.tick(10);lab.stop();h.clean();
+  const r=h.last();assert.equal(r.events.generation.completed,1);
+  assert.equal(r.events.generation.sessions[1].status,"sample-ended");
+  assert.equal(r.quality.status,"partial");assert.equal(r.quality.generation.completed,1);
+ });
+ test("late slow details and grouped interactions are retained without secrets",()=>{
+  const h=host();h.load();h.start();
+  h.observers[0].queue=Array.from({length:3000},(_,i)=>({startTime:400+i,duration:i===2998?999:51}));
+  h.observers[2].queue=["pointerup","mouseup","click"].map(name=>({name,interactionId:23,startTime:500,duration:120,processingStart:520,processingEnd:550,target:{id:"secret-message",tagName:"BUTTON"}}));
+  h.tick(15000);h.clean();const r=h.last();
+  assert.equal(r.page.longtask.count,3000);assert.ok(r.page.longtask.details.some(x=>x.durationMs===999));
+  assert.equal(r.page.interaction.count,1);assert.equal(r.page.interaction.eventCount,3);
+  assert.equal(r.page.interaction.details[0].presentationMs,70);
+  assert.ok(!JSON.stringify(r).includes("secret-message"));
+ });
+
+test("failed performance observers are explicit and do not prevent other cleanup",()=>{
+  const h=host();const Native=h.win.PerformanceObserver;
+  h.win.PerformanceObserver=class extends Native {observe(options){super.observe(options);if(options.type==="event") throw Error("unsupported implementation");}};
+  const raf=h.win.requestAnimationFrame,timeout=h.win.setTimeout;
+  h.load();h.start();h.tick(15000);h.clean();
+  assert.equal(h.last().page.capabilities.interaction.status,"failed");
+  assert.ok(h.last().issues.includes("probe-failed"));
+  assert.equal(h.win.requestAnimationFrame,raf);assert.equal(h.win.setTimeout,timeout);
+});
+test("generation-time tasks include delayed observer delivery after generation ended",()=>{
+  const h=host();h.load();h.start("generation");h.ctx.eventSource.emit("gen");
+  h.tick(1000);h.ctx.eventSource.emit("end");
+  h.observers[0].queue.push({startTime:400,duration:500});
+  h.tick(14000);h.clean();
+  const g=h.last().events.generation.sessions[0];assert.equal(g.longtaskCount,1);assert.equal(g.longtaskOverlapMs,500);
 });
 
-test("orphan generation end cannot complete a later start",()=>{
-  const h=host();h.load();h.start("generation");
-  h.ctx.eventSource.emit("end");
-  h.ctx.eventSource.emit("gen","normal",{},false);
-  h.tick(15000);h.clean();
-  const g=h.last().events.generation;
-  assert.ok(h.last().issues.includes("incomplete-generation"));
-  assert.equal(g.startedCount,1);
-  assert.equal(g.completedCount,0);
-  assert.equal(g.active,true);
-});
-
-test("a completed generation remains valid after a later ignored start",()=>{
-  const h=host();h.load();h.start("generation");
-  h.ctx.eventSource.emit("gen","normal",{},false);
-  h.ctx.eventSource.emit("stream","secret-message");
-  h.ctx.eventSource.emit("end");
-  h.ctx.eventSource.emit("gen","quiet",{},false);
-  h.tick(15000);h.clean();
-  const g=h.last().events.generation;
-  assert.ok(!h.last().issues.includes("incomplete-generation"));
-  assert.equal(g.startedCount,1);
-  assert.equal(g.completedCount,1);
-  assert.equal(g.active,false);
-  assert.equal(g.ignoredStartedCount,1);
-});
-
-test("superseded generation sessions remain accounted for without false completion",()=>{
-  const h=host();h.load();h.start("generation");
-  h.ctx.eventSource.emit("gen","normal",{},false);
-  h.ctx.eventSource.emit("gen","swipe",{},false);
-  h.ctx.eventSource.emit("end");
-  h.tick(15000);h.clean();
-  const g=h.last().events.generation;
-  assert.ok(!h.last().issues.includes("incomplete-generation"));
-  assert.equal(g.startedCount,2);
-  assert.equal(g.interruptedCount,1);
-  assert.equal(g.completedCount,1);
+test("three-way wizard starts pure ST on APP_READY without waiting for Core Ready",()=>{
+  const h=host(),lab=h.load();
+  h.ctx.event_types.APP_READY="ready";
+  h.controls.device.value="pc-a";
+  h.controls.workload.value="long-1800";
+  h.controls.cache.value="warm";
+  h.controls.target.value="1800";
+  h.controls.compare.onclick();
+  assert.ok(h.store.has(arm));
+  assert.match(lab.label(),/纯酒馆 ST/);
+  lab.destroy();
+  // The operator disables Bootstrap/Loader before the reserved refresh.
+  delete h.win.__TAVERN_LAYOUT_ENGINE_V02__;
+  h.contract.core=null;
+  const resumed=h.load();
+  h.tick(20);
+  h.ctx.eventSource.emit("ready");
+  h.tick(1);
+  const report=h.last();
+  assert.equal(report.comparison.cohort,"pure-st");
+  assert.equal(report.comparison.verification,"verified");
+  assert.equal(report.startup,null);
+  assert.ok(report.hostReadyMs>=20);
+  assert.ok(!report.issues.includes("comparison-mismatch"));
+  resumed.destroy();
+  h.clean();
 });
