@@ -792,7 +792,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
           const behavior=latest.guide.behavior,b=block("功能行为逐步记录 · "+behavior.type,true);
           line(b,"确认方式："+behavior.verification+"；第二帧不等于功能完成；确认时间含人工等待。");
           for(const x of behavior.steps||[]) {
-            line(b,x.kind+(x.round?" · 第 "+x.round+" 轮":"")+" · 第二帧 "+ms(x.secondFrameMs)+" · 确认上限 "+ms(x.confirmationMs));
+            const timing=Number.isFinite(x.secondFrameMs)?" · 后续两帧 "+ms(x.secondFrameMs)+" · 人工确认上限 "+ms(x.confirmationMs):Number.isFinite(x.generationDurationMs)?" · AI 生成 "+ms(x.generationDurationMs)+" · 生成结束→确认上限 "+ms(x.confirmationMs):"";
+            line(b,x.kind+(x.round?" · 第 "+x.round+" 轮":"")+timing);
+            if(typeof x.after?.roleChanged==="boolean")line(b,"角色状态："+(x.after.roleChanged?"已切换到另一角色":"已恢复原角色 A"));
             if(x.after?.hidden!=null)line(b,"楼层 "+x.after.total+" · 隐藏 "+x.after.hidden+" · 挂载 "+(x.after.mounted??"—"));
             if(x.scrollCount)line(b,"滚动 "+x.scrollCount+" 次 · 最大帧间隔 "+ms(x.maxFrameGapMs)+" · 超 50ms "+x.frameGapsOver50+" 次");
             if(x.longTaskOverlapMs!=null||x.longFrameOverlapMs!=null)line(b,"两帧窗口内长任务重叠 "+ms(x.longTaskOverlapMs)+" · 长帧重叠 "+ms(x.longFrameOverlapMs)+"（非模块独占耗时）");
