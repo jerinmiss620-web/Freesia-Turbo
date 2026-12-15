@@ -405,9 +405,7 @@ function collectCallbackReferenceNames(code) {
     const block = extractBalancedSegment(source, open, "(", ")", 2400);
     if (!block) continue;
     const args = splitTopLevelArgs(block.slice(1, -1));
-    let indexes = [];
-    if (method === "subscribe") indexes = [args.length > 1 ? 1 : 0];
-    else if (callbackArgIndex.has(method)) indexes = [callbackArgIndex.get(method)];
+    const indexes = callbackArgIndex.has(method) ? [callbackArgIndex.get(method)] : [];
     for (const index of indexes) {
       const candidate = String(args[index] || "").trim();
       const ident = candidate.match(/^(?:async\s+)?(?:this\.)?([A-Za-z_$][\w$]*)$/);
@@ -538,14 +536,18 @@ function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4, sourcePosition
     for (const chunk of frontier) {
       const code = maskDeferredCallbackBodies(chunk.code);
       const candidates = new Set();
-      const callRe = /(?:this\.|\b)([A-Za-z_$][\w$]{2,})\s*\(/g;
+      const callRe = /([A-Za-z_$][\w$]{2,})\s*\(/g;
       let cm;
       while ((cm = callRe.exec(code)) !== null) {
         const fnName = cm[1];
+        const prefix = code.slice(Math.max(0, cm.index - 18), cm.index);
+        const isMemberCall = /\.\s*$/.test(prefix);
+        const isThisCall = /\bthis\.\s*$/.test(prefix);
+        const isConstructorCall = /\bnew\s+$/.test(prefix);
         const openParen = cm.index + cm[0].length - 1;
         const callBlock = extractBalancedSegment(code, openParen, "(", ")", 2400);
         const afterCall = callBlock ? code.slice(openParen + callBlock.length).match(/^\s*(.)/)?.[1] : "";
-        if (callSkip.has(fnName) || afterCall === "{") continue;
+        if (callSkip.has(fnName) || afterCall === "{" || (isMemberCall && !isThisCall) || isConstructorCall) continue;
         candidates.add(fnName);
       }
       for (const callbackNameRef of collectCallbackReferenceNames(code)) {
