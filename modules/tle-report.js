@@ -7,6 +7,7 @@ export const SCENES = {
   generation: "生成 / 流式输出", navigation: "导航栏", hub: "Engine Hub",
   session: "会话侠", floor: "楼层侠", organizer: "整理侠", search: "全局搜索",
   info: "信息站", picker: "快捷选择器", characters: "角色卡资源管理", worldbooks: "世界书资源管理", longevity: "长时间运行", reload: "刷新启动", enable: "重新启用",
+  "quick-switch":"快切执行", "plan-apply":"方案应用与绑定", "floor-hide":"楼层隐藏（虚拟化关）", "floor-hide-virtual":"楼层隐藏（虚拟化开）", "feature-lifecycle":"功能生命周期",
 };
 export const round = v => Number.isFinite(v) ? Math.round(v * 10) / 10 : null;
 export const code = v => typeof v === "string" && /^[\w.:-]{1,128}$/.test(v) ? v : null;

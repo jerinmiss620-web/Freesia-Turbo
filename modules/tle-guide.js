@@ -20,6 +20,11 @@ export const hints={
   picker:"点击信息站的模型等可选项目，打开快捷选择器",
   characters:"进入角色卡列表，连续滚动或输入搜索词",
   worldbooks:"进入世界书，切换书目、搜索或连续滚动",
+  "quick-switch":"选择可逆快切 A/B，跟随胶囊反复切换并确认",
+  "plan-apply":"选择可逆方案或绑定 A/B，跟随胶囊确认每次实际应用",
+  "floor-hide":"虚拟化关闭：隐藏、滚动、真实生成、恢复",
+  "floor-hide-virtual":"虚拟化开启：隐藏、滚动、真实生成、恢复",
+  "feature-lifecycle":"反复应用、恢复并关闭面板，逐轮记录生命周期残留",
 };
 export const timed=new Set(["daily","idle","longevity","floor","info"]);
 export const panels=new Set(["navigation","hub","session","organizer","search","picker","characters","worldbooks"]);

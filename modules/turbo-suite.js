@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.4)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.5)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -52,7 +52,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.4";
+  const VERSION = "1.4.5";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -14269,12 +14269,14 @@ button.lt-btn.danger {
     pill.toggleAttribute("data-lab", Boolean(label));
     if (label) {
       const running = tleLab.active();
-      if (text?.textContent === label && toggle?.textContent === (running ? "停止" : tleLab.pending() ? "继续" : "报告")) return;
+      const confirming = tleLab.confirming?.();
+      const actionLabel = confirming ? "确认步骤" : running ? "停止" : tleLab.pending() ? "继续" : "报告";
+      if (text?.textContent === label && toggle?.textContent === actionLabel) return;
       if (dot) dot.className = "lt-pill-dot " + (running ? "measuring" : "waiting");
       if (toggle) {
-        toggle.classList.toggle("primary", !running);
-        toggle.classList.toggle("danger", running);
-        toggle.textContent = running ? "停止" : tleLab.pending() ? "继续" : "报告";
+        toggle.classList.toggle("primary", !running || confirming);
+        toggle.classList.toggle("danger", running && !confirming);
+        toggle.textContent = actionLabel;
       }
       if (countBadge) {
         countBadge.classList.remove("warn");
@@ -14403,6 +14405,7 @@ button.lt-btn.danger {
     };
     pill.querySelector(".lt-pill-toggle")?.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (tleLab?.confirming?.()) { tleLab.confirmStep(); return; }
       if (tleLab?.active()) { tleLab.stop(); showLab(); return; }
       if (!state.running && tleLab?.pending()) { tleLab.advance(); return; }
       if (!state.running && tleLab?.label()) { showLab(); return; }

@@ -1,6 +1,6 @@
 // Explicit opt-in registration/cancellation evidence, not a callback profiler.
 // No callback is wrapped or retained. Existing scheduled work stays native.
-export function startLifecycleProbe(win) {
+export function startLifecycleProbe(win,bus=null) {
   const now=()=>win.performance.now();
   const at=now(), restorers=[], rows=new Map(), intervals=new Map(), sources=new Map(), api=[];
   let active=true, overflow=0, sourceOverflow=0, hookMs=0, stackBudget=256;
@@ -17,7 +17,7 @@ export function startLifecycleProbe(win) {
     if(!rows.has(key)){
       if(rows.size>=128){overflow++;return null;}
       rows.set(key,{kind,...source,created:0,observeCalls:0,unobserveCalls:0,disconnectCalls:0,
-        scheduled:0,cancelCalls:0,matchedCancels:0,openAtStop:0});
+        scheduled:0,cancelCalls:0,matchedCancels:0,openAtStop:0,listenerAdds:0,listenerRemoves:0,listenerUncertain:0,explicitOpen:0,activeTargets:0});
     }
     return rows.get(key);
   }
@@ -37,6 +37,7 @@ export function startLifecycleProbe(win) {
       api.push({kind:label,status:"available"});
     }catch{api.push({kind:label,status:"not-patchable"});}
   }
+  function checkpoint(){const all=[...rows.values()];return {listenerOpen:all.reduce((a,r)=>a+r.explicitOpen,0),observedTargets:all.reduce((a,r)=>a+r.activeTargets,0),intervalOpen:intervals.size,listenerUncertain:all.reduce((a,r)=>a+r.listenerUncertain,0),overflow,sourceOverflow};}
   function stop(){
     if(!active)return null;
     active=false;const cleanupAt=now();
@@ -50,8 +51,24 @@ export function startLifecycleProbe(win) {
   }
   let setupMs=0;
   try {
+    // Exact explicit registrations only. once/signal and exotic options are uncertain.
+    const targets=new WeakMap();const valid=v=>v!==null&&(typeof v==="function"||typeof v==="object");
+    function option(o){if(o==null||typeof o==="boolean")return {capture:!!o};if(typeof o!=="object")return null;
+      const values={};for(const k of ["capture","once","signal"]){let p=o,d;while(p&&!d){d=Object.getOwnPropertyDescriptor(p,k);p=Object.getPrototypeOf(p);}if(d&&!("value" in d))return null;values[k]=d?.value;}
+      return values.once||values.signal?null:{capture:!!values.capture};}
+    function listener(target,type,cb,opts,adding,kind){if(!valid(target)||!valid(cb)||typeof type!=="string")return;
+      const parsed=option(opts);if(!parsed){if(adding){const r=row(kind,site());if(r)r.listenerUncertain++;}return;}
+      let types=targets.get(target);if(!types){if(!adding)return;targets.set(target,types=new Map());}
+      const key=kind+":"+type+":"+Number(parsed.capture);let callbacks=types.get(key);if(!callbacks){if(!adding)return;if(types.size>=128){overflow++;return;}types.set(key,callbacks=new WeakMap());}
+      const prior=callbacks.get(cb);if(adding){if(prior&&kind==="event-listener")return;const r=prior?.r||row(kind,site());if(!r)return;callbacks.set(cb,{r,count:(prior?.count||0)+1});r.listenerAdds++;r.explicitOpen++;}
+      else if(prior){prior.r.listenerRemoves++;prior.r.explicitOpen=Math.max(0,prior.r.explicitOpen-1);if(--prior.count<=0)callbacks.delete(cb);}}
+    for(const [method,adding] of [["addEventListener",true],["removeEventListener",false]])patch(win.EventTarget?.prototype,method,native=>function(type,cb,options){const result=Reflect.apply(native,this,arguments);account(()=>listener(this,type,cb,options,adding,"event-listener"));return result;},method);
+    let busDepth=0;for(const [method,adding] of [["on",true],["addListener",true],["off",false],["removeListener",false]]){
+      if(typeof bus?.[method]!=="function")continue;patch(bus,method,native=>function(type,cb){const outer=busDepth++===0;let result;try{result=Reflect.apply(native,this,arguments);}finally{busDepth--;}
+        if(outer)account(()=>listener(this,type,cb,false,adding,"host-event-listener"));return result;},"host."+method);}
+
     for(const name of ["MutationObserver","ResizeObserver","IntersectionObserver"]) {
-      const Native=win[name],identities=new WeakMap();
+      const Native=win[name],identities=new WeakMap(),observed=new WeakMap();
       if(typeof Native!=="function"){api.push({kind:name,status:"unsupported"});continue;}
       function get(instance){if(!identities.has(instance))identities.set(instance,row(name,site()));return identities.get(instance);}
       patch(win,name,original=>new Proxy(original,{
@@ -62,7 +79,10 @@ export function startLifecycleProbe(win) {
         if(typeof Native.prototype[method]!=="function")continue;
         patch(Native.prototype,method,original=>function(...args){
           const result=Reflect.apply(original,this,args);
-          account(()=>{const r=get(this);if(r)r[field]++;});return result;
+          account(()=>{const r=get(this);if(!r)return;r[field]++;let state=observed.get(this);if(!state)observed.set(this,state={targets:new WeakSet(),count:0});
+          if(method==="observe"&&valid(args[0])&&!state.targets.has(args[0])){state.targets.add(args[0]);state.count++;r.activeTargets++;}
+          else if(method==="unobserve"&&valid(args[0])&&state.targets.delete(args[0])){state.count--;r.activeTargets=Math.max(0,r.activeTargets-1);}
+          else if(method==="disconnect"){r.activeTargets=Math.max(0,r.activeTargets-state.count);state.targets=new WeakSet();state.count=0;}});return result;
         },name+"."+method);
       }
     }
@@ -84,5 +104,6 @@ export function startLifecycleProbe(win) {
     }
   }catch(error){stop();throw error;}
   setupMs=now()-at;
+  stop.checkpoint=checkpoint;
   return stop;
 }
