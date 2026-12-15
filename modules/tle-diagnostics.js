@@ -422,7 +422,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       return;
     }
     lastRun={scene:s.scene,seconds:s.seconds,workload:s.workload,control:s.control,goal:s.goal,behaviorType:s.behaviorType};
-    if(wizard) {wizard.done=true;}
+    if(wizard) {wizard.done=true;saveWizard();}
     if (!measured) { feedback="已停止 · 展开重试";update(feedback);return; }
     try {
       const {page,events}=measured;
