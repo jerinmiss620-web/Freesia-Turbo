@@ -137,7 +137,7 @@ test("parenthesized callback expressions are not mistaken for invoked IIFEs", as
     "const firstHandler = (() => { return true; });",
     "const secondHandler = (async () => { return true; });",
     "const thirdHandler = (function () { return true; });",
-  ].join("\\n");
+  ].join("\n");
   const report = await radar.scanBlackholes({
     scriptTrees: [{ id: "callbacks-only", name: "Callbacks only", enabled: true, content: source }],
     verifiedAssessmentsOverride: [],
