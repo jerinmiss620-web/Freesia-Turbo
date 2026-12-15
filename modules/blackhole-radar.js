@@ -140,6 +140,15 @@ export function createBlackholeRadar({ regexShield } = {}) {
       ["character", "当前角色脚本树"],
     ];
     const treeSources = includeCharacter ? allTreeSources : allTreeSources.filter(([type]) => type !== "character");
+    const treeItemSignature = (item) => {
+      if (!item || typeof item !== "object") return "";
+      if (item.id) return "id:" + String(item.id);
+      if (item.type === "folder" || Array.isArray(item.scripts)) {
+        const children = Array.isArray(item.scripts) ? item.scripts : [];
+        return "folder:" + String(item.name || "") + ":" + children.map(treeItemSignature).join("|");
+      }
+      return "script:" + String(item.name || "") + ":" + String(item.content || "") + ":" + String(item.info || "");
+    };
     const recordSource = (source, status, count = 0, detail = "") => {
       if (sourceDiagnostics) sourceDiagnostics.push({ source, status, count, detail });
     };
@@ -159,7 +168,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       let explicitDuplicates = 0;
       for (const item of explicitTrees) {
         if (!item || typeof item !== "object") continue;
-        const key = item.id ? "explicit:" + item.id : "explicit:" + String(item.name || "") + ":" + String(item.content || "");
+        const key = item.id ? "explicit:" + item.id : "explicit:" + treeItemSignature(item);
         if (explicitSeen.has(key)) { explicitDuplicates += 1; continue; }
         explicitSeen.add(key);
         explicitMerged.push({ ...item, _origin: "显式传入脚本树" });
@@ -222,7 +231,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
         const id = item.id ? String(item.id) : "";
         const key = id
           ? bucket.scope + ":" + id
-          : bucket.scope + ":" + String(item.name || "") + ":" + String(item.content || "");
+          : bucket.scope + ":" + treeItemSignature(item);
         if (seenKeys.has(key)) { duplicateCount += 1; continue; }
         seenKeys.add(key);
         merged.push({ ...item, _origin: bucket.origin });
