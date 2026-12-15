@@ -338,20 +338,24 @@ function splitTopLevelArgs(argListInner) {
 
 function extractFunctionDefinitionsMap(code) {
   const map = new Map();
+  const addDefinition = (name, definition) => {
+    if (!map.has(name)) map.set(name, []);
+    map.get(name).push(definition);
+  };
   const fnDeclRe = /(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/g;
   let m;
   while ((m = fnDeclRe.exec(code)) !== null) {
     const name = m[1];
     const openBrace = m.index + m[0].length - 1;
     const body = extractBalancedSegment(code, openBrace, "{", "}", 4000);
-    if (body && !map.has(name)) map.set(name, { name, body, index: m.index });
+    if (body) addDefinition(name, { name, body, index: m.index });
   }
   const varFnRe = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\s*\([^)]*\)|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)\s*\{/g;
   while ((m = varFnRe.exec(code)) !== null) {
     const name = m[1];
     const openBrace = m.index + m[0].length - 1;
     const body = extractBalancedSegment(code, openBrace, "{", "}", 4000);
-    if (body && !map.has(name)) map.set(name, { name, body, index: m.index });
+    if (body) addDefinition(name, { name, body, index: m.index });
   }
   const methodRe = /(?:^|\n)[ \t]*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^){;\n]*\)\s*\{/g;
   const kwSkip = new Set(["if", "for", "while", "switch", "catch", "function", "return", "else", "try"]);
@@ -360,9 +364,26 @@ function extractFunctionDefinitionsMap(code) {
     if (kwSkip.has(name)) continue;
     const openBrace = m.index + m[0].length - 1;
     const body = extractBalancedSegment(code, openBrace, "{", "}", 4000);
-    if (body && !map.has(name)) map.set(name, { name, body, index: m.index });
+    if (body) addDefinition(name, { name, body, index: m.index });
   }
   return map;
+}
+
+function resolveFunctionDefinition(fnMap, name, position) {
+  const value = fnMap.get(name);
+  if (!value) return null;
+  const definitions = Array.isArray(value) ? value : [value];
+  if (definitions.length <= 1 || !Number.isFinite(position)) return definitions[0] || null;
+  let best = null;
+  let bestDistance = Infinity;
+  for (const definition of definitions) {
+    const distance = Math.abs(Number(definition.index) - position);
+    if (distance < bestDistance) {
+      best = definition;
+      bestDistance = distance;
+    }
+  }
+  return best;
 }
 
 function collectCallbackReferenceNames(code) {
@@ -402,35 +423,38 @@ function collectCallbackReferenceNames(code) {
   return refs;
 }
 
-function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4) {
+function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4, sourcePosition = 0) {
   const expr = String(cbExpr || "").trim();
   if (!expr) return { callbackName: "(anonymous)", combinedCode: "", calledNames: [] };
 
   const calledNames = [];
-  const seen = new Set();
+  const seenDefinitions = new Set();
   const chunks = [expr];
   let totalChars = expr.length;
   let callbackName = "(anonymous)";
   const maxFunctions = 28;
   const maxCombinedChars = 60000;
 
-  const appendDefinition = (name, frontier) => {
-    if (!name || seen.has(name) || calledNames.length >= maxFunctions) return;
-    const def = fnMap.get(name);
-    if (!def || !def.body) return;
-    const body = String(def.body);
+  const appendDefinition = (name, callerPosition, frontier) => {
+    if (!name || calledNames.length >= maxFunctions) return;
+    const definition = resolveFunctionDefinition(fnMap, name, callerPosition);
+    if (!definition || !definition.body) return;
+    const definitionKey = name + "@" + definition.index;
+    if (seenDefinitions.has(definitionKey)) return;
+    const body = String(definition.body);
     if (totalChars + body.length > maxCombinedChars) return;
-    seen.add(name);
+    seenDefinitions.add(definitionKey);
     calledNames.push(name);
     chunks.push(body);
     totalChars += body.length;
-    frontier.push(body);
+    frontier.push({ code: body, position: definition.index });
   };
 
+  const initialFrontier = [{ code: expr, position: sourcePosition }];
   const directIdent = expr.match(/^(?:this\.)?([A-Za-z_$][\w$]*)$/);
   if (directIdent) {
     callbackName = directIdent[1];
-    appendDefinition(callbackName, []);
+    appendDefinition(callbackName, sourcePosition, initialFrontier);
   } else {
     const namedFn = expr.match(/^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/);
     if (namedFn) callbackName = namedFn[1];
@@ -446,22 +470,23 @@ function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4) {
     "log", "warn", "error", "includes", "then", "catch", "finally", "on", "once",
     "makeFirst", "makeLast", "addListener", "queueMicrotask",
   ]);
-  let frontier = chunks.slice();
+  let frontier = initialFrontier;
   for (let depth = 0; depth < maxDepth && frontier.length > 0; depth++) {
     const nextFrontier = [];
     for (const chunk of frontier) {
+      const code = chunk.code;
       const candidates = new Set();
       const callRe = /(?:this\.|\b)([A-Za-z_$][\w$]{2,})\s*\(/g;
       let cm;
-      while ((cm = callRe.exec(chunk)) !== null) {
+      while ((cm = callRe.exec(code)) !== null) {
         const fnName = cm[1];
         if (!callSkip.has(fnName)) candidates.add(fnName);
       }
-      for (const callbackNameRef of collectCallbackReferenceNames(chunk)) {
+      for (const callbackNameRef of collectCallbackReferenceNames(code)) {
         candidates.add(callbackNameRef);
       }
       for (const fnName of candidates) {
-        appendDefinition(fnName, nextFrontier);
+        appendDefinition(fnName, chunk.position, nextFrontier);
         if (calledNames.length >= maxFunctions || totalChars >= maxCombinedChars) break;
       }
       if (calledNames.length >= maxFunctions || totalChars >= maxCombinedChars) break;
@@ -750,7 +775,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
     const argsInner = parenBlock.length >= 2 ? parenBlock.slice(1, -1) : "";
     const args = splitTopLevelArgs(argsInner);
     const cbExpr = args[0] || "";
-    const resolved = resolveCallbackExpandedBody(cbExpr, fnMap, 4);
+    const resolved = resolveCallbackExpandedBody(cbExpr, fnMap, 4, dm.index);
     const declEnd = openParenIdx + parenBlock.length;
     const enclosingFn = findEnclosingFunctionName(text, dm.index);
 
@@ -1428,7 +1453,7 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
 
     if (eventsMatched.length === 0) continue;
 
-    const resolved = resolveCallbackExpandedBody(cbArg, fnMap, 4);
+    const resolved = resolveCallbackExpandedBody(cbArg, fnMap, 4, m.index);
     const code = resolved.combinedCode;
 
     const onDemandMatch = code.match(
