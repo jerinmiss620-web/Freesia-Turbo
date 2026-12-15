@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feat/tle-diagnostics-complete
+      - fix/dynamic-tle-comparison-20261215
   workflow_dispatch:
 
 permissions:
