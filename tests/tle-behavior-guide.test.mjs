@@ -74,3 +74,46 @@ test("EventEmitter removeAllListeners closes tracked explicit registrations",()=
   bus.removeAllListeners();
  }finally{stop();}
 });
+
+const promptSchemeEntryPoints=[
+ {name:"manager",selector:"[data-tle-prompt-entry-apply]",event:"click",source:"prompt-plan-manager"},
+ {name:"station",selector:'#tle-quick-picker[data-tle-quick-panel="information.quick.preset-scheme"] .tle-quick-option',event:"click",source:"prompt-plan-station"},
+ {name:"legacy",selector:"[data-companion-prompt-quick]",event:"change",source:"prompt-plan-legacy"},
+];
+for(const scene of ["quick-switch","plan-apply","feature-lifecycle"]){
+ for(const entry of promptSchemeEntryPoints){
+  test(scene+" prompt plan detects "+entry.name+" A/B without counting unrelated actions",()=>{
+   assert.equal(behaviorType(scene,"prompt-plan"),"prompt-plan");
+   assert.match(makeBehaviorSteps(scene,"prompt-plan")[1].text,/信息站.*管理方案.*应用/);
+   let clock=0,done=0;const listeners=new Map(),issues=[];
+   const doc={addEventListener:(k,f)=>listeners.set(k,f),removeEventListener:k=>listeners.delete(k),querySelector:()=>null,querySelectorAll:()=>[]};
+   const g=createBehaviorGuide({win:{document:doc},context:()=>({chat:[]}),own:()=>false,virtual:()=>({enabled:false}),scene,type:"prompt-plan",initial:{},target:1800,elapsed:()=>clock,deadline(){},complete(){done++},issues,rounds:1});
+   g.mount();
+   const fire=(type,selector,control={})=>{
+    // The hit can be a nested label/icon; closest resolves the real control.
+    listeners.get(type)({type,key:"Enter",target:{closest:s=>s===selector?control:null}});
+   };
+   const frames=()=>{clock+=16;g.frameGap(16);clock+=16;g.frameGap(16);};
+   assert.equal(g.confirm(),true);
+   for(const selector of ["[data-tle-preset-scheme-entry]","[data-tle-preset-scheme-refresh]","[data-tle-preset-scheme-close]","[data-tle-prompt-entry-rename]","[data-tle-prompt-entry-overwrite]",'#tle-quick-picker[data-tle-quick-panel="information.quick.preset"] .tle-quick-option']){
+    fire("click",selector);frames();assert.equal(g.confirm(),false);
+   }
+   fire("keydown",entry.selector);frames();assert.equal(g.confirm(),false);
+   fire(entry.event,entry.selector,{disabled:true});frames();assert.equal(g.confirm(),false);
+   fire("click",promptSchemeEntryPoints[1].selector,{getAttribute:()=>"true"});frames();assert.equal(g.confirm(),false);
+   for(let i=0;i<2;i++){
+    fire(entry.event,entry.selector,{getAttribute:()=>"false",value:"private-scheme-id"});
+    assert.equal(g.confirm(),false);
+    clock+=16;g.frameGap(16);assert.equal(g.confirm(),false);
+    clock+=16;g.frameGap(16);assert.equal(g.confirm(),true);
+   }
+   clock+=801;assert.equal(g.confirm(),true);assert.equal(done,1);
+   const report=g.finish({},clock,"complete");
+   assert.equal(report.behavior.steps.length,4);
+   assert.deepEqual(report.behavior.steps.filter(x=>x.triggerSource).map(x=>x.triggerSource),[entry.source,entry.source]);
+   assert.equal(report.effectiveMs,64);
+   assert.ok(!JSON.stringify(report).includes("private-scheme-id"));
+   assert.deepEqual(issues,[]);g.dispose();assert.equal(listeners.size,0);
+  });
+ }
+}

@@ -9,7 +9,7 @@ const quickPanels={preset:"information.quick.preset",model:"information.quick.ap
 const plans=new Set(["role-plan","prompt-plan","role-binding","theme-binding"]);
 export function behaviorType(s,t){
   if(isFloorBehavior(s))return "floor-hide";
-  if(s==="quick-switch")return quick.has(t)?t:"preset";
+  if(s==="quick-switch")return quick.has(t)||t==="prompt-plan"?t:"preset";
   if(s==="plan-apply")return plans.has(t)?t:"role-plan";
   return Object.hasOwn(labels,t)?t:"role-plan";
 }
@@ -20,6 +20,21 @@ const round=v=>Number.isFinite(v)?Math.round(v*10)/10:null;
 const hidden=m=>m?.is_system===true||m?.is_system==="true"||m?.is_system===1;
 const roots='#tle-quick-picker, #tle-chat-tools-panel, #tle-organizer-panel, .tle-quick-manager, .tle-sidebar-info, #tle-sidebar-info';
 const controls='button, [role="button"], .menu_button, [data-value], [role="option"], .select2-results__option, a, select, input[type="checkbox"]';
+// Capture only real application controls, not opening/closing the picker,
+// editing a scheme, or changing the native preset itself. Native keyboard
+// activation produces a click as well; a bare Enter is not an application.
+function promptPlanTrigger(e,t){
+  if(e.type==="change"){
+    const select=t.closest("[data-companion-prompt-quick]");
+    return select&&!select.disabled?"prompt-plan-legacy":null;
+  }
+  if(e.type!=="click")return null;
+  const apply=t.closest("[data-tle-prompt-entry-apply]");
+  if(apply)return apply.disabled?null:"prompt-plan-manager";
+  const option=t.closest('#tle-quick-picker[data-tle-quick-panel="information.quick.preset-scheme"] .tle-quick-option');
+  return option&&!option.disabled&&option.getAttribute?.("aria-pressed")!=="true"?"prompt-plan-station":null;
+}
+const promptPlanPath="信息站 → 当前预设方案：点选另一方案，或进入「管理方案」点击该方案的「应用」";
 export function makeBehaviorSteps(scene,type,rounds=3){
   if(isFloorBehavior(scene))return [
     {id:"baseline",text:"专用测试聊天：恢复全部楼层，关闭自动隐藏；打开楼层侠，填写保留数量 X，然后确认。"},
@@ -33,11 +48,11 @@ export function makeBehaviorSteps(scene,type,rounds=3){
     {id:"cleanup",text:"关闭楼层侠，静置后确认。按需还原测试前设置。",quiet:true},
   ];
   const label=labels[type]||"所选功能",disguise=type==="disguise";
-  const baseline=type==="role-binding"?"准备：当前角色 A 已有配套方案，确认当前方案已生效。":type==="theme-binding"?"准备：当前角色有包含 UI 主题/背景绑定的配套方案 A，并确认 A 已生效。":"准备 "+label+"："+(disguise?"准备可卸除的测试方案，先卸除。":"选两个可逆状态 A/B，先应用 A。")+"关闭相关面板，确认准备完成.";
+  const baseline=type==="prompt-plan"?"准备：同一测试预设内选两个不同条目状态的方案 A/B，先应用 A，关闭面板后确认。管理弹窗可能同时修改默认方案，请使用测试预设。":type==="role-binding"?"准备：当前角色 A 已有配套方案，确认当前方案已生效。":type==="theme-binding"?"准备：当前角色有包含 UI 主题/背景绑定的配套方案 A，并确认 A 已生效。":"准备 "+label+"："+(disguise?"准备可卸除的测试方案，先卸除。":"选两个可逆状态 A/B，先应用 A。")+"关闭相关面板，确认准备完成.";
   const steps=[{id:"baseline",text:baseline}];
   for(let i=1;i<=rounds;i++){
-    const applyText=type==="role-binding"?"切换到另一张已绑定不同配套方案的角色卡，等待自动应用完成。":type==="theme-binding"?"通过配套侠应用包含 UI 主题/背景绑定的方案 B。":disguise?"应用伪装侠测试方案。":"通过 "+label+" 切换/应用 B.";
-    const restoreText=type==="role-binding"?"切回原角色 A，等待原配套方案恢复。":type==="theme-binding"?"通过配套侠恢复方案 A。":disguise?"卸除伪装侠测试方案。":"通过同一入口恢复 A.";
+    const applyText=type==="prompt-plan"?"切换到方案 B："+promptPlanPath+"（也支持旧会话侠下拉框）。":type==="role-binding"?"切换到另一张已绑定不同配套方案的角色卡，等待自动应用完成。":type==="theme-binding"?"通过配套侠应用包含 UI 主题/背景绑定的方案 B。":disguise?"应用伪装侠测试方案。":"通过 "+label+" 切换/应用 B.";
+    const restoreText=type==="prompt-plan"?"恢复方案 A："+promptPlanPath+"，使用与切到 B 相同的入口。":type==="role-binding"?"切回原角色 A，等待原配套方案恢复。":type==="theme-binding"?"通过配套侠恢复方案 A。":disguise?"卸除伪装侠测试方案。":"通过同一入口恢复 A.";
     steps.push({id:"apply-b",round:i,action:true,text:"第 "+i+" 轮："+applyText+"确认实际生效。"});
     steps.push({id:"restore-a",round:i,action:true,text:"第 "+i+" 轮："+restoreText+"确认状态已恢复。"});
     if(scene==="feature-lifecycle")steps.push({id:"cleanup",round:i,quiet:true,text:"第 "+i+" 轮：关闭相关面板，静置后确认，记录残留。"});
@@ -70,6 +85,7 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
     if(!step||own(e)||!t?.closest)return;
     if(step.quiet){quietAt=elapsed();return;}
     if(!step.action)return;
+    let triggerSource=null;
     if(floor){
       if(step.id==="hide"&&!(e.type==="click"&&t.closest("[data-quick-hide-submit]")))return;
       if(step.id==="restore"&&!(e.type==="click"&&t.closest('[data-chat-action-submit="unhide"]')))return;
@@ -86,7 +102,8 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
       }else if(type==="disguise"){
         if(!t.closest(step.id==="apply-b"?'[data-mask-hero-action="apply"]':'[data-mask-hero-action="restore"]'))return;
       }else if(type==="prompt-plan"){
-        if(e.type!=="change"||!t.closest("[data-companion-prompt-quick]"))return;
+        triggerSource=promptPlanTrigger(e,t);
+        if(!triggerSource)return;
       }else if(type==="role-plan"||type==="theme-binding"){
         const button=t.closest(".tle-companion-plan .tle-companion-actions button, .tle-companion-plan .tle-companion-actions .menu_button");
         if(!button||String(button.textContent||"").trim()!=="应用")return;
@@ -99,7 +116,7 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
     }
     const at=elapsed();
     if(pending&&at-pending.at<100){pending.triggers++;return;}
-    pending={at,frames:0,secondFrameMs:null,triggers:(pending?.triggers||0)+1};
+    pending={at,frames:0,secondFrameMs:null,triggers:(pending?.triggers||0)+1,triggerSource};
     prompt="已记录候选操作；确认实际状态正确后点「确认步骤」。";
   }
   function confirm(){
@@ -117,7 +134,8 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
       key=[c.chatId,c.characterId,c.groupId];keep=x;
     }
     if(floor){const c=context();if(!key||key[0]!==c?.chatId||key[1]!==c.characterId||key[2]!==c.groupId)return reject("聊天已变化，请返回原测试聊天或停止重试。");}
-    if(step.action&&(!pending||pending.secondFrameMs===null))return reject("未捕获实际操作和后续两帧，请执行本步骤再确认。");
+    if(step.action&&!pending)return reject(type==="prompt-plan"?"尚未检测到预设条目方案的应用操作。"+promptPlanPath+"，等待生效后确认。":"尚未检测到「"+(labels[type]||type)+"」的实际操作，请按本步骤指引执行后再确认。");
+    if(step.action&&pending.secondFrameMs===null)return reject("已检测到操作，请等待后续两帧及实际状态生效，再确认。");
     if(step.scroll&&(scrollCount<2||scrollEnd-scrollStart<500))return reject("未捕获足够滚动，请持续上下滚动至少 0.5 秒后确认。");
     if(step.quiet&&at-quietAt<800)return reject("请静置至少 0.8 秒再确认。");
     const after=snapshot();
@@ -136,7 +154,7 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
     }
     if(!base)base=after;
     const row={kind:step.id,round:step.round??null,offsetMs:round(at),confirmation:"user-confirmed",before:records.at(-1)?.after||base,after};
-    if(step.action){row.triggerCount=pending.triggers;row.triggerOffsetMs=round(pending.at);row.secondFrameMs=round(pending.secondFrameMs);row.confirmationMs=round(at-pending.at);
+    if(step.action){if(pending.triggerSource)row.triggerSource=pending.triggerSource;row.triggerCount=pending.triggers;row.triggerOffsetMs=round(pending.at);row.secondFrameMs=round(pending.secondFrameMs);row.confirmationMs=round(at-pending.at);
       windows.push({kind:step.id,offsetMs:row.triggerOffsetMs,durationMs:row.secondFrameMs});}
     if(step.scroll){row.scrollCount=scrollCount;row.maxFrameGapMs=round(scrollGap);row.frameGapsOver50=scrollSlow;
       windows.push({kind:step.id==="baseline-scroll"?"unhidden-scroll":"hidden-scroll",offsetMs:round(scrollStart),durationMs:round(scrollEnd-scrollStart)});

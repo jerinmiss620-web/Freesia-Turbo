@@ -794,6 +794,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
           for(const x of behavior.steps||[]) {
             const timing=Number.isFinite(x.secondFrameMs)?" · 后续两帧 "+ms(x.secondFrameMs)+" · 人工确认上限 "+ms(x.confirmationMs):Number.isFinite(x.generationDurationMs)?" · AI 生成 "+ms(x.generationDurationMs)+" · 生成结束→确认上限 "+ms(x.confirmationMs):"";
             line(b,x.kind+(x.round?" · 第 "+x.round+" 轮":"")+timing);
+            if(x.triggerSource)line(b,"操作入口："+({"prompt-plan-manager":"预设方案管理弹窗","prompt-plan-station":"信息站预设方案快切","prompt-plan-legacy":"旧会话侠下拉框"}[x.triggerSource]||x.triggerSource));
             if(typeof x.after?.roleChanged==="boolean")line(b,"角色状态："+(x.after.roleChanged?"已切换到另一角色":"已恢复原角色 A"));
             if(x.after?.hidden!=null)line(b,"楼层 "+x.after.total+" · 隐藏 "+x.after.hidden+" · 挂载 "+(x.after.mounted??"—"));
             if(x.scrollCount)line(b,"滚动 "+x.scrollCount+" 次 · 最大帧间隔 "+ms(x.maxFrameGapMs)+" · 超 50ms "+x.frameGapsOver50+" 次");
@@ -918,7 +919,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       <div class="lt-row">
         <select data-lab="scene" aria-label="使用场景"></select>
         <select data-lab="behaviorType" aria-label="测试功能类型" hidden>
-          <option value="preset">预设</option><option value="model">模型</option><option value="connection">连接配置</option><option value="reasoning">推理格式</option><option value="world-info">全局世界书</option><option value="theme">UI 主题</option><option value="character">角色</option><option value="persona">User 身份</option><option value="role-plan">角色配套</option><option value="prompt-plan">预设条目方案</option><option value="role-binding">角色绑定</option><option value="theme-binding">主题绑定</option><option value="disguise">伪装侠</option>
+          <option value="preset">预设（整个预设）</option><option value="model">模型</option><option value="connection">连接配置</option><option value="reasoning">推理格式</option><option value="world-info">全局世界书</option><option value="theme">UI 主题</option><option value="character">角色</option><option value="persona">User 身份</option><option value="role-plan">角色配套</option><option value="prompt-plan">预设条目方案</option><option value="role-binding">角色绑定</option><option value="theme-binding">主题绑定</option><option value="disguise">伪装侠</option>
         </select>
         <select data-lab="length" aria-label="采样时长">
           <option value="15">15 秒</option><option value="30" selected>30 秒</option>
