@@ -7,7 +7,7 @@ import { generationConsistency, quality } from "./tle-metrics.js";
 import { buildTimeline, reportSections } from "./tle-analysis.js";
 import { environmentSnapshot } from "./tle-environment.js";
 import { readReportBundle } from "./tle-schema.js";
-import { behaviorStages,isBehavior,isFloorBehavior,behaviorType,floorPreflight,createBehaviorGuide } from "./tle-behavior-guide.js";
+import { behaviorStages,isBehavior,isFloorBehavior,behaviorSelection,floorPreflight,createBehaviorGuide } from "./tle-behavior-guide.js";
 
 const ARM = "freesia.tle.next.v1", HISTORY = "freesia.tle.history.v1", WIZARD = "freesia.tle.wizard.v1";
 const CORE = "__TAVERN_LAYOUT_ENGINE_V02__";
@@ -336,7 +336,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const stages=stageList();
     if(wizard.index+1<stages.length) {
       wizard.index++;wizard.done=false;saveWizard();
-      if(wizard.mode==="behavior"){feedback=prefix()+"下一项："+SCENES[stage()]+" · 展开确认测试类型和条件后开始";update(feedback);return;}
+      if(wizard.mode==="behavior"){$("behaviorType").value="";feedback=prefix()+"下一项："+SCENES[stage()]+" · 展开确认测试类型和条件后开始";update(feedback);return;}
       startStage();return;
     }
     if(wizard.mode==="comparison") {
@@ -580,7 +580,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     }
     seconds=Math.min(1800,Math.max(5,Number(seconds)||30));
     const workload=restoredWorkload||readWorkload();
+    const selectedBehavior=isBehavior(scene)?behaviorSelection(scene,restoredBehaviorType??$("behaviorType")?.value):null;
     if(isBehavior(scene)) {
+      if(!selectedBehavior){update("请先明确选择检测功能：整个预设与预设条目方案是不同操作。");$("behaviorType")?.focus?.();return;}
       if(versionSnapshot(live()).health!=="ready"){update("请先启用 TLE 并等待全部已启用功能包就绪。");return;}
       const pre=floorPreflight(scene,virtual?.()?.enabled,context()?.chat?.length,workload.targetFloors);
       if(pre==="virtualization"){update("本项要求虚拟化"+(scene==="floor-hide-virtual"?"开启":"关闭")+"；请手动调整后开始本项。");return;}
@@ -591,7 +593,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const cohort=wizard?.mode==="comparison"?currentCohort():null;
     const s=session={scene,control,seconds,workload,goal,comparisonCohort:cohort,
       issues:[],exit:()=>finish("discard"),core:win[CORE],epoch:Date.now(),uiMs:0,
-      behaviorType:isBehavior(scene)?behaviorType(scene,restoredBehaviorType??$("behaviorType")?.value):null,
+      behaviorType:selectedBehavior,
       lifecycleDeep:scene==="feature-lifecycle" || (!wizard && !startup && (isBehavior(scene)||["daily","longevity"].includes(scene)) && $("lifecycle")?.checked===true)};
     feedback="";
     win.addEventListener("pagehide",s.exit,{once:true});
@@ -653,8 +655,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const multi=panels.has(id)||id==="chat"||(isBehavior(id)&&!isFloorBehavior(id));
     $("behaviorType").hidden=!isBehavior(id)||isFloorBehavior(id);
     if(isBehavior(id)&&!isFloorBehavior(id)){
-      const field=$("behaviorType");for(const opt of field.options||[]){opt.disabled=behaviorType(id,opt.value)!==opt.value;opt.hidden=opt.disabled;}
-      field.value=behaviorType(id,field.value);
+      const field=$("behaviorType");const value=behaviorSelection(id,field.value);
+      for(const opt of field.options||[]){opt.disabled=opt.value!==""&&!behaviorSelection(id,opt.value);opt.hidden=opt.disabled;}
+      field.value=value??"";
     }
     $("confirmStep").hidden=!session||!isBehavior(session.scene);
     $("goal").hidden=!multi||isBehavior(id);
@@ -679,7 +682,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       $("instruction").textContent=wizard ? prefix()+hints[id]+"。点继续进入下一项，展开可重试或退出。" :
         (hints[id]||"")+"。"+mode+"。点胶囊停止，展开可重试。";
     }
-    if(isBehavior(id)&&wizard?.mode==="behavior"&&!session&&!armed&&!wizard.done){$("instruction").textContent=prefix()+hints[id]+"。先确认所测类型和条件，再点击「开始本项」。楼层组要求相同初始楼层数的专用聊天。";}
+    if(isBehavior(id)&&wizard?.mode==="behavior"&&!session&&!armed&&!wizard.done){$("instruction").textContent=prefix()+hints[id]+"。选择所测功能后点击「开始本项」。整个预设和预设条目方案分别测试。楼层组要求相同初始楼层数的专用聊天。";}
     $("control").disabled=!!session || !!wizard || armed || !canControl(id);
     $("lifecycle").disabled=!!session || !!wizard || armed || !(isBehavior(id)||["daily","longevity"].includes(id));
   }
@@ -919,7 +922,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       <div class="lt-row">
         <select data-lab="scene" aria-label="使用场景"></select>
         <select data-lab="behaviorType" aria-label="测试功能类型" hidden>
-          <option value="preset">预设（整个预设）</option><option value="model">模型</option><option value="connection">连接配置</option><option value="reasoning">推理格式</option><option value="world-info">全局世界书</option><option value="theme">UI 主题</option><option value="character">角色</option><option value="persona">User 身份</option><option value="role-plan">角色配套</option><option value="prompt-plan">预设条目方案</option><option value="role-binding">角色绑定</option><option value="theme-binding">主题绑定</option><option value="disguise">伪装侠</option>
+          <option value="">请选择检测功能</option><option value="prompt-plan">预设条目方案</option><option value="preset">整个预设</option><option value="model">模型</option><option value="connection">连接配置</option><option value="reasoning">推理格式</option><option value="world-info">全局世界书</option><option value="theme">UI 主题</option><option value="character">角色</option><option value="persona">User 身份</option><option value="role-plan">角色配套</option><option value="role-binding">角色绑定</option><option value="theme-binding">主题绑定</option><option value="disguise">伪装侠</option>
         </select>
         <select data-lab="length" aria-label="采样时长">
           <option value="15">15 秒</option><option value="30" selected>30 秒</option>
@@ -979,7 +982,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       if(versionSnapshot(live()).health!=="ready"){update("请先等待 TLE 就绪。");return;}
       wizard={mode:"behavior",index:0,control:false,workload:readWorkload(),batch:"behavior-"+Date.now(),skipped:[]};
       $("scene").value=stage();
-      feedback=prefix()+"选择本项功能类型后开始";update(feedback);
+      $("behaviorType").value="prompt-plan";
+      feedback=prefix()+"当前选择：预设条目方案；可更换检测功能后开始";update(feedback);
     };
     $("confirmStep").onclick=()=>confirmStep();
     $("next").onclick=()=>advance();

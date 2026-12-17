@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
-import {createBehaviorGuide,makeBehaviorSteps,behaviorType,floorPreflight} from "../modules/tle-behavior-guide.js";
+import {createBehaviorGuide,makeBehaviorSteps,behaviorType,behaviorSelection,floorPreflight} from "../modules/tle-behavior-guide.js";
 import {startLifecycleProbe} from "../modules/tle-lifecycle-probe.js";
 test("guided behavior requires preparation, scoped trigger, two frames and confirmation",()=>{
  let clock=0,done=0;const listeners=new Map(),issues=[];
  const doc={addEventListener:(k,f)=>listeners.set(k,f),removeEventListener:k=>listeners.delete(k),querySelector:()=>null,querySelectorAll:()=>[]};
  const g=createBehaviorGuide({win:{document:doc},context:()=>({chat:[]}),own:()=>false,virtual:()=>({enabled:false}),scene:"quick-switch",type:"preset",initial:{},target:1800,elapsed:()=>clock,deadline(){},complete(){done++},issues,rounds:1});
  g.mount();assert.equal(g.confirm(),true);assert.equal(g.confirm(),false);
- const click=()=>listeners.get("click")({type:"click",target:{closest:s=>s.includes("#tle-quick-picker")||s.includes("button")&&!s.includes("#tle-chat-tools-toggle")?{}:null}});
+ const click=()=>listeners.get("click")({type:"click",target:{closest:s=>s==='#tle-quick-picker[data-tle-quick-panel="information.quick.preset"] .tle-quick-option'?{}:null}});
  for(let i=0;i<2;i++){click();clock+=16;g.frameGap();clock+=16;g.frameGap();assert.equal(g.confirm(),true);}
  assert.equal(g.confirm(),false);clock+=801;assert.equal(g.confirm(),true);assert.equal(done,1);
  const r=g.finish({},clock,"complete");assert.equal(r.behavior.steps.length,4);assert.equal(r.effectiveMs,64);g.dispose();assert.equal(listeners.size,0);
@@ -84,7 +84,7 @@ for(const scene of ["quick-switch","plan-apply","feature-lifecycle"]){
  for(const entry of promptSchemeEntryPoints){
   test(scene+" prompt plan detects "+entry.name+" A/B without counting unrelated actions",()=>{
    assert.equal(behaviorType(scene,"prompt-plan"),"prompt-plan");
-   assert.match(makeBehaviorSteps(scene,"prompt-plan")[1].text,/信息站.*管理方案.*应用/);
+   assert.match(makeBehaviorSteps(scene,"prompt-plan")[1].text,/信息站.*预设方案管理.*应用/);
    let clock=0,done=0;const listeners=new Map(),issues=[];
    const doc={addEventListener:(k,f)=>listeners.set(k,f),removeEventListener:k=>listeners.delete(k),querySelector:()=>null,querySelectorAll:()=>[]};
    const g=createBehaviorGuide({win:{document:doc},context:()=>({chat:[]}),own:()=>false,virtual:()=>({enabled:false}),scene,type:"prompt-plan",initial:{},target:1800,elapsed:()=>clock,deadline(){},complete(){done++},issues,rounds:1});
@@ -117,3 +117,22 @@ for(const scene of ["quick-switch","plan-apply","feature-lifecycle"]){
   });
  }
 }
+
+
+test("explicit selection rejects an empty or incompatible target; plans are never silently classified as presets",()=>{
+ assert.equal(behaviorSelection("quick-switch",""),null);
+ assert.equal(behaviorSelection("quick-switch","role-plan"),null);
+ assert.equal(behaviorSelection("quick-switch","prompt-plan"),"prompt-plan");
+ assert.equal(behaviorSelection("quick-switch","preset"),"preset");
+ assert.equal(behaviorSelection("plan-apply","preset"),null);
+ assert.equal(behaviorSelection("floor-hide",null),"floor-hide");
+});
+test("wrong preset target explains the exact mismatch and never counts a scheme click",()=>{
+ let clock=0;const listeners=new Map();
+ const doc={addEventListener:(k,f)=>listeners.set(k,f),removeEventListener:k=>listeners.delete(k),querySelector:()=>null,querySelectorAll:()=>[]};
+ const g=createBehaviorGuide({win:{document:doc},context:()=>({chat:[]}),own:()=>false,virtual:()=>({enabled:false}),scene:"quick-switch",type:"preset",initial:{},target:1800,elapsed:()=>clock,deadline(){},complete(){},issues:[],rounds:1});
+ g.mount();assert.match(g.label(),/整个预设/);assert.equal(g.confirm(),true);
+ function click(selector){listeners.get("click")({type:"click",target:{closest:s=>s===selector?{}:null}});clock+=16;g.frameGap();clock+=16;g.frameGap();}
+ click("[data-tle-prompt-entry-apply]");assert.equal(g.confirm(),false);assert.match(g.label(),/检测到预设条目方案.*整个预设.*重试/);
+ click('#tle-quick-picker[data-tle-quick-panel="information.quick.preset"] .tle-quick-option');assert.equal(g.confirm(),true);g.dispose();
+});

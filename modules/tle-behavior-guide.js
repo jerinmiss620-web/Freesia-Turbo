@@ -3,7 +3,7 @@
 export const behaviorStages=Object.freeze(["quick-switch","plan-apply","floor-hide","floor-hide-virtual","feature-lifecycle"]);
 export const isBehavior=s=>behaviorStages.includes(s);
 export const isFloorBehavior=s=>s==="floor-hide"||s==="floor-hide-virtual";
-const labels={preset:"预设",model:"模型",connection:"连接配置",reasoning:"推理格式","world-info":"全局世界书",theme:"UI 主题",character:"角色",persona:"User 身份","role-plan":"角色配套方案","prompt-plan":"预设条目方案","role-binding":"角色绑定","theme-binding":"主题绑定背景/脚本",disguise:"伪装侠"};
+const labels={preset:"整个预设",model:"模型",connection:"连接配置",reasoning:"推理格式","world-info":"全局世界书",theme:"UI 主题",character:"角色",persona:"User 身份","role-plan":"角色配套方案","prompt-plan":"预设条目方案","role-binding":"角色绑定","theme-binding":"主题绑定背景/脚本",disguise:"伪装侠"};
 const quick=new Set(["preset","model","connection","reasoning","world-info","theme","character","persona"]);
 const quickPanels={preset:"information.quick.preset",model:"information.quick.api",connection:"information.quick.api",reasoning:"information.quick.reasoning","world-info":"information.quick.world-info",theme:"information.quick.theme",character:"information.quick.character",persona:"persona"};
 const plans=new Set(["role-plan","prompt-plan","role-binding","theme-binding"]);
@@ -13,6 +13,11 @@ export function behaviorType(s,t){
   if(s==="plan-apply")return plans.has(t)?t:"role-plan";
   return Object.hasOwn(labels,t)?t:"role-plan";
 }
+export function behaviorSelection(scene,type){
+  if(isFloorBehavior(scene))return "floor-hide";
+  return typeof type==="string"&&Object.hasOwn(labels,type)&&behaviorType(scene,type)===type?type:null;
+}
+export const behaviorLabel=type=>labels[type]||"楼层隐藏";
 export function floorPreflight(s,v,total,target){
   return !isFloorBehavior(s)?null:typeof v!=="boolean"||v!==(s==="floor-hide-virtual")?"virtualization":!Number.isInteger(total)||total!==target||total<2?"workload":null;
 }
@@ -34,7 +39,8 @@ function promptPlanTrigger(e,t){
   const option=t.closest('#tle-quick-picker[data-tle-quick-panel="information.quick.preset-scheme"] .tle-quick-option');
   return option&&!option.disabled&&option.getAttribute?.("aria-pressed")!=="true"?"prompt-plan-station":null;
 }
-const promptPlanPath="信息站 → 当前预设方案：点选另一方案，或进入「管理方案」点击该方案的「应用」";
+const promptPlanPath="信息站 → 预设方案 → 预设方案管理 → 目标条目方案的「应用」";
+const mismatchPrompt="检测到预设条目方案的「应用」，但本项测试的是整个预设。若要测试条目方案，请停止本轮，展开并选择「预设条目方案」后重试。";
 export function makeBehaviorSteps(scene,type,rounds=3){
   if(isFloorBehavior(scene))return [
     {id:"baseline",text:"专用测试聊天：恢复全部楼层，关闭自动隐藏；打开楼层侠，填写保留数量 X，然后确认。"},
@@ -48,7 +54,7 @@ export function makeBehaviorSteps(scene,type,rounds=3){
     {id:"cleanup",text:"关闭楼层侠，静置后确认。按需还原测试前设置。",quiet:true},
   ];
   const label=labels[type]||"所选功能",disguise=type==="disguise";
-  const baseline=type==="prompt-plan"?"准备：同一测试预设内选两个不同条目状态的方案 A/B，先应用 A，关闭面板后确认。管理弹窗可能同时修改默认方案，请使用测试预设。":type==="role-binding"?"准备：当前角色 A 已有配套方案，确认当前方案已生效。":type==="theme-binding"?"准备：当前角色有包含 UI 主题/背景绑定的配套方案 A，并确认 A 已生效。":"准备 "+label+"："+(disguise?"准备可卸除的测试方案，先卸除。":"选两个可逆状态 A/B，先应用 A。")+"关闭相关面板，确认准备完成.";
+  const baseline=type==="prompt-plan"?"准备：同一测试预设内选两个不同条目状态的方案 A/B，先应用 A，关闭面板后确认。应用不会修改默认方案；请使用测试预设。":type==="role-binding"?"准备：当前角色 A 已有配套方案，确认当前方案已生效。":type==="theme-binding"?"准备：当前角色有包含 UI 主题/背景绑定的配套方案 A，并确认 A 已生效。":"准备 "+label+"："+(disguise?"准备可卸除的测试方案，先卸除。":"选两个可逆状态 A/B，先应用 A。")+"关闭相关面板，确认准备完成.";
   const steps=[{id:"baseline",text:baseline}];
   for(let i=1;i<=rounds;i++){
     const applyText=type==="prompt-plan"?"切换到方案 B："+promptPlanPath+"（也支持旧会话侠下拉框）。":type==="role-binding"?"切换到另一张已绑定不同配套方案的角色卡，等待自动应用完成。":type==="theme-binding"?"通过配套侠应用包含 UI 主题/背景绑定的方案 B。":disguise?"应用伪装侠测试方案。":"通过 "+label+" 切换/应用 B.";
@@ -64,7 +70,7 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
   const steps=makeBehaviorSteps(scene,type,rounds),floor=isFloorBehavior(scene),doc=win.document;
   const records=[],windows=[],clean=[],startVirtual=virtual?.()?.enabled;
   let index=0,pending=null,quietAt=0,base=null,key=null,keep=null,auto=null,genStart=null,genEnd=null,scrollStart=null,scrollEnd=null,scrollCount=0,scrollGap=null,scrollSlow=0,baseRole=null,lastRole=null,roleChanged=false;
-  let prompt=steps[0].text;
+  let prompt=steps[0].text,mismatch=null;
   const flag=k=>{if(!issues.includes(k))issues.push(k);};
   const autoState=()=>{const el=doc.querySelector?.("[data-quick-hide-auto]");return typeof el?.checked==="boolean"?el.checked:auto;};
   function snapshot(){
@@ -108,6 +114,9 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
         const button=t.closest(".tle-companion-plan .tle-companion-actions button, .tle-companion-plan .tle-companion-actions .menu_button");
         if(!button||String(button.textContent||"").trim()!=="应用")return;
       }else if(quick.has(type)){
+        if(type==="preset"&&promptPlanTrigger(e,t)){
+          pending=null;mismatch=mismatchPrompt;prompt=mismatch;return;
+        }
         const panel=quickPanels[type];
         if(!panel||!t.closest('#tle-quick-picker[data-tle-quick-panel="'+panel+'"] .tle-quick-option'))return;
       }else if(!t.closest(roots)||!t.closest(controls))return;
@@ -116,6 +125,7 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
     }
     const at=elapsed();
     if(pending&&at-pending.at<100){pending.triggers++;return;}
+    mismatch=null;
     pending={at,frames:0,secondFrameMs:null,triggers:(pending?.triggers||0)+1,triggerSource};
     prompt="已记录候选操作；确认实际状态正确后点「确认步骤」。";
   }
@@ -134,6 +144,7 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
       key=[c.chatId,c.characterId,c.groupId];keep=x;
     }
     if(floor){const c=context();if(!key||key[0]!==c?.chatId||key[1]!==c.characterId||key[2]!==c.groupId)return reject("聊天已变化，请返回原测试聊天或停止重试。");}
+    if(step.action&&!pending&&mismatch)return reject(mismatch);
     if(step.action&&!pending)return reject(type==="prompt-plan"?"尚未检测到预设条目方案的应用操作。"+promptPlanPath+"，等待生效后确认。":"尚未检测到「"+(labels[type]||type)+"」的实际操作，请按本步骤指引执行后再确认。");
     if(step.action&&pending.secondFrameMs===null)return reject("已检测到操作，请等待后续两帧及实际状态生效，再确认。");
     if(step.scroll&&(scrollCount<2||scrollEnd-scrollStart<500))return reject("未捕获足够滚动，请持续上下滚动至少 0.5 秒后确认。");
@@ -161,7 +172,7 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
       scrollStart=null;scrollEnd=null;scrollCount=0;scrollGap=null;scrollSlow=0;}
     if(step.generation){row.generationEndedMs=round(genEnd);row.generationDurationMs=round(genEnd-genStart);row.confirmationMs=round(at-genEnd);
       windows.push({kind:"generation-active",offsetMs:round(genStart),durationMs:round(genEnd-genStart)});}
-    records.push(row);index++;pending=null;quietAt=at;
+    records.push(row);index++;pending=null;mismatch=null;quietAt=at;
     if(index>=steps.length){prompt="全部步骤已确认，正在结算";complete(0);}
     else{const next=steps[index];prompt=next.id==="restore"&&floor?"打开楼层侠 → 楼层范围：起点填 0，终点填 "+Math.max(0,(context()?.chat?.length||1)-1)+"，点击「恢复」。":next.text;deadline("wait");}
     return true;
@@ -186,7 +197,7 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
   return {scene,initial,confirm,signal,mount(){for(const k of ["click","change","keydown"]){doc.addEventListener(k,capture,true);clean.push(()=>doc.removeEventListener(k,capture,true));}},
     frameGap(gap){if(pending&&pending.secondFrameMs===null&&++pending.frames>=2)pending.secondFrameMs=elapsed()-pending.at;
       if(steps[index]?.scroll&&scrollStart!==null&&Number.isFinite(gap)){scrollGap=Math.max(scrollGap??0,gap);if(gap>50)scrollSlow++;}},
-    label(){return Math.min(index+1,steps.length)+"/"+steps.length+" · "+prompt;},setPrompt(v){prompt=v;},
+    label(){return Math.min(index+1,steps.length)+"/"+steps.length+" · "+behaviorLabel(type)+" · "+prompt;},setPrompt(v){prompt=v;},
     dispose(){for(const fn of clean.splice(0))try{fn();}catch{}},
     finish(events,duration,reason){
       if(index<steps.length)flag("insufficient-actions");

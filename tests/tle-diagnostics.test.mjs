@@ -376,3 +376,17 @@ test("startup report preserves verified artifact identity without arbitrary fiel
   assert.equal(s.buildIdentity.secret,undefined);
   assert.equal(startupReport({schemaVersion:1,buildIdentity:{bundleSha256:"invalid"}}).buildIdentity.bundleSha256,null);
 });
+
+
+test("functional wizard defaults to prompt-plan and refuses an empty target before sampling",()=>{
+  const h=host(),lab=h.load();
+  h.controls.behavior.onclick();
+  assert.equal(h.controls.scene.value,"quick-switch");
+  assert.equal(h.controls.behaviorType.value,"prompt-plan");
+  h.controls.behaviorType.value="";h.controls.next.onclick();
+  assert.equal(lab.active(),false);
+  assert.match(h.controls.status.textContent,/明确选择检测功能/);
+  h.controls.behaviorType.value="prompt-plan";h.controls.next.onclick();h.tick(350);
+  assert.equal(lab.active(),true);assert.match(lab.label(),/预设条目方案/);
+  lab.destroy();h.clean();
+});
