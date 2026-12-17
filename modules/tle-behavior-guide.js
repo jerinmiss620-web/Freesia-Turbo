@@ -1,8 +1,8 @@
 // Explicit opt-in guided tests. Only counters and machine identifiers are
 // exported; never copy configuration values, chat IDs or message contents.
-export const behaviorStages=Object.freeze(["quick-switch","plan-apply","floor-hide","floor-hide-virtual","feature-lifecycle"]);
+export const behaviorStages=Object.freeze(["quick-switch","plan-apply","floor-hide-virtual","feature-lifecycle"]);
 export const isBehavior=s=>behaviorStages.includes(s);
-export const isFloorBehavior=s=>s==="floor-hide"||s==="floor-hide-virtual";
+export const isFloorBehavior=s=>s==="floor-hide-virtual";
 const labels={preset:"整个预设",model:"模型",connection:"连接配置",reasoning:"推理格式","world-info":"全局世界书",theme:"UI 主题",character:"角色",persona:"User 身份","role-plan":"角色配套方案","prompt-plan":"预设条目方案","role-binding":"角色绑定","theme-binding":"主题绑定背景/脚本",disguise:"伪装侠"};
 const quick=new Set(["preset","model","connection","reasoning","world-info","theme","character","persona"]);
 const quickPanels={preset:"information.quick.preset",model:"information.quick.api",connection:"information.quick.api",reasoning:"information.quick.reasoning","world-info":"information.quick.world-info",theme:"information.quick.theme",character:"information.quick.character",persona:"persona"};
@@ -14,12 +14,13 @@ export function behaviorType(s,t){
   return Object.hasOwn(labels,t)?t:"role-plan";
 }
 export function behaviorSelection(scene,type){
+  if(!isBehavior(scene))return null;
   if(isFloorBehavior(scene))return "floor-hide";
   return typeof type==="string"&&Object.hasOwn(labels,type)&&behaviorType(scene,type)===type?type:null;
 }
 export const behaviorLabel=type=>labels[type]||"楼层隐藏";
 export function floorPreflight(s,v,total,target){
-  return !isFloorBehavior(s)?null:typeof v!=="boolean"||v!==(s==="floor-hide-virtual")?"virtualization":!Number.isInteger(total)||total!==target||total<2?"workload":null;
+  return !isFloorBehavior(s)?null:v!==true?"virtualization":!Number.isInteger(total)||total!==target||total<2?"workload":null;
 }
 const round=v=>Number.isFinite(v)?Math.round(v*10)/10:null;
 const hidden=m=>m?.is_system===true||m?.is_system==="true"||m?.is_system===1;
@@ -194,7 +195,7 @@ export function createBehaviorGuide({win,context,own,virtual,scene,type,initial,
     }
     if(kind==="changing"&&floor&&index>0)flag("changed-target");
   }
-  return {scene,initial,confirm,signal,mount(){for(const k of ["click","change","keydown"]){doc.addEventListener(k,capture,true);clean.push(()=>doc.removeEventListener(k,capture,true));}},
+  return {scene,initial,confirm,signal,uiUpdateBlocked:()=>pending!==null&&pending.secondFrameMs===null,mount(){for(const k of ["click","change","keydown"]){doc.addEventListener(k,capture,true);clean.push(()=>doc.removeEventListener(k,capture,true));}},
     frameGap(gap){if(pending&&pending.secondFrameMs===null&&++pending.frames>=2)pending.secondFrameMs=elapsed()-pending.at;
       if(steps[index]?.scroll&&scrollStart!==null&&Number.isFinite(gap)){scrollGap=Math.max(scrollGap??0,gap);if(gap>50)scrollSlow++;}},
     label(){return Math.min(index+1,steps.length)+"/"+steps.length+" · "+behaviorLabel(type)+" · "+prompt;},setPrompt(v){prompt=v;},

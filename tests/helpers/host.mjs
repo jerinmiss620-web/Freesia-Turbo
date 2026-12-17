@@ -4,7 +4,7 @@ import {createTleDiagnostics} from "../../modules/tle-diagnostics.js";
 import {tleHealth} from "../../modules/turbo-suite.js";
 export const arm="freesia.tle.next.v1", key="freesia.tle.history.v1";
 export function host() {
-  let clock=0,id=0,active=null,stopped=0,blob,open=false;
+  let clock=0,id=0,active=null,stopped=0,changes=0,blob,open=false;
   const timers=new Map(), frames=new Map(), listeners=new Map(), store=new Map(), controls={}, observers=[];
   function tick(dt) {
     const target=clock+dt;
@@ -28,7 +28,7 @@ export function host() {
     disconnect(){this.off=true;}
     takeRecords(){return this.queue.splice(0);}
   }
-  const node=()=>({style:{},add(){},append(){},replaceChildren(){},click(){if(!this.disabled) this.onclick?.({currentTarget:this});}});
+  const node=()=>({style:{},options:[],add(option){this.options.push(option);},append(){},replaceChildren(){},click(){if(!this.disabled) this.onclick?.({currentTarget:this});}});
   const root={
     set innerHTML(html){for(const m of html.matchAll(/data-lab="(\w+)"/g)) controls[m[1]]=node();},
     querySelector(selector){return controls[selector.split("=")[1].slice(0,-1)];},
@@ -39,7 +39,7 @@ export function host() {
       querySelector:()=>open ? {getBoundingClientRect:()=>({height:3,width:5,top:0,left:0,bottom:3,right:5})} : null},
     innerWidth:400,innerHeight:800,devicePixelRatio:1,
     Blob, URL:{createObjectURL(b){blob=b;return "blob:fixture";},revokeObjectURL(){}},
-    Option:class {},confirm:()=>true, PerformanceObserver:Observer,
+    Option:class {constructor(label,value){this.label=label;this.value=value;}},confirm:()=>true, PerformanceObserver:Observer,
     sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
     setTimeout(fn,delay){timers.set(++id,{fn,at:clock+delay});return id;},clearTimeout:n=>timers.delete(n),
     requestAnimationFrame(fn){frames.set(++id,fn);return id;},cancelAnimationFrame:n=>frames.delete(n),
@@ -64,7 +64,7 @@ export function host() {
   install();
   function load(virtual=true, useFixtureInputs=true){
     const lab=createTleDiagnostics({win,context:()=>ctx,live:()=>({...contract,health:tleHealth(contract)}),
-      own:()=>false,virtual:()=>({enabled:virtual,active:virtual,managed:virtual?ctx.chat.length:null}),settings:()=>({vlist:virtual}),version:"1.3.17",busy:()=>false,minimize(){},changed(){}});
+      own:()=>false,virtual:()=>({enabled:virtual,active:virtual,managed:virtual?ctx.chat.length:null}),settings:()=>({vlist:virtual}),version:"1.3.17",busy:()=>false,minimize(){},changed(){changes++;}});
     lab.boot();
     lab.mount(root);
     controls.scene.value="daily";
@@ -82,7 +82,7 @@ export function host() {
   return {win,ctx,contract,load,install,store,controls,tick,clean,listeners,observers,
     start(scene="daily"){ controls.scene.value=scene; controls.start.onclick(); tick(350); },
     frame(){ tick(17); for (const [id,fn] of [...frames]) {frames.delete(id);fn(clock);} },
-    show(){open=true;}, get stopped(){return stopped;}, replace(){active="foreign";},
+    show(){open=true;}, get changes(){return changes;}, get stopped(){return stopped;}, replace(){active="foreign";},
     async exported(){controls.download.onclick();tick(2000);return JSON.parse(await blob.text());},
     last:()=>JSON.parse(store.get(key)).at(-1).detail};
 }

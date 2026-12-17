@@ -377,16 +377,24 @@ test("startup report preserves verified artifact identity without arbitrary fiel
   assert.equal(startupReport({schemaVersion:1,buildIdentity:{bundleSha256:"invalid"}}).buildIdentity.bundleSha256,null);
 });
 
-
-test("functional wizard defaults to prompt-plan and refuses an empty target before sampling",()=>{
+test("retired virtualization-off scene is unavailable to new runs",()=>{
   const h=host(),lab=h.load();
-  h.controls.behavior.onclick();
-  assert.equal(h.controls.scene.value,"quick-switch");
-  assert.equal(h.controls.behaviorType.value,"prompt-plan");
-  h.controls.behaviorType.value="";h.controls.next.onclick();
+  assert.ok(!h.controls.scene.options.some(o=>o.value==="floor-hide"));
+  assert.ok(h.controls.scene.options.some(o=>o.value==="floor-hide-virtual"));
+  h.start("floor-hide");
   assert.equal(lab.active(),false);
-  assert.match(h.controls.status.textContent,/明确选择检测功能/);
-  h.controls.behaviorType.value="prompt-plan";h.controls.next.onclick();h.tick(350);
-  assert.equal(lab.active(),true);assert.match(lab.label(),/预设条目方案/);
-  lab.destroy();h.clean();
+  assert.match(h.controls.status.textContent,/已取消虚拟化关闭/);
+  h.clean();
+});
+
+test("unchanged sampling prompt does not republish UI or countdown; deadline still ends sampling",()=>{
+  const h=host(),lab=h.load();h.start("daily");
+  const changes=h.changes,label=lab.label();
+  assert.doesNotMatch(label,/剩 \d+ 秒/);
+  h.tick(5000);
+  assert.equal(h.changes,changes);
+  assert.equal(lab.label(),label);
+  h.tick(10000);
+  assert.equal(lab.active(),false);
+  h.clean();
 });

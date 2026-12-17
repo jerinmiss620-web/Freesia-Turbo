@@ -22,7 +22,6 @@ export const hints={
   worldbooks:"进入世界书，切换书目、搜索或连续滚动",
   "quick-switch":"选择可逆快切 A/B（预设是切换整个预设；预设条目方案是切换条目组合），跟随胶囊反复切换并确认",
   "plan-apply":"选择可逆方案或绑定 A/B，跟随胶囊确认每次实际应用",
-  "floor-hide":"虚拟化关闭：隐藏、滚动、真实生成、恢复",
   "floor-hide-virtual":"虚拟化开启：隐藏、滚动、真实生成、恢复",
   "feature-lifecycle":"反复应用、恢复并关闭面板，逐轮记录生命周期残留",
 };
@@ -194,9 +193,9 @@ export function createGuide({scene,initial,target,goal,elapsed,deadline,complete
   }
   return {scene,initial,signal,frameGap,setPrompt(v){prompt=v;},
     label(){
-      const activity=active===null?"":" · 活动 "+Math.floor((elapsed()-active)/1000)+" 秒";
+      const activity=active===null?"":" · 活动中";
       const progress=timed.has(scene)?(["info","floor"].includes(scene)?" · 操作 "+count:""):
-        scene==="scroll"?" · 滚动 "+count:" · 有效 "+count+"/"+goal;
+        scene==="scroll"?(count?" · 滚动中":""):" · 有效 "+count+"/"+goal;
       return prompt+activity+progress;
     },
     finish(events,duration,reason,startup) {

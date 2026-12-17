@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
-import {createBehaviorGuide,makeBehaviorSteps,behaviorType,behaviorSelection,floorPreflight} from "../modules/tle-behavior-guide.js";
+import {createBehaviorGuide,makeBehaviorSteps,behaviorType,behaviorSelection,floorPreflight,behaviorStages,isBehavior} from "../modules/tle-behavior-guide.js";
 import {startLifecycleProbe} from "../modules/tle-lifecycle-probe.js";
 test("guided behavior requires preparation, scoped trigger, two frames and confirmation",()=>{
  let clock=0,done=0;const listeners=new Map(),issues=[];
@@ -9,19 +9,21 @@ test("guided behavior requires preparation, scoped trigger, two frames and confi
  const g=createBehaviorGuide({win:{document:doc},context:()=>({chat:[]}),own:()=>false,virtual:()=>({enabled:false}),scene:"quick-switch",type:"preset",initial:{},target:1800,elapsed:()=>clock,deadline(){},complete(){done++},issues,rounds:1});
  g.mount();assert.equal(g.confirm(),true);assert.equal(g.confirm(),false);
  const click=()=>listeners.get("click")({type:"click",target:{closest:s=>s==='#tle-quick-picker[data-tle-quick-panel="information.quick.preset"] .tle-quick-option'?{}:null}});
- for(let i=0;i<2;i++){click();clock+=16;g.frameGap();clock+=16;g.frameGap();assert.equal(g.confirm(),true);}
+ for(let i=0;i<2;i++){click();assert.equal(g.uiUpdateBlocked(),true);clock+=16;g.frameGap();clock+=16;g.frameGap();assert.equal(g.uiUpdateBlocked(),false);assert.equal(g.confirm(),true);}
  assert.equal(g.confirm(),false);clock+=801;assert.equal(g.confirm(),true);assert.equal(done,1);
  const r=g.finish({},clock,"complete");assert.equal(r.behavior.steps.length,4);assert.equal(r.effectiveMs,64);g.dispose();assert.equal(listeners.size,0);
 });
 test("floor guide gates actual workload and virtual mode",()=>{
- assert.equal(floorPreflight("floor-hide",false,1800,1800),null);
- assert.equal(floorPreflight("floor-hide",true,1800,1800),"virtualization");
+ assert.deepEqual(behaviorStages,["quick-switch","plan-apply","floor-hide-virtual","feature-lifecycle"]);
+ assert.equal(isBehavior("floor-hide"),false);
+ assert.equal(floorPreflight("floor-hide-virtual",true,1800,1800),null);
+ assert.equal(floorPreflight("floor-hide-virtual",false,1800,1800),"virtualization");
  assert.equal(floorPreflight("floor-hide-virtual",true,2,1800),"workload");
  assert.equal(behaviorType("plan-apply","preset"),"role-plan");
  assert.equal(behaviorType("quick-switch","world-info"),"world-info");
  assert.equal(behaviorType("quick-switch","background"),"preset");
- assert.deepEqual(makeBehaviorSteps("floor-hide","floor-hide").map(x=>x.id),["baseline","baseline-scroll","hide","scroll","auto-on","auto-generation","auto-off","restore","cleanup"]);
- assert.match(makeBehaviorSteps("floor-hide","floor-hide")[7].text,/楼层范围/);
+ assert.deepEqual(makeBehaviorSteps("floor-hide-virtual","floor-hide").map(x=>x.id),["baseline","baseline-scroll","hide","scroll","auto-on","auto-generation","auto-off","restore","cleanup"]);
+ assert.match(makeBehaviorSteps("floor-hide-virtual","floor-hide")[7].text,/楼层范围/);
  assert.match(makeBehaviorSteps("plan-apply","role-binding")[1].text,/另一张已绑定/);
 });
 test("lifecycle matches explicit additions, duplicates and removals; once remains uncertain",()=>{
@@ -37,7 +39,7 @@ test("floor guide confirms actual hidden counts, baseline/hidden scroll, real ge
  let clock=0,done=0,auto=false;const chat=Array.from({length:6},()=>({is_system:false}));const ctx={chatId:"private",characterId:1,chat};
  const listeners=new Map(),doc={addEventListener:(k,f)=>listeners.set(k,f),removeEventListener:k=>listeners.delete(k),
  querySelector:s=>s.includes("count")?{value:"2"}:{checked:auto},querySelectorAll:()=>[],getElementsByTagName:()=>[],styleSheets:[]};
- const g=createBehaviorGuide({win:{document:doc},context:()=>ctx,own:()=>false,virtual:()=>({enabled:false}),scene:"floor-hide",type:"floor-hide",initial:{},target:6,elapsed:()=>clock,deadline(){},complete(){done++},issues:[]});
+ const g=createBehaviorGuide({win:{document:doc},context:()=>ctx,own:()=>false,virtual:()=>({enabled:true}),scene:"floor-hide-virtual",type:"floor-hide",initial:{},target:6,elapsed:()=>clock,deadline(){},complete(){done++},issues:[]});
  g.mount();assert.equal(g.confirm(),true);
  const scroll=()=>{g.signal("scroll");clock+=600;g.signal("scroll");assert.equal(g.confirm(),true);};
  const action=(selector,kind="click")=>{listeners.get(kind)({type:kind,target:{closest:s=>s===selector?{checked:auto}:null}});clock+=16;g.frameGap(16);clock+=16;g.frameGap(16);};
@@ -125,7 +127,8 @@ test("explicit selection rejects an empty or incompatible target; plans are neve
  assert.equal(behaviorSelection("quick-switch","prompt-plan"),"prompt-plan");
  assert.equal(behaviorSelection("quick-switch","preset"),"preset");
  assert.equal(behaviorSelection("plan-apply","preset"),null);
- assert.equal(behaviorSelection("floor-hide",null),"floor-hide");
+ assert.equal(behaviorSelection("floor-hide",null),null);
+ assert.equal(behaviorSelection("floor-hide-virtual",null),"floor-hide");
 });
 test("wrong preset target explains the exact mismatch and never counts a scheme click",()=>{
  let clock=0;const listeners=new Map();

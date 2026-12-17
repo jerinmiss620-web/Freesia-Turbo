@@ -128,9 +128,11 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const timer=win.setTimeout(()=>{win.URL.revokeObjectURL(url);downloads.delete(url);},2000);
     downloads.set(url,timer);
   }
+  let lastPillLabel=null;
   function update(message) {
     if (message) status=message;
     if (root) render();
+    lastPillLabel=pillLabel();
     changed();
   }
   let wizard=null, lastRun=null, feedback="", reservation=null, armTimer=null;
@@ -162,12 +164,14 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     if(armed) return prefix()+"请在 "+Math.max(0,Math.ceil((reservation.until-Date.now())/1000))+" 秒内刷新本标签页";
     if(!session) return feedback;
     const s=session;
-    return prefix()+(s.guide?.label() || "准备采样，请稍候")+
-      (s.expires?" · 剩 "+Math.max(0,Math.ceil((s.expires-now())/1000))+" 秒":"");
+    return prefix()+(s.guide?.label() || "准备采样，请稍候");
   }
   function refreshPill() {
     const label=pillLabel();
-    if(root && (session||armed) && $("status").textContent!==label) $("status").textContent=label;
+    if(label===lastPillLabel) return;
+    lastPillLabel=label;
+    const statusLabel=label+(saved?"":" 存储空间不足，请在刷新前导出。");
+    if(root && (session||armed) && $("status").textContent!==statusLabel) $("status").textContent=statusLabel;
     changed();
   }
   function cancelArm() {
@@ -570,6 +574,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   }
   function begin(scene,seconds,restoredWorkload,restoredControl,restoredGoal,restoredBehaviorType) {
     if (destroyed || session || armed || !Object.hasOwn(SCENES,scene)) return;
+    if(scene==="floor-hide"){update("已取消虚拟化关闭的楼层隐藏专项；请保持虚拟化开启。");return;}
     if (busy()) { update("请先结束「测速归因」里的计时，避免两次采样互相干扰。"); return; }
     const startup=isStartup(scene);
     const control=restoredControl??(canControl(scene) && !!root && $("control").checked===true);
@@ -585,7 +590,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       if(!selectedBehavior){update("请先明确选择检测功能：整个预设与预设条目方案是不同操作。");$("behaviorType")?.focus?.();return;}
       if(versionSnapshot(live()).health!=="ready"){update("请先启用 TLE 并等待全部已启用功能包就绪。");return;}
       const pre=floorPreflight(scene,virtual?.()?.enabled,context()?.chat?.length,workload.targetFloors);
-      if(pre==="virtualization"){update("本项要求虚拟化"+(scene==="floor-hide-virtual"?"开启":"关闭")+"；请手动调整后开始本项。");return;}
+      if(pre==="virtualization"){update("本项要求虚拟化开启；请先启用后开始本项。");return;}
       if(pre==="workload"){update("请先打开实际 "+workload.targetFloors+" 楼的专用测试聊天。若上一组真实生成增加了楼层，请手动准备相同初始楼层数的测试副本或恢复测试聊天规模，再开始本项。");return;}
       seconds=Math.max(seconds,90);
     }
@@ -611,7 +616,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     function tick() {
       if(session!==s) return;
       const t=now();
-      refreshPill();
+      if(!s.guide?.uiUpdateBlocked?.()) refreshPill();
       s.uiMs+=now()-t;
       s.tick=win.setTimeout(tick,500);
     }
@@ -956,7 +961,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         <button class="lt-btn" data-lab="clear" type="button">清空专项记录</button>
       </div>`;
     for (const [id,label] of Object.entries(SCENES)) {
-      if (!isStartup(id)) $("scene").add(new win.Option(label,id));
+      if (!isStartup(id) && id!=="floor-hide") $("scene").add(new win.Option(label,id));
     }
     restoreInputs(wizard?.workload||session?.workload||lastRun?.workload,
       currentCohort()?.control??wizard?.control??session?.control??lastRun?.control??false);

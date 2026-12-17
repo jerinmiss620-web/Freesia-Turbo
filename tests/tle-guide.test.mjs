@@ -95,13 +95,13 @@ test("lack of identity or conflicting length is never resolved from mounted node
     assert.equal(r.total,null);assert.equal(r.mounted,2);assert.equal(r.virtualization.active,null);
   }
 });
-test("scroll waits for the target, starts its own countdown and excludes waiting work",async()=>{
+test("scroll waits for the target, starts its own deadline and excludes waiting work",async()=>{
   const {h,change,lab}=setup();h.start("scroll");
   const scroll=()=>h.listeners.get("scroll")({target:{id:"chat"}});
   change("short",5,5);scroll();h.tick(11000);
   change("long",1800,8);scroll();
   h.observers[0].queue.push({startTime:1000,duration:900},{startTime:14000,duration:70});
-  h.tick(5000);scroll();assert.match(lab.label(),/剩 10 秒/);h.tick(10000);h.clean();
+  h.tick(5000);scroll();assert.match(lab.label(),/滚动中/);h.tick(10000);h.clean();
   assert.equal(h.last().guide.effectiveMs,15000);
   assert.equal(h.last().page.longtask.maxMs,900);
   assert.equal((await h.exported()).groups[0].stats.maxLongTaskMs.median,70);
@@ -115,7 +115,7 @@ test("generation uses the actual start through stop and ignores orphan ends and 
   const {h,lab}=setup();h.start("generation");
   h.ctx.eventSource.emit("gen","quiet");h.ctx.eventSource.emit("end");h.tick(8000);
   assert.match(lab.label(),/发送/);h.ctx.eventSource.emit("gen","normal");h.tick(2150);
-  assert.match(lab.label(),/活动 2 秒/);h.ctx.eventSource.emit("stop");h.ctx.eventSource.emit("end");h.tick(300);
+  assert.match(lab.label(),/活动中/);h.ctx.eventSource.emit("stop");h.ctx.eventSource.emit("end");h.tick(300);
   assert.equal(h.last().guide.effectiveMs,2150);assert.equal(h.last().events.generation.stopped,1);
   assert.equal(h.last().guide.reason,"complete");h.clean();
 });
@@ -152,7 +152,7 @@ test("missing cache is not comparable, control and virtualization are separate a
   r.environment.workload.cache="unknown";assert.equal(summarize(r).comparisonEligible,false);
 });
 test("every scene has an instruction and complete valid panel transitions finish early",()=>{
-  for(const scene in SCENES) assert.ok(hints[scene]);
+  for(const scene in SCENES) if(scene!=="floor-hide") assert.ok(hints[scene]);
   const h=host();const lab=h.load();h.start("session");
   h.listeners.get("click")({target:{closest:s=>s==="#tle-chat-tools-toggle"}});
   h.show();h.frame();h.tick(125);assert.ok(!lab.active());h.clean();
