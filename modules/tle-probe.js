@@ -290,7 +290,10 @@ export function startProbe({win, context, own, start, daily, guide, virtual}) {
         generations.event(key,t,{dryRun:!!excluded,generationType:["normal","swipe","regenerate","continue"].includes(kind)?kind:"unknown"});
         timeline.add({kind:key,offsetMs:t,durationMs:0,correlation:1});
         if (key==="CHAT_CHANGED" || key==="CHAT_LOADED") chat?.event(key,type);
-        if (key==="CHAT_CHANGED") mark("chat");
+        if (key==="CHAT_CHANGED") {
+          notify("chat-changed",{characterId:context()?.characterId??null});
+          mark("chat");
+        }
         if (key.startsWith("GENERATION_") && !excluded) notify("generation",generations);
       });
       try {

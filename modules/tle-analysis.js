@@ -184,7 +184,7 @@ export function windowEvidence(run) {
 export function reportSections(run) {
   return {windows:windowEvidence(run),startup:run.startup,mainThread:run.page.longtask,framesAndInteraction:{frames:run.page.longFrame,interaction:run.page.interaction},
     sources:run.runtime?.attribution?.sources ?? null,modules:run.runtime?.attribution?.verifiedModules ?? null,
-    background:run.runtime?.capabilities ?? {status:"not-connected"},
+    background:run.runtime?.capabilities ?? {status:"not-connected"}, lifecycle:run.page.lifecycle??null,
     forcedLayout:{ms:run.page.longFrame?.forcedLayoutMs ?? null,scope:"browser-long-frames"},
     panels:run.events.actions,generation:run.events.generation,memory:run.page.memory,
     quality:run.quality,coverage:run.runtime?.attribution?.coverage ?? null};

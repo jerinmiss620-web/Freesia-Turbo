@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feat/freesia-turbo-1.4.1-integration
+      - feat/lifecycle-probe-20261215
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -36,7 +37,7 @@ jobs:
           for file in index.js modules/blackhole-radar.js modules/blackhole-risk-classifier.js modules/turbo-suite.js tests/blackhole-radar.test.mjs; do
             node --check "$file"
           done
-          node -e "const fs = require('node:fs'); const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8')); for (const file of ['index.js','modules/turbo-suite.js']) { if (!fs.readFileSync(file,'utf8').includes('const VERSION = '+JSON.stringify(manifest.version))) throw new Error(file+' version mismatch') } if (manifest.version !== '1.4.2') throw new Error('manifest.json version must match 1.4.2')"
+          node -e "const fs = require('node:fs'); const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8')); for (const file of ['index.js','modules/turbo-suite.js']) { if (!fs.readFileSync(file,'utf8').includes('const VERSION = '+JSON.stringify(manifest.version))) throw new Error(file+' version mismatch') } if (!/^\d+\.\d+\.\d+$/.test(manifest.version)) throw new Error('manifest.json version must be numeric semver')"
 
       - name: Run repository regression tests
         run: node --test tests/*.test.mjs

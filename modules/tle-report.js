@@ -7,6 +7,7 @@ export const SCENES = {
   generation: "生成 / 流式输出", navigation: "导航栏", hub: "Engine Hub",
   session: "会话侠", floor: "楼层侠", organizer: "整理侠", search: "全局搜索",
   info: "信息站", picker: "快捷选择器", characters: "角色卡资源管理", worldbooks: "世界书资源管理", longevity: "长时间运行", reload: "刷新启动", enable: "重新启用",
+  "quick-switch":"快切执行", "plan-apply":"方案应用与绑定", "floor-hide":"楼层隐藏（虚拟化关）", "floor-hide-virtual":"楼层隐藏（虚拟化开）", "feature-lifecycle":"功能生命周期",
 };
 export const round = v => Number.isFinite(v) ? Math.round(v * 10) / 10 : null;
 export const code = v => typeof v === "string" && /^[\w.:-]{1,128}$/.test(v) ? v : null;
@@ -39,6 +40,13 @@ export function startupReport(raw) {
     ...ids(raw, "coreVersion startSource loaderCompletionStatus"),
     ...fields(raw, "loaderToCoreEntryMs coreToReadyMs totalToCoreReadyMs loaderStartupTotalMs postCoreReadyLoaderMs"),
     loader: ids(raw.loader,"version channel"),
+    buildIdentity: raw.buildIdentity ? {
+      bundleSha256:/^[a-f0-9]{64}$/.test(raw.buildIdentity.bundleSha256||"")?raw.buildIdentity.bundleSha256:null,
+      loaderSha256:/^[a-f0-9]{64}$/.test(raw.buildIdentity.loaderSha256||"")?raw.buildIdentity.loaderSha256:null,
+      loaderSourceCommit:/^[a-f0-9]{40}$/.test(raw.buildIdentity.loaderSourceCommit||"")?raw.buildIdentity.loaderSourceCommit:null,
+      ...ids(raw.buildIdentity,"bundleVersion source format"), revision:Number.isSafeInteger(raw.buildIdentity.revision)?raw.buildIdentity.revision:null,
+    } : null,
+    allEnabledPackagesReadyMs:round(raw.allEnabledPackagesReadyMs),
     // A blocking update does not prove this is a first install.
     restoreMode: has("core.packages.update") ? "blocking-update" :
       has("core.packages.update.background") ? "local-ready" : "unknown",
@@ -102,7 +110,7 @@ export function summarize(run) {
   const rate = v => Number.isFinite(v) && seconds > 0 ? round(v / seconds) : null;
   const opens=events.actions.filter(x=>x.kind===scene && x.state==="open");
   const metrics = {
-    coreReadyMs: s?.totalToCoreReadyMs ?? null, restoreMs: s?.restoreMs ?? null,
+    coreReadyMs: s?.totalToCoreReadyMs ?? null, allEnabledPackagesReadyMs: s?.allEnabledPackagesReadyMs ?? null, restoreMs: s?.restoreMs ?? null,
     yieldWaitMs: s?.yieldWaitMs ?? null,
     longTaskMsPerSec: rate(page.longtask?.totalMs), maxLongTaskMs: page.longtask?.maxMs ?? null,
     longFrameMsPerSec: rate(page.longFrame?.totalMs), maxLongFrameMs: page.longFrame?.maxMs ?? null,
@@ -162,7 +170,8 @@ export function summarize(run) {
   const {mountedDom, ...conditions}=e;
   if(guide) {
     delete conditions.mounted;
-    conditions.protocol="guided-v1";
+    conditions.protocol=guide.behavior?"guided-behavior-v1":"guided-v1";
+    if(guide.behavior){conditions.behaviorType=guide.behavior.type;conditions.rounds=guide.behavior.rounds;}
     conditions.goal=guide.goal;
     if(scene==="characters" || scene==="worldbooks") conditions.resourcePath=guide.windows.map(w=>w.kind);
     if(chat) {
@@ -180,8 +189,15 @@ export function summarize(run) {
   }
   const group = JSON.stringify([scene, run.requestedSeconds, conditions, after, before?.version,
     s?.restoreMode, s?.startSource, !!s?.stages.some(t=>t.name==="core.startup-performance-sampler.start"),
-    !!r, !!page.longtask, !!page.longFrame, !!page.interaction, run.control]);
+    !!r, !!page.longtask, !!page.longFrame, !!page.interaction, run.control,
+    s?.buildIdentity?.bundleSha256??null,s?.buildIdentity?.loaderSha256??null,s?.buildIdentity?.revision??null]);
   const reasons=[];
+  if(page.lifecycle) reasons.push("lifecycle-probe-enabled");
+  if(guide?.behavior) reasons.push("guided-behavior-confirmation");
+  const patch=/^2\.0\.(\d+)$/.exec(String(after.loader||""));
+  if(s && after.channel==="stable" && patch && Number(patch[1])>=11 &&
+      (!s.buildIdentity?.bundleSha256 || !s.buildIdentity?.loaderSha256 || s.buildIdentity.revision==null))
+    reasons.push("missing-build-identity");
   if (!e.workload?.deviceId) reasons.push("missing-device-id");
   if (!e.workload?.taskId) reasons.push("missing-workload-id");
   if (e.hostVersionStatus!=="available") reasons.push("missing-host-version");
@@ -254,7 +270,8 @@ export function compareCohorts(rows) {
   const partitions=items=>{
     const groups=new Map();
     for(const row of items||[]) {
-      const fingerprint=JSON.parse(row.group)[3]||{};
+      const tuple=JSON.parse(row.group);
+      const fingerprint=[tuple[3]||{},tuple[13]??null,tuple[14]??null,tuple[15]??null];
       const key=JSON.stringify(canonical(fingerprint));
       if(!groups.has(key)) groups.set(key,[]);
       groups.get(key).push(row);

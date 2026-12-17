@@ -5,6 +5,7 @@ on:
     branches:
       - feat/tle-diagnostics-complete
       - feat/freesia-turbo-1.4.1-integration
+      - feat/lifecycle-probe-20261215
   workflow_dispatch:
 
 permissions:

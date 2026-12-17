@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.2)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.10)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -19,7 +19,13 @@ export function tleHealth(live) {
   if (!live?.core) return "no-core";
   if (live.core.ready !== true) return "not-ready";
   if (!live.packages?.length) return "unknown-packages";
-  if (!live.packages.every(p => p.enabled === false || p.status === "active")) return "inactive-package";
+  const inactive=live.packages.filter(p=>p.enabled!==false && p.status!=="active");
+  if(inactive.length) {
+    const patch=/^2\.0\.(\d+)$/.exec(String(live.loader?.version||""));
+    const stableDeferred=live.loader?.channel==="stable" && patch && Number(patch[1])>=11 &&
+      inactive.every(p=>p.id==="regex.grouping" && p.enabled===true && p.status==="registered");
+    return stableDeferred ? "pending-optional" : "inactive-package";
+  }
   return "ready";
 }
 
@@ -46,7 +52,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.2";
+  const VERSION = "1.4.10";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -247,6 +253,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     presetBoostEnabled: Boolean(initPresetPref.enabled),
     tokCacheMap: new Map(), // key -> { reqBody, text, status, statusText, byteCost }
     tokCacheBytes: 0,
+    tokCacheGen: 0,
     tokInFlightMap: new Map(),
     tokHitCount: 0,
     tokMissCount: 0,
@@ -827,14 +834,16 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
             state.tokCacheMap.set(tokInfo.key, existing);
             state.tokHitCount += 1;
             presetEngine.noteTokRequest(true);
-            updatePresetBoostUi();
+            schedulePresetCacheUi();
             resPromise = Promise.resolve(
               makeFastJsonResponse(existing, "X-ST-Tokenizer-Cache", "HIT")
             );
           } else {
             state.tokMissCount += 1;
             presetEngine.noteTokRequest(false);
-            let inFlight = state.tokInFlightMap.get(tokInfo.key);
+            const flightKey = tokInfo.key + "\u0000" + tokInfo.rawBody;
+            const generation = state.tokCacheGen;
+            let inFlight = state.tokInFlightMap.get(flightKey);
             if (!inFlight) {
               inFlight = nativeFetch
                 .apply(this, arguments)
@@ -849,20 +858,21 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
                       statusText: res.statusText,
                       byteCost,
                     };
+                    if (state.cleaned || !state.presetBoostEnabled || generation !== state.tokCacheGen) return makeFastJsonResponse(entry, "X-ST-Tokenizer-Cache", "BYPASS-STALE");
                     const prev = state.tokCacheMap.get(tokInfo.key);
                     if (prev) state.tokCacheBytes = Math.max(0, state.tokCacheBytes - prev.byteCost);
                     state.tokCacheMap.set(tokInfo.key, entry);
                     state.tokCacheBytes += byteCost;
                     pruneTokenizerCache();
-                    updatePresetBoostUi();
+                    schedulePresetCacheUi();
                     return makeFastJsonResponse(entry, "X-ST-Tokenizer-Cache", "MISS-STORED");
                   }
                   return res;
                 })
                 .finally(() => {
-                  state.tokInFlightMap.delete(tokInfo.key);
+                  if (state.tokInFlightMap.get(flightKey) === inFlight) state.tokInFlightMap.delete(flightKey);
                 });
-              state.tokInFlightMap.set(tokInfo.key, inFlight);
+              state.tokInFlightMap.set(flightKey, inFlight);
             }
             resPromise = inFlight.then((res) => (res ? res.clone() : res));
           }
@@ -2467,77 +2477,51 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   function pickExpectedPromptOrder(settings) {
     const orders = Array.isArray(settings?.prompt_order) ? settings.prompt_order : [];
     if (orders.length === 0) return null;
-    // SillyTavern OpenAI 预设默认使用 dummy character_id 100001（旧版 100000），否则取最后一份有效 order
-    const p100001 = orders.find((p) => String(p?.character_id) === "100001" && Array.isArray(p?.order));
-    if (p100001) return p100001;
-    const p100000 = orders.find((p) => String(p?.character_id) === "100000" && Array.isArray(p?.order));
-    if (p100000) return p100000;
-    for (let i = orders.length - 1; i >= 0; i--) {
-      if (Array.isArray(orders[i]?.order) && orders[i].order.length > 0) return orders[i];
-    }
-    return orders[0] || null;
+    // ST 1.19 uses the global prompt-order profile 100001. Never accept a
+    // coincidentally matching inactive profile as proof the new preset rendered.
+    return orders.find(p => String(p?.character_id) === "100001" && Array.isArray(p.order))
+      || orders.find(p => String(p?.character_id) === "100000" && Array.isArray(p.order))
+      || (orders.length === 1 && Array.isArray(orders[0]?.order) ? orders[0] : null);
   }
 
   function readPresetGroundTruth() {
     const ctx = getSTContext();
-    const settings = ctx?.chatCompletionSettings;
     const presetName = readCurrentPresetName() || "未知预设";
     const listEl = DOC.getElementById("completion_prompt_manager_list");
-    const rawLiCount = listEl ? listEl.querySelectorAll(":scope > li").length : 0;
-
-    // 100% 复用「提示词自动分组折叠 v0.5.2」的原生条目筛选方式：只认 li[data-pm-identifier]
-    const nativeNodes = listEl
-      ? Array.from(listEl.children).filter((n) => n.nodeType === 1 && n.matches("li[data-pm-identifier]"))
-      : [];
-    const domIds = nativeNodes.map((n) => String(n.dataset?.pmIdentifier || ""));
-    const domSig = `${domIds.length}:${fnv1aHashHex(domIds.join("\u0001"))}`;
-
-    const promptOrders = Array.isArray(settings?.prompt_order) ? settings.prompt_order : [];
-    let matchedProfile = null;
-    if (domIds.length > 0 && promptOrders.length > 0) {
-      matchedProfile =
-        promptOrders.find(
-          (p) =>
-            Array.isArray(p?.order) &&
-            p.order.length === domIds.length &&
-            p.order.every((o, i) => o && o.identifier === domIds[i])
-        ) || null;
-    }
-
-    const expectedProfile = matchedProfile || pickExpectedPromptOrder(settings);
-    const expectedIds = Array.isArray(expectedProfile?.order)
-      ? expectedProfile.order.map((o) => String(o?.identifier || ""))
-      : [];
-    const expectedSig = `${expectedIds.length}:${fnv1aHashHex(expectedIds.join("\u0001"))}`;
-    const expectedCount = expectedIds.length;
-    const expectedEnabledCount = Array.isArray(expectedProfile?.order)
-      ? expectedProfile.order.filter((o) => Boolean(o?.enabled)).length
-      : 0;
-
-    let domEnabledCount = 0;
-    if (matchedProfile && Array.isArray(matchedProfile.order)) {
-      domEnabledCount = matchedProfile.order.filter((o) => Boolean(o?.enabled)).length;
-    } else {
-      for (let i = 0; i < nativeNodes.length; i++) {
-        if (!nativeNodes[i].classList.contains("completion_prompt_manager_prompt_disabled")) {
-          domEnabledCount += 1;
-        }
+    const expectedProfile = pickExpectedPromptOrder(ctx?.chatCompletionSettings);
+    const expected = expectedProfile?.order || [];
+    const dom = [];
+    let rawLiCount = 0, domEnabledCount = 0;
+    if (listEl) {
+      for (const node of listEl.children) {
+        if (node.nodeType !== 1 || node.tagName !== "LI") continue;
+        rawLiCount++;
+        const id = node.dataset?.pmIdentifier;
+        if (!id) continue;
+        const enabled = !node.classList.contains("completion_prompt_manager_prompt_disabled");
+        dom.push([String(id), enabled]);
+        if (enabled) domEnabledCount++;
       }
     }
-
+    const signature = entries => `${entries.length}:${fnv1aHashHex(JSON.stringify(entries))}`;
+    const expectedEntries = expected.map(o => [String(o?.identifier || ""), Boolean(o?.enabled)]);
+    const isSynced = Boolean(listEl && expectedProfile && expected.length === dom.length
+      && expectedEntries.every(([id, enabled], i) => id === dom[i][0] && enabled === dom[i][1]));
     return {
-      presetName,
-      listEl,
-      rawLiCount,
-      promptCount: nativeNodes.length,
-      enabledCount: domEnabledCount,
-      domSig,
-      matchedProfile,
-      isSynced: Boolean(matchedProfile),
-      expectedCount,
-      expectedEnabledCount,
-      expectedSig,
+      presetName, listEl, rawLiCount, promptCount: dom.length, enabledCount: domEnabledCount,
+      domSig: signature(dom), expectedSig: signature(expectedEntries),
+      matchedProfile: isSynced ? expectedProfile : null, isSynced,
+      expectedCount: expected.length, expectedEnabledCount: expectedEntries.filter(e => e[1]).length,
     };
+  }
+
+  function presetEventName(arg) {
+    if (typeof arg === "string") return arg;
+    return [arg?.presetName, arg?.name, arg?.preset].find(v => typeof v === "string") || "";
+  }
+
+  function isOpenAiPresetEvent(arg) {
+    return (arg?.apiId || arg?.api || "openai") === "openai";
   }
 
   function readPromptListStats() {
@@ -2801,7 +2785,6 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     abort: null,
     subList: [],
     burstTimer: null,
-    longTaskObs: null,
     obsHandle: null,
     currentSwitch: null,
     lastSwitch: null,
@@ -2838,13 +2821,14 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
         cur.tokTotal += 1;
         if (hit) cur.tokHits += 1;
         cur.tLastActivity = now;
-        this.checkSyncAndSchedule(cur);
+        this.queueCheck(cur);
       }
       if (state.presetBench && !state.presetBench.settled) {
         state.presetBench.tokTotal += 1;
         if (hit) state.presetBench.tokHits += 1;
         state.presetBench.tLastActivity = now;
-        checkActivePresetBenchSync(state.presetBench);
+        // The active benchmark already has a bounded poll/observer; never rescan per token.
+        queueActivePresetBenchCheck(state.presetBench);
       }
     },
 
@@ -2859,12 +2843,23 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       cur.tLastWork = Math.max(cur.tLastWork || 0, t1);
       cur.tLastActivity = Math.max(cur.tLastActivity || 0, t1);
       this.markPaintAfterWork(cur);
-      this.checkSyncAndSchedule(cur);
+      this.queueCheck(cur);
+    },
+
+    queueCheck(sw) {
+      if (sw.checkTimer != null || sw.settled) return;
+      sw.checkTimer = WIN.setTimeout(() => {
+        sw.checkTimer = null;
+        this.checkSyncAndSchedule(sw);
+      }, 32);
     },
 
     markPaintAfterWork(sw) {
+      if (sw.paintPending) return;
+      sw.paintPending = true;
       WIN.requestAnimationFrame(() => {
         WIN.requestAnimationFrame(() => {
+          sw.paintPending = false;
           if (this.currentSwitch === sw && !sw.settled) {
             sw.tPaintAfterWork = WIN.performance.now();
           }
@@ -2881,7 +2876,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
 
       const domChanged = truth.domSig !== sw.prevDomSig;
       const syncedNow = Boolean(
-        truth.isSynced && (domChanged || sw.sortableCalls > 0 || (sw.listMutated && truth.expectedSig === sw.prevDomSig))
+        sw.tAfterEvent !== null && truth.isSynced && (domChanged || sw.sortableCalls > 0 || (sw.listMutated && truth.expectedSig === sw.prevDomSig))
       );
 
       if (syncedNow) {
@@ -2904,13 +2899,20 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
           sw.settleTimer = WIN.setTimeout(() => {
             sw.settleTimer = null;
             if (this.currentSwitch === sw && !sw.settled) {
-              this.finishSwitch(sw, "dom-synced");
+              if (readPresetGroundTruth().isSynced && WIN.performance.now() - sw.tLastActivity >= PRESET_POST_SYNC_QUIET_MS - 1) this.finishSwitch(sw, "dom-synced");
+              else this.checkSyncAndSchedule(sw);
             }
           }, PRESET_POST_SYNC_QUIET_MS);
         }
         return;
       }
 
+      if (sw.domSynced) {
+        sw.domSynced = false; sw.tDomSynced = null;
+        if (sw.settleTimer !== null) WIN.clearTimeout(sw.settleTimer);
+        sw.settleTimer = null;
+        if (sw.pollTimer === null) sw.pollTimer = WIN.setInterval(() => this.checkSyncAndSchedule(sw, true), 100);
+      }
       // 若目标预设与旧预设的 prompt_order 完全一致（如重选同预设），给 3.2s 宽限后兜底结束；
       // 若真正在等新预设渲染（!truth.isSynced），绝不提前结束，交给 15s 上限兜底！
       if (truth.isSynced && truth.domSig === sw.prevDomSig && sw.tAfterEvent !== null) {
@@ -2927,13 +2929,17 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       }
 
       const now = WIN.performance.now();
-      if (this.currentSwitch && !this.currentSwitch.settled && now - this.currentSwitch.t0 < 600) {
+      if (this.currentSwitch && !this.currentSwitch.settled && this.currentSwitch.tAfterEvent === null
+        && this.currentSwitch.source !== sourceLabel && now - this.currentSwitch.t0 < 120
+        && (!presetNameHint || presetNameHint === this.currentSwitch.presetName)) {
         if (presetNameHint) this.currentSwitch.presetName = presetNameHint;
         return;
       }
 
       this.stopObservers();
       if (this.currentSwitch) {
+        this.currentSwitch.settled = true;
+        if (this.currentSwitch.checkTimer != null) WIN.clearTimeout(this.currentSwitch.checkTimer);
         if (this.currentSwitch.settleTimer !== null) WIN.clearTimeout(this.currentSwitch.settleTimer);
         if (this.currentSwitch.pollTimer !== null) WIN.clearInterval(this.currentSwitch.pollTimer);
         if (this.currentSwitch.fallbackTimer !== null) WIN.clearTimeout(this.currentSwitch.fallbackTimer);
@@ -2970,7 +2976,6 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
         sortableMs: 0,
         sortableMaxMs: 0,
         sortableItems: 0,
-        longTasks: [],
         timeStr: nowTimeStr(),
         settleTimer: null,
         pollTimer: null,
@@ -2987,7 +2992,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
         sw.tLastWork = Math.max(sw.tLastWork || 0, tNow);
         sw.tLastActivity = Math.max(sw.tLastActivity || 0, tNow);
         this.markPaintAfterWork(sw);
-        this.checkSyncAndSchedule(sw);
+        this.queueCheck(sw);
       });
 
       sw.pollTimer = WIN.setInterval(() => {
@@ -3009,7 +3014,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
         this.beginSwitch("preset_event", presetNameHint);
       }
       const sw = this.currentSwitch;
-      if (!sw) return;
+      if (!sw || sw.tAfterEvent !== null) return;
       const resolvedName = presetNameHint || readCurrentPresetName();
       if (resolvedName) sw.presetName = resolvedName;
       sw.tAfterEvent = now;
@@ -3022,6 +3027,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     finishSwitch(sw, via = "dom-synced") {
       if (!sw || sw.settled) return;
       sw.settled = true;
+      if (sw.checkTimer != null) WIN.clearTimeout(sw.checkTimer);
       this.stopObservers();
       this.releaseBurstShield();
       if (sw.settleTimer !== null) {
@@ -3042,7 +3048,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       sw.enabledCount = truth.enabledCount;
       sw.rawLiCount = truth.rawLiCount;
       sw.expectedCount = truth.expectedCount;
-      sw.domSynced = sw.domSynced || truth.isSynced;
+      sw.domSynced = truth.isSynced;
       if (truth.presetName) sw.presetName = truth.presetName;
 
       state.lastStablePreset = {
@@ -3059,8 +3065,6 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       const paintMs = Math.max(workMs, (sw.tPaintAfterWork || sw.tLastWork || sw.t0) - sw.t0);
       const settleMs = Math.max(paintMs, (sw.tLastActivity || sw.tLastWork || sw.t0) - sw.t0);
 
-      const ltSum = sw.longTasks.reduce((a, b) => a + b.duration, 0);
-      const ltMax = sw.longTasks.reduce((a, b) => Math.max(a, b.duration), 0);
 
       this.lastSwitch = {
         prevPresetName: sw.prevPresetName || "旧预设",
@@ -3088,9 +3092,9 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
         sortableMs: Number(sw.sortableMs.toFixed(1)),
         sortableMaxMs: Number(sw.sortableMaxMs.toFixed(1)),
         sortableItems: sw.sortableItems,
-        longTaskCount: sw.longTasks.length,
-        longTaskTotalMs: Number(ltSum.toFixed(1)),
-        maxLongTaskMs: Number(ltMax.toFixed(1)),
+        longTaskCount: null,
+        longTaskTotalMs: null,
+        maxLongTaskMs: null,
       };
       updatePresetBoostUi();
     },
@@ -3104,11 +3108,18 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   contain: layout style;
   overflow-anchor: none;
 }
-#completion_prompt_manager_list > li,
-#completion_prompt_manager_list .completion_prompt_manager_prompt {
+#completion_prompt_manager_list > li:not(.pfg-heading),
+#completion_prompt_manager_list .completion_prompt_manager_prompt:not(.pfg-heading) {
   content-visibility: auto;
   contain-intrinsic-size: auto 34px;
   contain: layout style;
+}
+/* Preserve TLE preset-grouping heading artwork outside native row paint containment. */
+#completion_prompt_manager_list > li.pfg-heading,
+#completion_prompt_manager_list > li.pfg-heading * {
+  content-visibility: visible !important;
+  contain: none !important;
+  contain-intrinsic-size: none !important;
 }
 #completion_prompt_manager_list > li.ui-sortable-helper,
 #completion_prompt_manager_list > li.ui-sortable-placeholder,
@@ -3178,36 +3189,19 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       const presetKey = et.PRESET_CHANGED || "preset_changed";
 
       bindEv(beforeKey, (arg) => {
-        const name = typeof arg === "string" ? arg : arg?.preset || arg?.name || "";
+        const name = presetEventName(arg);
         this.beginSwitch(beforeKey, name);
       });
       bindEv(afterKey, (arg) => {
-        const name = typeof arg === "string" ? arg : arg?.preset || arg?.name || "";
+        const name = presetEventName(arg);
         this.markSwitchAfter(name);
       });
       bindEv(presetKey, (arg) => {
-        if (arg && arg.api && arg.api !== "openai") return;
-        const name = typeof arg === "string" ? arg : arg?.preset || arg?.name || "";
+        if (!isOpenAiPresetEvent(arg)) return;
+        const name = presetEventName(arg);
         this.markSwitchAfter(name);
       });
 
-      try {
-        if (typeof WIN.PerformanceObserver === "function") {
-          const supported = WIN.PerformanceObserver.supportedEntryTypes || [];
-          if (supported.includes("longtask")) {
-            this.longTaskObs = new WIN.PerformanceObserver((list) => {
-              const sw = this.currentSwitch;
-              if (!sw || sw.settled) return;
-              for (const item of list.getEntries()) {
-                if (item.startTime >= sw.t0 - 10) {
-                  sw.longTasks.push({ startAt: item.startTime, duration: item.duration });
-                }
-              }
-            });
-            this.longTaskObs.observe({ entryTypes: ["longtask"] });
-          }
-        }
-      } catch (_) {}
 
       syncFetchDispatcher();
       updatePresetBoostUi();
@@ -3220,6 +3214,8 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       this.stopObservers();
       this.releaseBurstShield();
       if (this.currentSwitch) {
+        this.currentSwitch.settled = true;
+        if (this.currentSwitch.checkTimer != null) WIN.clearTimeout(this.currentSwitch.checkTimer);
         if (this.currentSwitch.settleTimer !== null) WIN.clearTimeout(this.currentSwitch.settleTimer);
         if (this.currentSwitch.pollTimer !== null) WIN.clearInterval(this.currentSwitch.pollTimer);
         if (this.currentSwitch.fallbackTimer !== null) WIN.clearTimeout(this.currentSwitch.fallbackTimer);
@@ -3240,10 +3236,6 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       }
       this.subList = [];
 
-      if (this.longTaskObs) {
-        try { this.longTaskObs.disconnect(); } catch (_) {}
-        this.longTaskObs = null;
-      }
 
       sortableHandleOpt.disable();
       this.removeStyle();
@@ -3258,6 +3250,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
   function stopActivePresetBenchWatchers() {
     const b = state.presetBench;
     if (!b) return;
+    if (b.checkTimer != null) WIN.clearTimeout(b.checkTimer);
     if (b.obsHandle) {
       b.obsHandle.disconnect();
       b.obsHandle = null;
@@ -3288,6 +3281,12 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
     });
   }
 
+  function queueActivePresetBenchCheck(b) {
+    if (b.checkQueued || b.settled) return;
+    b.checkQueued = true;
+    b.checkTimer = WIN.setTimeout(() => { b.checkTimer = null; b.checkQueued = false; if (state.presetBench === b && !b.settled) checkActivePresetBenchSync(b); }, 32);
+  }
+
   function checkActivePresetBenchSync(b, fromPoll = false) {
     if (state.presetBench !== b || b.settled) return;
     b.obsHandle?.recheck();
@@ -3298,7 +3297,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
 
     const domChanged = truth.domSig !== b.prevDomSig;
     const syncedNow = Boolean(
-      truth.isSynced && (domChanged || b.sortableCalls > 0 || (b.listMutated && truth.expectedSig === b.prevDomSig))
+      b.tAfterEvent !== null && truth.isSynced && (domChanged || b.sortableCalls > 0 || (b.listMutated && truth.expectedSig === b.prevDomSig))
     );
 
     if (syncedNow) {
@@ -3324,13 +3323,20 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
         b.settleTimer = WIN.setTimeout(() => {
           b.settleTimer = null;
           if (state.presetBench === b && !b.settled) {
-            finishActivePresetBench(b, false, "dom-synced");
+            if (readPresetGroundTruth().isSynced && WIN.performance.now() - b.tLastActivity >= PRESET_POST_SYNC_QUIET_MS - 1) finishActivePresetBench(b, false, "dom-synced");
+            else checkActivePresetBenchSync(b);
           }
         }, PRESET_POST_SYNC_QUIET_MS);
       }
       return;
     }
 
+    if (b.domSynced) {
+      b.domSynced = false; b.tDomSynced = null;
+      if (b.settleTimer !== null) WIN.clearTimeout(b.settleTimer);
+      b.settleTimer = null;
+      if (b.pollTimer === null) b.pollTimer = WIN.setInterval(() => checkActivePresetBenchSync(b, true), 100);
+    }
     // 尚未同步：在悬浮胶囊实时反馈当前进度（例如 19 → 期望 578 条），绝不提前结算！
     if (truth.expectedCount > 0 && truth.expectedCount !== b.lastReportedExpected) {
       b.lastReportedExpected = truth.expectedCount;
@@ -3470,7 +3476,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       );
     }
     const b = state.presetBench;
-    if (!b || b.settled) return;
+    if (!b || b.settled || b.tAfterEvent !== null) return;
     const name = presetNameHint || readCurrentPresetName();
     if (name) b.presetName = name;
     b.tAfterEvent = now;
@@ -3518,7 +3524,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       prevPromptCount: b.prevPromptCount,
       nextPromptCount: truth.promptCount,
       expectedCount: truth.expectedCount,
-      domSynced: Boolean(b.domSynced || truth.isSynced),
+      domSynced: truth.isSynced,
       via,
       enabledCount: truth.enabledCount,
       rawLiCount: truth.rawLiCount,
@@ -3663,6 +3669,8 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
   }
 
   function clearTokenizerCache() {
+    if (presetCacheUiRaf !== null) { WIN.cancelAnimationFrame(presetCacheUiRaf); presetCacheUiRaf = null; }
+    state.tokCacheGen++;
     state.tokCacheMap.clear();
     state.tokInFlightMap.clear();
     state.tokCacheBytes = 0;
@@ -3694,7 +3702,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
         `- **条目变化**：${sw.prevPromptCount} → **${sw.promptCount} 条提示词**（配置期望 ${sw.expectedCount ?? "?"} 条 · 启用 ${sw.enabledCount} 条 · 列表重建 ${sw.listMutationCount} 次）`,
         `- **本次 Sortable 耗时 (${modeName})**：触发 ${sw.sortableCalls} 次，累计 **${fmtShort(sw.sortableMs)}**（最长单次 ${fmtShort(sw.sortableMaxMs ?? sw.sortableMs)}，处理 ${sw.sortableItems} 项）`,
         `- **本次 Token 请求**：共 ${sw.tokTotal} 次 · 缓存直出命中 ${sw.tokHits} 次`,
-        `- **切换期主线程卡顿**：${sw.longTaskCount} 次，累计 ${fmtShort(sw.longTaskTotalMs)}，最长单次 ${fmtShort(sw.maxLongTaskMs)}`
+        `- **切换期主线程卡顿**：${sw.longTaskCount === null ? "未采集（请使用独立预设切换测速）" : sw.longTaskCount + " 次，累计 " + fmtShort(sw.longTaskTotalMs)}`
       );
     } else {
       lines.push("- **上次切预设**：尚未捕获到切换记录（可用顶部「预设切换」模式分别测关优化/开优化做对比）");
@@ -3859,6 +3867,16 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
             .join("")
         : "";
     }
+  }
+
+  let presetCacheUiRaf = null;
+  function schedulePresetCacheUi() {
+    if (state.cleaned || presetCacheUiRaf !== null || !DOC.getElementById(PANEL_ID)?.__tiRoot) return;
+    if (presetEngine.currentSwitch && !presetEngine.currentSwitch.settled) return;
+    presetCacheUiRaf = WIN.requestAnimationFrame(() => {
+      presetCacheUiRaf = null;
+      if (!state.cleaned && state.presetBoostEnabled) updatePresetBoostUi();
+    });
   }
 
   function updatePresetBoostUi() {
@@ -13918,7 +13936,7 @@ button.lt-btn.danger {
       };
 
       bindP(beforeKey, (arg) => {
-        const name = typeof arg === "string" ? arg : arg?.preset || arg?.name || "";
+        const name = presetEventName(arg);
         const clickT0 =
           state.presetLastClickAt && WIN.performance.now() - state.presetLastClickAt < 1000
             ? state.presetLastClickAt
@@ -13926,12 +13944,12 @@ button.lt-btn.danger {
         startActivePresetBench(state.presetLastClickTarget || beforeKey, name, clickT0);
       });
       bindP(afterKey, (arg) => {
-        const name = typeof arg === "string" ? arg : arg?.preset || arg?.name || "";
+        const name = presetEventName(arg);
         markActivePresetBenchAfter(name);
       });
       bindP(presetKey, (arg) => {
-        if (arg && arg.api && arg.api !== "openai") return;
-        const name = typeof arg === "string" ? arg : arg?.preset || arg?.name || "";
+        if (!isOpenAiPresetEvent(arg)) return;
+        const name = presetEventName(arg);
         markActivePresetBenchAfter(name);
       });
 
@@ -14260,20 +14278,23 @@ button.lt-btn.danger {
     const toggle = pill.querySelector(".lt-pill-toggle");
 
     const label = !state.running && tleLab?.label();
-    pill.toggleAttribute("data-lab", Boolean(label));
+    if(pill.hasAttribute("data-lab")!==Boolean(label)) pill.toggleAttribute("data-lab", Boolean(label));
     if (label) {
       const running = tleLab.active();
-      if (text?.textContent === label && toggle?.textContent === (running ? "停止" : tleLab.pending() ? "继续" : "报告")) return;
-      if (dot) dot.className = "lt-pill-dot " + (running ? "measuring" : "waiting");
+      const confirming = tleLab.confirming?.();
+      const actionLabel = confirming ? "确认步骤" : running ? "停止" : tleLab.pending() ? "继续" : "报告";
+      const dotClass = "lt-pill-dot " + (running ? "measuring" : "waiting");
+      if (dot && dot.className !== dotClass) dot.className = dotClass;
       if (toggle) {
-        toggle.classList.toggle("primary", !running);
-        toggle.classList.toggle("danger", running);
-        toggle.textContent = running ? "停止" : tleLab.pending() ? "继续" : "报告";
+        const primary = !running || !!confirming;
+        if(toggle.classList.contains("primary")!==primary) toggle.classList.toggle("primary", primary);
+        if(toggle.classList.contains("danger")===primary) toggle.classList.toggle("danger", !primary);
+        if(toggle.textContent!==actionLabel) toggle.textContent = actionLabel;
       }
       if (countBadge) {
-        countBadge.classList.remove("warn");
-        countBadge.textContent = "TLE 专项";
-        countBadge.title = "展开可查看报告、重试或退出";
+        if(countBadge.classList.contains("warn")) countBadge.classList.remove("warn");
+        if(countBadge.textContent!=="TLE 专项") countBadge.textContent = "TLE 专项";
+        if(countBadge.title!=="展开可查看报告、重试或退出") countBadge.title = "展开可查看报告、重试或退出";
       }
       if (text && text.textContent !== label) text.textContent = label;
       return;
@@ -14397,8 +14418,9 @@ button.lt-btn.danger {
     };
     pill.querySelector(".lt-pill-toggle")?.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (tleLab?.confirming?.()) { tleLab.confirmStep(); return; }
       if (tleLab?.active()) { tleLab.stop(); showLab(); return; }
-      if (!state.running && tleLab?.pending()) { tleLab.advance(); return; }
+      if (!state.running && tleLab?.pending()) { tleLab.advance(); if(tleLab.behaviorPending?.()&&!tleLab.active())showLab(); return; }
       if (!state.running && tleLab?.label()) { showLab(); return; }
       setRunning(!state.running);
     });
@@ -15813,6 +15835,10 @@ button.lt-btn.danger {
       invalidateWorldInfoCache,
       pruneWorldInfoCache,
       utf8ByteLength,
+      getPresetBoostState: () => ({ sortable: sortableHandleOpt.status(), currentSwitch: presetEngine.currentSwitch ? { ...presetEngine.currentSwitch } : null, lastSwitch: presetEngine.lastSwitch }),
+      readPresetGroundTruth,
+      notePresetTokenForTest: hit => presetEngine.noteTokRequest(hit),
+      buildPresetDiagMarkdown,
       getWiCacheState: () => ({
         enabled: Boolean(state.wiCacheEnabled),
         gen: state.wiCacheGen,

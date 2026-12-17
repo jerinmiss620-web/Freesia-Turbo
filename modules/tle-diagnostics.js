@@ -2,10 +2,12 @@ import {createGuide,hints,panels,timed,controls,standard,comparisonStages,compar
 import {chatSnapshot} from "./tle-chat.js";
 import { SCENES, round, versionSnapshot, startupReport, runtimeReport, summarize, compareGroups, compareVariants, compareCohorts } from "./tle-report.js";
 import { startProbe } from "./tle-probe.js";
+import { startLifecycleProbe } from "./tle-lifecycle-probe.js";
 import { generationConsistency, quality } from "./tle-metrics.js";
 import { buildTimeline, reportSections } from "./tle-analysis.js";
 import { environmentSnapshot } from "./tle-environment.js";
 import { readReportBundle } from "./tle-schema.js";
+import { behaviorStages,isBehavior,isFloorBehavior,behaviorSelection,floorPreflight,createBehaviorGuide } from "./tle-behavior-guide.js";
 
 const ARM = "freesia.tle.next.v1", HISTORY = "freesia.tle.history.v1", WIZARD = "freesia.tle.wizard.v1";
 const CORE = "__TAVERN_LAYOUT_ENGINE_V02__";
@@ -19,12 +21,15 @@ const messages = {
   "missing-cache":"未选择缓存条件", "missing-virtualization":"虚拟化状态未知","changed-virtualization":"虚拟化开关发生变化",
   "missing-host-version":"宿主版本未知","missing-tle-version":"TLE 版本或通道不完整","missing-chat-size":"聊天规模未知",
   "missing-device-id":"未填设备代号","missing-workload-id":"未填任务代号","missing-resource-scale":"未选资源规模",
+  "lifecycle-probe-enabled":"生命周期深度归因单独统计，不参加常规对照",
   "mixed-workload":"混入其他聊天操作","insufficient-scroll":"连续滚动不足","missing-window":"缺少有效窗口","changed-chat-size":"聊天规模变化",
   "probe-failed":"部分探针采集失败", "legacy-schema":"旧版报告，保留原始口径",
   "generation-mismatch":"Host 与 Core 生成统计不一致", "detail-overflow":"明细或交互身份超出容量",
   "tle-present":"检测到 TLE 实例或界面", "comparison-mismatch":"当前环境与目标对照组不符，样本不参与三组比较", "incomplete-generation":"未观察到生成结束",
   "no-core":"未检测到 Core", "not-ready":"Core 未就绪", "inactive-package":"有功能包异常",
   "unknown-packages":"功能包状态未知", "host-change":"版本、开关或实例发生变化",
+  "pending-optional":"已启用可选功能包尚未就绪", "optional-timeout":"可选功能包未在采样期限内完成",
+  "missing-build-identity":"候选构建身份不完整",
   hidden:"页面进入后台", short:"提前结束", timeout:"等待超时", incomplete:"启动阶段不全",
   "no-signal":"未观察到对应操作", "external-sampler":"TLE 正在独立采样", "sampler-lost":"采样已被其他操作结束",
   "not-idle":"静置期间有操作", "unsettled":"未观察到面板状态变化", "no-probe":"当前环境无可用的长任务或长帧数据",
@@ -35,7 +40,7 @@ function contextState(win,context,settings,version,workload) {
 }
 function sceneChecks(scene,events) {
   const {counts:c,actions,scrollEvents,inputs}=events;
-  if (isStartup(scene) || scene==="daily" || scene==="longevity") return [];
+  if (isStartup(scene) || isBehavior(scene) || scene==="daily" || scene==="longevity") return [];
   if (scene==="idle") return (actions.length || scrollEvents || inputs || Object.keys(c).length) ? ["not-idle"] : [];
   if (scene==="scroll") return scrollEvents ? [] : ["no-signal"];
   if (scene==="chat" || scene==="roundtrip") return c.CHAT_CHANGED ? [] : ["no-signal"];
@@ -110,6 +115,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         "actions 分别记录可见、后续帧、DOM 变化、静默和关闭。dataReady 未接入时为空，DOM 静默不代表数据完成。",
         "事件时间为本次采样相对时间。CHAT_CHANGED 为收到通知的时刻。Event Timing 仅记录浏览器提供的慢事件。",
         "页面明细有界 Top-K，保留最慢、阻塞、强制布局及首尾；累计统计独立保留。Core 侧已丢弃的数据不能恢复。未知来源不归 TLE。",
+        "page.lifecycle 仅覆盖主动窗口内的注册与取消，不是历史实例清单或回调计时；开启后不参加常规性能对照。",
         "分组只按可观测条件。排除有提示的轮次，少于 20 个有效值省略 P95。缓存模式只反映功能包恢复路径。",
       ]};
   }
@@ -122,9 +128,11 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const timer=win.setTimeout(()=>{win.URL.revokeObjectURL(url);downloads.delete(url);},2000);
     downloads.set(url,timer);
   }
+  let lastPillLabel=null;
   function update(message) {
     if (message) status=message;
     if (root) render();
+    lastPillLabel=pillLabel();
     changed();
   }
   let wizard=null, lastRun=null, feedback="", reservation=null, armTimer=null;
@@ -135,7 +143,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     const locked=wizard.coreLocks?.[cohort.id];
     return locked?{...cohort,expectedCoreVersion:locked,label:(cohort.expectedChannel==="stable"?"Stable ":"Test ")+locked}:cohort;
   };
-  const stageList=()=>wizard?(wizard.mode==="comparison"?comparisonStages:standard(wizard.control)):[];
+  const stageList=()=>wizard?(wizard.mode==="comparison"?comparisonStages:wizard.mode==="behavior"?behaviorStages:standard(wizard.control)):[];
   const stage=()=>wizard&&!wizard.awaitingCohort?stageList()[wizard.index]||null:null;
   const prefix=()=>{
     if(wizard?.mode==="comparison") {
@@ -143,7 +151,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       return "对照 "+(wizard.cohortIndex+1)+"/3 · "+(cohort?.label||"未知组")+" · "+
         (wizard.awaitingCohort?"等待切换":"步骤 "+(wizard.index+1)+"/"+stageList().length)+" · ";
     }
-    return wizard?"标准 "+(wizard.index+1)+"/"+standard(wizard.control).length+" · ":"";
+    return wizard?(wizard.mode==="behavior"?"功能专项 ":"标准 ")+(wizard.index+1)+"/"+stageList().length+" · ":"";
   };
   function saveWizard() {
     try {
@@ -156,12 +164,14 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     if(armed) return prefix()+"请在 "+Math.max(0,Math.ceil((reservation.until-Date.now())/1000))+" 秒内刷新本标签页";
     if(!session) return feedback;
     const s=session;
-    return prefix()+(s.guide?.label() || "准备采样，请稍候")+
-      (s.expires?" · 剩 "+Math.max(0,Math.ceil((s.expires-now())/1000))+" 秒":"");
+    return prefix()+(s.guide?.label() || "准备采样，请稍候");
   }
   function refreshPill() {
     const label=pillLabel();
-    if(root && (session||armed) && $("status").textContent!==label) $("status").textContent=label;
+    if(label===lastPillLabel) return;
+    lastPillLabel=label;
+    const statusLabel=label+(saved?"":" 存储空间不足，请在刷新前导出。");
+    if(root && (session||armed) && $("status").textContent!==statusLabel) $("status").textContent=statusLabel;
     changed();
   }
   function cancelArm() {
@@ -257,7 +267,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     if(cohort && !cohortPreflight(cohort,scene)) return;
     saveWizard();
     if(scene==="reload") {arm();return;}
-    begin(scene,scene==="generation"?300:scene==="idle"?60:scene==="scroll"?30:90,
+    begin(scene,isBehavior(scene)?300:scene==="generation"?300:scene==="idle"?60:scene==="scroll"?30:90,
       wizard.workload,cohort?.control??wizard.control);
   }
   const validCode=value=>/^[\w.:-]{1,40}$/.test(value||"");
@@ -322,13 +332,16 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     }
     if(skip) {
       if(armed) cancelArm();
+      const skipped=(currentCohort()?.id?currentCohort().id+":":"")+stage();
+      if(!wizard.skipped.includes(skipped)) wizard.skipped.push(skipped);
       if(session) finish("skipped");
-      wizard.skipped.push((currentCohort()?.id?currentCohort().id+":":"")+stage());
     }
     if(!wizard.done && !skip) {startStage();return;}
     const stages=stageList();
     if(wizard.index+1<stages.length) {
-      wizard.index++;wizard.done=false;saveWizard();startStage();return;
+      wizard.index++;wizard.done=false;saveWizard();
+      if(wizard.mode==="behavior"){$("behaviorType").value="";feedback=prefix()+"下一项："+SCENES[stage()]+" · 展开确认测试类型和条件后开始";update(feedback);return;}
+      startStage();return;
     }
     if(wizard.mode==="comparison") {
       const current=currentCohort();
@@ -350,7 +363,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     }
     const skipped=wizard.skipped.length;
     wizard=null;saveWizard();
-    feedback="标准检测结束 · 跳过 "+skipped+" 项 · 展开导出";
+    feedback="引导检测结束 · 跳过 "+skipped+" 项 · 展开导出";
     update(feedback);
   }
   function exitWizard() {
@@ -361,10 +374,10 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   function retry() {
     if(wizard) {startStage();return;}
     if(!lastRun) return;
-    const {scene,seconds,control,workload,goal}=lastRun;
+    const {scene,seconds,control,workload,goal,behaviorType}=lastRun;
     restoreInputs(workload,control);
     if(scene==="reload") arm();
-    else begin(scene,seconds,workload,control,goal);
+    else begin(scene,seconds,workload,control,goal,behaviorType);
   }
   function attachSampler(s) {
     const sampler=s.core?.performanceSampler;
@@ -403,17 +416,21 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     try {s.unsubscribe?.();} catch {s.issues.push("probe-failed");}
     win.removeEventListener("pagehide",s.exit);
     const end=now();
+    let lifecycle=null;
+    try {s.guide?.dispose?.();} catch {s.issues.push("probe-failed");}
+    try {lifecycle=s.lifecycleStop?.()??null;} catch {s.issues.push("probe-failed");}
     const measured=s.freeze?.(end);
     const raw=releaseSampler(s);
     if (reason==="discard" || destroyed) {
       if (!destroyed) update("采样已中止。");
       return;
     }
-    lastRun={scene:s.scene,seconds:s.seconds,workload:s.workload,control:s.control,goal:s.goal};
+    lastRun={scene:s.scene,seconds:s.seconds,workload:s.workload,control:s.control,goal:s.goal,behaviorType:s.behaviorType};
     if(wizard) {wizard.done=true;saveWizard();}
     if (!measured) { feedback="已停止 · 展开重试";update(feedback);return; }
     try {
       const {page,events}=measured;
+      if(lifecycle) page.lifecycle=lifecycle;
       const reportAt=now();
       const {scene,issues}=s, startup=isStartup(scene);
       const current=win[CORE];
@@ -436,7 +453,14 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       }
       if (s.control) {
         if (hasTle() || current!==s.core) issues.push("tle-present");
-      } else if (after.health!=="ready") issues.push(after.health);
+      } else if (after.health!=="ready") issues.push(after.health==="pending-optional" && reason==="timeout" ? "optional-timeout" : after.health);
+      if (startup && trace && after.health==="ready") {
+        const enabled=after.packages.filter(p=>p.enabled===true);
+        const initEnds=enabled.map(p=>trace.stages.filter(t=>t.name==="runtime.package.init" && t.packageId===p.id && t.status==="success")
+          .map(t=>t.startOffsetMs+t.durationMs));
+        if(enabled.length && initEnds.every(x=>x.length) && Number.isFinite(trace.totalToCoreReadyMs))
+          trace.allEnabledPackagesReadyMs=round(Math.max(trace.totalToCoreReadyMs,...initEnds.flat()));
+      }
       if (page.hidden) issues.push("hidden");
       if (reason==="manual") issues.push("short");
       if (reason==="timeout") issues.push("timeout");
@@ -455,6 +479,18 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         trace?.totalToCoreReadyMs!=null && Number.isFinite(origin) && origin<duration && origin+trace.totalToCoreReadyMs>0
           ?{start:Math.max(0,origin),end:Math.min(duration,origin+trace.totalToCoreReadyMs)}:null;
       const guide=s.guide.finish(events,duration,reason,startupWindow);
+      if(wizard?.mode==="behavior" && guide.count<guide.goal && !wizard.skipped.includes(stage())) wizard.skipped.push(stage());
+      if(wizard) saveWizard();
+      if(guide.behavior){
+        for(const row of guide.behavior.steps){
+          const start=row.triggerOffsetMs,end=Number.isFinite(start)&&Number.isFinite(row.secondFrameMs)?start+row.secondFrameMs:null;
+          if(end===null)continue;
+          for(const [field,out] of [["longtask","longTaskOverlapMs"],["longFrame","longFrameOverlapMs"]]){
+            const details=page[field]?.details;
+            row[out]=Array.isArray(details)?round(details.reduce((sum,x)=>sum+Math.max(0,Math.min(end,x.offsetMs+x.durationMs)-Math.max(start,x.offsetMs)),0)):null;
+          }
+        }
+      }
       if(wizard) guide.wizard=wizard.mode==="comparison"?
         {batch:wizard.batch,index:wizard.index,cohortIndex:wizard.cohortIndex,cohort:currentCohort()?.id,skipped:[...wizard.skipped]}:
         {batch:wizard.batch,index:wizard.index,skipped:[...wizard.skipped]};
@@ -522,7 +558,12 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
           Promise.resolve(loader.ready).then(done,done);
         }
       }
-      if (s.loaderDone && now()-s.seen>=1200) { finish("complete"); return; }
+      if (s.loaderDone && now()-s.seen>=1200) {
+        const health=versionSnapshot(live()).health;
+        if (health==="pending-optional") {
+          if(!s.waitingOptional) {s.waitingOptional=true;s.guide.setPrompt("Core 已就绪，等待已启用的可选功能包完成");}
+        } else { finish("complete"); return; }
+      }
     }
     s.poll=win.setTimeout(()=>waitForCore(s),100);
   }
@@ -531,8 +572,9 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       targetFloors:Math.max(1,Math.min(1000000,Math.floor(Number($("target").value)||1800))),
       resourceScale:$("scale")?.value,cache:$("cache")?.value} : {};
   }
-  function begin(scene,seconds,restoredWorkload,restoredControl,restoredGoal) {
+  function begin(scene,seconds,restoredWorkload,restoredControl,restoredGoal,restoredBehaviorType) {
     if (destroyed || session || armed || !Object.hasOwn(SCENES,scene)) return;
+    if(scene==="floor-hide"){update("已取消虚拟化关闭的楼层隐藏专项；请保持虚拟化开启。");return;}
     if (busy()) { update("请先结束「测速归因」里的计时，避免两次采样互相干扰。"); return; }
     const startup=isStartup(scene);
     const control=restoredControl??(canControl(scene) && !!root && $("control").checked===true);
@@ -543,10 +585,21 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     }
     seconds=Math.min(1800,Math.max(5,Number(seconds)||30));
     const workload=restoredWorkload||readWorkload();
+    const selectedBehavior=isBehavior(scene)?behaviorSelection(scene,restoredBehaviorType??$("behaviorType")?.value):null;
+    if(isBehavior(scene)) {
+      if(!selectedBehavior){update("请先明确选择检测功能：整个预设与预设条目方案是不同操作。");$("behaviorType")?.focus?.();return;}
+      if(versionSnapshot(live()).health!=="ready"){update("请先启用 TLE 并等待全部已启用功能包就绪。");return;}
+      const pre=floorPreflight(scene,virtual?.()?.enabled,context()?.chat?.length,workload.targetFloors);
+      if(pre==="virtualization"){update("本项要求虚拟化开启；请先启用后开始本项。");return;}
+      if(pre==="workload"){update("请先打开实际 "+workload.targetFloors+" 楼的专用测试聊天。若上一组真实生成增加了楼层，请手动准备相同初始楼层数的测试副本或恢复测试聊天规模，再开始本项。");return;}
+      seconds=Math.max(seconds,90);
+    }
     const goal=restoredGoal || (!wizard && (scene==="chat" || panels.has(scene)) ? Number($("goal").value)||1 : 1);
     const cohort=wizard?.mode==="comparison"?currentCohort():null;
     const s=session={scene,control,seconds,workload,goal,comparisonCohort:cohort,
-      issues:[],exit:()=>finish("discard"),core:win[CORE],epoch:Date.now(),uiMs:0};
+      issues:[],exit:()=>finish("discard"),core:win[CORE],epoch:Date.now(),uiMs:0,
+      behaviorType:selectedBehavior,
+      lifecycleDeep:scene==="feature-lifecycle" || (!wizard && !startup && (isBehavior(scene)||["daily","longevity"].includes(scene)) && $("lifecycle")?.checked===true)};
     feedback="";
     win.addEventListener("pagehide",s.exit,{once:true});
     const elapsed=()=>now()-s.start;
@@ -563,7 +616,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     function tick() {
       if(session!==s) return;
       const t=now();
-      refreshPill();
+      if(!s.guide?.uiUpdateBlocked?.()) refreshPill();
       s.uiMs+=now()-t;
       s.tick=win.setTimeout(tick,500);
     }
@@ -576,10 +629,14 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         }
         const initial=startup?{kind:"unknown",total:null}:chatSnapshot(win,context(),virtual,0,"initial");
         s.start=now();
-        s.guide=createGuide({scene,initial,target:workload.targetFloors||1800,goal,control,elapsed,issues:s.issues,
-          deadline:phase=>{win.clearTimeout(s.complete);deadline(phase);},complete});
+        const guideOptions={scene,initial,target:workload.targetFloors||1800,goal,control,elapsed,issues:s.issues,
+          deadline:phase=>{win.clearTimeout(s.complete);deadline(phase);},complete};
+        s.guide=isBehavior(scene)?createBehaviorGuide({...guideOptions,win,context,own,virtual,type:s.behaviorType,
+          rounds:wizard?.mode==="behavior"?3:Math.max(1,Math.min(5,Number($("goal")?.value)||3)),checkpoint:()=>s.lifecycleStop?.checkpoint?.()??null}):createGuide(guideOptions);
+        s.guide.mount?.();
         s.freeze=startProbe({win,context,own,start:s.start,daily:!startup,guide:s.guide,virtual});
         if (!startup && !control) attachSampler(s);
+        if(s.lifecycleDeep) s.lifecycleStop=startLifecycleProbe(win,context()?.eventSource);
         if (control && hasTle()) s.issues.push("tle-present");
         deadline(timed.has(scene)?"timed":"wait");
         if (startup && control) {
@@ -599,8 +656,16 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
   }
   function instructions() {
     const id=stage()||$("scene").value;
-    const multi=panels.has(id)||id==="chat";
-    $("goal").hidden=!multi;
+    if(wizard?.mode==="behavior"&&stage()) $("scene").value=stage();
+    const multi=panels.has(id)||id==="chat"||(isBehavior(id)&&!isFloorBehavior(id));
+    $("behaviorType").hidden=!isBehavior(id)||isFloorBehavior(id);
+    if(isBehavior(id)&&!isFloorBehavior(id)){
+      const field=$("behaviorType");const value=behaviorSelection(id,field.value);
+      for(const opt of field.options||[]){opt.disabled=opt.value!==""&&!behaviorSelection(id,opt.value);opt.hidden=opt.disabled;}
+      field.value=value??"";
+    }
+    $("confirmStep").hidden=!session||!isBehavior(session.scene);
+    $("goal").hidden=!multi||isBehavior(id);
     const target=readWorkload().targetFloors;
     const mode=timed.has(id)?"定时采样，交互只计已观测操作":id==="scroll"?"确认 "+target+" 楼后，首次滚动开始计时":
       (id==="roundtrip"?"目标 "+target+" 楼，":"")+"按事件完成，所选时长为各步等待上限";
@@ -622,14 +687,17 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       $("instruction").textContent=wizard ? prefix()+hints[id]+"。点继续进入下一项，展开可重试或退出。" :
         (hints[id]||"")+"。"+mode+"。点胶囊停止，展开可重试。";
     }
+    if(isBehavior(id)&&wizard?.mode==="behavior"&&!session&&!armed&&!wizard.done){$("instruction").textContent=prefix()+hints[id]+"。选择所测功能后点击「开始本项」。整个预设和预设条目方案分别测试。楼层组要求相同初始楼层数的专用聊天。";}
     $("control").disabled=!!session || !!wizard || armed || !canControl(id);
+    $("lifecycle").disabled=!!session || !!wizard || armed || !(isBehavior(id)||["daily","longevity"].includes(id));
   }
   function render() {
     const running=!!session;
     const locked=running||armed||!!wizard;
     const records=history(), latest=records.at(-1)?.detail;
     instructions();
-    for(const key of ["goal","target","standard","scene","length","device","workload","scale","cache","start","enable"]) $(key).disabled=locked;
+    for(const key of ["goal","target","standard","behavior","behaviorType","scene","length","device","workload","scale","cache","start","enable"]) $(key).disabled=locked;
+    $("behaviorType").disabled=running||armed||(!!wizard&&(wizard.mode!=="behavior"||!!wizard.done));
     $("compare").disabled=false;
     $("compare").textContent=running||armed?"查看当前采样":wizard?.mode==="comparison"?"恢复三组对照":"开始三组对照";
     $("next").hidden=!wizard || running || armed;
@@ -728,6 +796,28 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
             line(a,"+"+ms(x.offsetMs)+" · "+(SCENES[x.kind] || x.kind)+" "+state+" · 下一帧 "+ms(x.nextFrameMs)+" · 状态变化 "+ms(x.transitionMs)+(x.panelEnd==="quiet"?" · 最后变动 "+ms(x.lastPanelChangeMs):""));
           }
         }
+        if(latest.guide?.behavior) {
+          const behavior=latest.guide.behavior,b=block("功能行为逐步记录 · "+behavior.type,true);
+          line(b,"确认方式："+behavior.verification+"；第二帧不等于功能完成；确认时间含人工等待。");
+          for(const x of behavior.steps||[]) {
+            const timing=Number.isFinite(x.secondFrameMs)?" · 后续两帧 "+ms(x.secondFrameMs)+" · 人工确认上限 "+ms(x.confirmationMs):Number.isFinite(x.generationDurationMs)?" · AI 生成 "+ms(x.generationDurationMs)+" · 生成结束→确认上限 "+ms(x.confirmationMs):"";
+            line(b,x.kind+(x.round?" · 第 "+x.round+" 轮":"")+timing);
+            if(x.triggerSource)line(b,"操作入口："+({"prompt-plan-manager":"预设方案管理弹窗","prompt-plan-station":"信息站预设方案快切","prompt-plan-legacy":"旧会话侠下拉框"}[x.triggerSource]||x.triggerSource));
+            if(typeof x.after?.roleChanged==="boolean")line(b,"角色状态："+(x.after.roleChanged?"已切换到另一角色":"已恢复原角色 A"));
+            if(x.after?.hidden!=null)line(b,"楼层 "+x.after.total+" · 隐藏 "+x.after.hidden+" · 挂载 "+(x.after.mounted??"—"));
+            if(x.scrollCount)line(b,"滚动 "+x.scrollCount+" 次 · 最大帧间隔 "+ms(x.maxFrameGapMs)+" · 超 50ms "+x.frameGapsOver50+" 次");
+            if(x.longTaskOverlapMs!=null||x.longFrameOverlapMs!=null)line(b,"两帧窗口内长任务重叠 "+ms(x.longTaskOverlapMs)+" · 长帧重叠 "+ms(x.longFrameOverlapMs)+"（非模块独占耗时）");
+            if(x.after?.lifecycle)line(b,"窗口内未匹配监听 "+x.after.lifecycle.listenerOpen+" · Observer 目标 "+x.after.lifecycle.observedTargets+" · Interval "+x.after.lifecycle.intervalOpen+"（非历史总量）");
+            if(x.before?.domNodes!=null&&x.after?.domNodes!=null)line(b,"DOM 净增 "+(x.after.domNodes-x.before.domNodes)+" · 样式表净增 "+(x.after.styleSheets-x.before.styleSheets));
+          }
+        }
+        if(latest.page?.lifecycle) {
+          const p=latest.page.lifecycle,b=block("生命周期深度归因 · 仅采样窗口");
+          line(b,"历史实例、回调耗时、其他 realm 未覆盖；未匹配注册不等于泄漏。once/AbortSignal 及批量清理等隐式生命周期不能精确匹配。");
+          for(const x of p.api||[]) line(b,x.kind+" · "+x.status);
+          for(const x of p.details||[]) line(b,x.kind+" · "+(x.extensionId||x.sourceId)+" · 监听新增 "+x.listenerAdds+" · 移除 "+x.listenerRemoves+" · 当前未匹配 "+x.explicitOpen+" · 不确定 "+x.listenerUncertain+" · Observer "+x.created+" / 目标 "+x.activeTargets+" · observe "+x.observeCalls+" · disconnect "+x.disconnectCalls+" · 调度 "+x.scheduled+" · 取消 "+x.cancelCalls+" · 匹配取消 "+x.matchedCancels+" · 未匹配 Interval "+x.openAtStop);
+          line(b,"归因计时开销 "+ms(p.hookMs)+" · 超出记录上限 "+p.overflow+" · 未提取来源 "+p.sourceOverflow);
+        }
         if (r) {
           const caps=block("Observer 与调度器能力");
           for (const key of ["operations","observers","scheduler","observerLifecycle"]) {
@@ -825,6 +915,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       <div class="lt-row">
         <button class="lt-btn primary" data-lab="compare" type="button">开始三组对照</button>
         <button class="lt-btn" data-lab="standard" type="button">开始标准检测</button>
+        <button class="lt-btn" data-lab="behavior" type="button">开始功能行为专项</button>
         <button class="lt-btn primary" data-lab="next" type="button">下一项</button>
         <button class="lt-btn" data-lab="retry" type="button">重试本项</button>
         <button class="lt-btn" data-lab="skip" type="button">跳过本项</button>
@@ -835,12 +926,16 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       <div class="lt-sub-status" data-lab="instruction"></div>
       <div class="lt-row">
         <select data-lab="scene" aria-label="使用场景"></select>
+        <select data-lab="behaviorType" aria-label="测试功能类型" hidden>
+          <option value="">请选择检测功能</option><option value="prompt-plan">预设条目方案</option><option value="preset">整个预设</option><option value="model">模型</option><option value="connection">连接配置</option><option value="reasoning">推理格式</option><option value="world-info">全局世界书</option><option value="theme">UI 主题</option><option value="character">角色</option><option value="persona">User 身份</option><option value="role-plan">角色配套</option><option value="role-binding">角色绑定</option><option value="theme-binding">主题绑定</option><option value="disguise">伪装侠</option>
+        </select>
         <select data-lab="length" aria-label="采样时长">
           <option value="15">15 秒</option><option value="30" selected>30 秒</option>
           <option value="60">1 分钟</option><option value="180">3 分钟</option><option value="600">10 分钟</option><option value="1800">30 分钟</option>
         </select>
         <select data-lab="goal" aria-label="有效次数"><option value="1">1 次</option><option value="3">3 次</option><option value="5">5 次</option></select>
         <button class="lt-btn primary" data-lab="start" type="button">开始采样</button>
+        <button class="lt-btn primary" data-lab="confirmStep" type="button" hidden>确认步骤</button>
         <button class="lt-btn danger" data-lab="stop" type="button">停止</button>
       </div>
       <div class="lt-row">
@@ -852,6 +947,8 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         <select data-lab="cache" aria-label="缓存条件"><option value="unknown">缓存条件未知</option><option value="cold">冷启动</option><option value="warm" selected>热缓存</option><option value="repeat">重复打开</option></select>
       </div>
       <label style="display:flex;align-items:center;gap:5px"><input data-lab="control" type="checkbox">单组纯酒馆模式：已完全关闭 TLE</label>
+      <label style="display:flex;align-items:center;gap:5px"><input data-lab="lifecycle" type="checkbox">生命周期深度归因（功能行为专项 / 日常综合 / 长时间运行）</label>
+      <div class="lt-sub-status">临时记录监听器、Observer 和调度器注册/取消；不包裹回调、不盘点历史实例、不参与常规对照，停止后恢复。按胶囊提示操作；不会自动改动方案、聊天或虚拟化。楼层测试请使用专用聊天。</div>
       <div class="lt-sub-status">设备及任务代号自动生成，可修改；默认热缓存（如实际不同，请先修改）。三组保持相同缓存及虚拟化设置。TLE 专属面板仅在标准检测中采样。</div>
       <div class="lt-row">
         <button class="lt-btn" data-lab="reload" type="button">记录下次刷新</button>
@@ -864,7 +961,7 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
         <button class="lt-btn" data-lab="clear" type="button">清空专项记录</button>
       </div>`;
     for (const [id,label] of Object.entries(SCENES)) {
-      if (!isStartup(id)) $("scene").add(new win.Option(label,id));
+      if (!isStartup(id) && id!=="floor-hide") $("scene").add(new win.Option(label,id));
     }
     restoreInputs(wizard?.workload||session?.workload||lastRun?.workload,
       currentCohort()?.control??wizard?.control??session?.control??lastRun?.control??false);
@@ -885,6 +982,15 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
       wizard={mode:"standard",index:0,control:!!$("control").checked,workload:readWorkload(),batch:"batch-"+Date.now(),skipped:[]};
       startStage();
     };
+    $("behavior").onclick=()=>{
+      if(busy()||armed||session||wizard){update("请先结束当前采样。");return;}
+      if(versionSnapshot(live()).health!=="ready"){update("请先等待 TLE 就绪。");return;}
+      wizard={mode:"behavior",index:0,control:false,workload:readWorkload(),batch:"behavior-"+Date.now(),skipped:[]};
+      $("scene").value=stage();
+      $("behaviorType").value="prompt-plan";
+      feedback=prefix()+"当前选择：预设条目方案；可更换检测功能后开始";update(feedback);
+    };
+    $("confirmStep").onclick=()=>confirmStep();
     $("next").onclick=()=>advance();
     $("skip").onclick=()=>advance(true);
     $("exit").onclick=exitWizard;
@@ -920,7 +1026,12 @@ export function createTleDiagnostics({win,context,live,own,settings,version,busy
     };
     render();
   }
+  function confirmStep(){
+    if(!session||!isBehavior(session.scene)||!session.guide?.confirm)return false;
+    try {session.guide.confirm();refreshPill();}catch {session.issues.push("probe-failed");session.guide.setPrompt("状态检查失败，请停止重试。");refreshPill();}return true;
+  }
   return {
+    confirming:()=>!!session&&isBehavior(session.scene),confirmStep,behaviorPending:()=>wizard?.mode==="behavior",
     boot,mount,active:()=>!!session || armed,stop:()=>armed?arm():finish("manual"),
     label:pillLabel,advance:()=>advance(),pending:()=>!!wizard,
     dismiss:()=>{if(!wizard && !session && !armed) feedback="";},
