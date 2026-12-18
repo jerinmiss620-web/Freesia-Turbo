@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.11)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.12)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -52,7 +52,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.11";
+  const VERSION = "1.4.12";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -7179,7 +7179,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
 #${MIN_PILL_ID}[data-lab]{z-index:10060}
 #${MIN_PILL_ID} .lt-pill-btns{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 #${MIN_PILL_ID} .lt-pill-btn{border:1px solid transparent;background:rgba(127,127,127,.25);color:inherit;border-radius:999px;padding:2px 10px;font-size:12px;cursor:pointer;line-height:1.4;font-weight:600;white-space:nowrap}
-#${MIN_PILL_ID} .lt-pill-btn.primary{background:var(--SmartThemeQuoteColor,#4a76a8);color:#fff;border-color:transparent}
+#${MIN_PILL_ID} .lt-pill-btn.primary{background:var(--SmartThemeQuoteColor,#4a76a8);color:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);border-color:transparent}
 #${MIN_PILL_ID} .lt-pill-btn.danger{background:#b94b4b;color:#fff;border-color:transparent}
 `;
     DOC.head.appendChild(style);
@@ -7415,7 +7415,7 @@ button.lt-btn:hover {
 
 button.lt-btn.primary {
   background: var(--SmartThemeQuoteColor, #4a76a8);
-  color: #fff;
+  color: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
   border-color: transparent;
   font-weight: 600;
 }
@@ -7531,7 +7531,7 @@ button.lt-btn.danger {
 
 .lt-seg-btn.active {
   background: var(--SmartThemeQuoteColor, #4a76a8);
-  color: #fff;
+  color: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
   border-color: transparent;
   font-weight: 700;
 }
@@ -7627,7 +7627,7 @@ button.lt-btn.danger {
 
 .lt-card-copy-btn:hover {
   background: var(--SmartThemeQuoteColor, #4a76a8);
-  color: #fff;
+  color: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
   border-color: transparent;
 }
 
@@ -7785,7 +7785,7 @@ button.lt-btn.danger {
 
 .lt-tab-btn.active {
   background: var(--SmartThemeQuoteColor, #4a76a8);
-  color: #fff;
+  color: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
   font-weight: 700;
 }
 
@@ -7800,7 +7800,7 @@ button.lt-btn.danger {
 
 .lt-tab-btn.active .lt-tab-count {
   background: rgba(255, 255, 255, .24);
-  color: #fff;
+  color: inherit;
 }
 
 .lt-tab-count.warn {

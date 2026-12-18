@@ -1,6 +1,6 @@
 # ⚡ Freesia Turbo · 加速侠
 
-**作者**：小松鼠 & Gemini · **版本**：`v1.4.11`（黑洞雷达 2.0）
+**作者**：小松鼠 & Gemini · **版本**：`v1.4.12`（黑洞雷达 2.0）
 
 **TLE 专属 → 开始三组对照**。引导采集纯酒馆 ST、Stable 当前 Core 和 Test 最新 Core；纯酒馆刷新只等待 APP_READY，不依赖 Core Ready。每组自动核验环境、锁定共同负载，并生成三组及两两差值。不会自动切换 Loader 或更新通道。原「开始标准检测」保留用于单环境专项采样。详见 [引导采样与报告读法](docs/guided-diagnostics.md)。
 
@@ -11,6 +11,10 @@ TLE 专项诊断沿用 Schema 2，支持逐轮生成生命周期、有界 Top-K�
 > **关于性能数据的诚实口径说明（v1.3.0 校准）**：不同设备、浏览器、酒馆版本、聊天楼层数、扩展组合以及冷/热缓存状态下的提速幅度差异显著。本仓库未随包附带可供独立复核的 1800 楼实机原始多轮日志，因此自 `v1.3.0` 起不再在 README 顶部引用未经原始日志佐证的固定百分比数字；请在你的实际环境中直接使用内置测速与「大型资源库基准采集器」在**冷缓存 / 热缓存**状态下各重复测速 ≥ 3 次，以中位数与 P95 为准。任何自动化模拟测试结果均不代表 SillyTavern / TauriTavern 实机兼容或实机提速结论。
 
 ---
+
+## v1.4.12 · 按钮主题文字对比度修复
+
+- **按钮文字对比度修复**：将所有使用 `background: var(--SmartThemeQuoteColor, #4a76a8)` 的强调/激活态按钮（`button.lt-btn.primary`、`.lt-pill-btn.primary`、`.lt-seg-btn.active`、`.lt-tab-btn.active`、`.lt-card-copy-btn:hover` 及 `#freesia-turbo-batch-bar .ft-batch-btn.primary`）字体颜色统一调整为 `rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1)`，`.lt-tab-btn.active .lt-tab-count` 同步改为 `color: inherit`，确保浅色引用主题下文字清晰可读。
 
 ## v1.4.11 · 黑洞雷达校准、预设/正则缓存增强与界面精简
 

@@ -32,7 +32,7 @@
 
 #freesia-turbo-batch-bar .ft-batch-btn.primary {
   background: var(--SmartThemeQuoteColor, #4a76a8);
-  color: #fff;
+  color: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
 }
 
 .regex-script-label.ft-regex-pending {
