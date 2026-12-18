@@ -518,3 +518,47 @@ test("preserves async or throwing third-party renders unchanged", async () => {
     } finally {suite.cleanup();}
   });
 });
+
+test("tracks companion reloadCurrentChat and settings save counts, calibrates row height, and restores cleanly", async () => {
+  const h = createFakeHost({ withContextPm: true });
+  let reloadRuns = 0;
+  const origReload = async () => { reloadRuns += 1; return "reloaded"; };
+  h.ctx.reloadCurrentChat = origReload;
+  const origQsa = h.listEl.querySelectorAll.bind(h.listEl);
+  h.listEl.querySelectorAll = (sel) => {
+    if (sel === "li:not(.pfg-heading)") {
+      return h.listEl.children.map((li) => ({ getBoundingClientRect: () => ({ height: 42 }) }));
+    }
+    return origQsa(sel);
+  };
+  const props = new Map();
+  h.doc.documentElement.style.setProperty = (k, v) => props.set(k, v);
+  h.doc.documentElement.style.removeProperty = (k) => props.delete(k);
+
+  await withFakeGlobals(h.win, h.doc, async () => {
+    const suite = createTurboSuite();
+    const api = suite._lifecycleTestApi;
+    suite.setPresetBoostEnabled(true);
+    try {
+      assert.notEqual(h.ctx.reloadCurrentChat, origReload);
+      h.eventSource.emit("oai_preset_changed_before", { presetName: "PresetB", preset: {} });
+      h.setSelectedPreset("PresetB", [{ identifier: "b1", enabled: true }, { identifier: "b2", enabled: true }]);
+      h.eventSource.emit("oai_preset_changed_after");
+      const ret = await h.ctx.reloadCurrentChat();
+      assert.equal(ret, "reloaded");
+      assert.equal(reloadRuns, 1);
+      await h.win.fetch("/api/settings/save", { method: "POST", body: "{}" });
+      h.promptManager.render(false);
+      await wait(620);
+      const last = api.getPresetBoostState().lastSwitch;
+      assert.equal(last.reloadChatCalls, 1);
+      assert.equal(last.settingsSaveCalls, 1);
+      assert.equal(props.get("--ft-pm-item-h"), "42px");
+      assert.match(api.buildPresetDiagMarkdown(), /reloadCurrentChat 1 次/);
+    } finally {
+      suite.cleanup();
+    }
+    assert.equal(h.ctx.reloadCurrentChat, origReload);
+    assert.equal(props.has("--ft-pm-item-h"), false);
+  });
+});

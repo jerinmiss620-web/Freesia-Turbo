@@ -83,8 +83,8 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     compiledMeta: new Map(),
     spanCache: new Map(),
     spanCacheBytes: 0,
-    SPAN_CACHE_MAX_ENTRIES: 1200,
-    SPAN_CACHE_MAX_BYTES: 8 * 1024 * 1024,
+    SPAN_CACHE_MAX_ENTRIES: 4000,
+    SPAN_CACHE_MAX_BYTES: 16 * 1024 * 1024,
 
     trippedMap: new Map(),
     runtimePromoted: new Set(),
@@ -1495,9 +1495,22 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
   }
 
   function collectNativeSpans(nativeRe, inputStr) {
-    const spans = [];
     const isGlobal = nativeRe.global;
     nativeRe.lastIndex = 0;
+    if (!isGlobal) {
+      const m = WIN.RegExp.prototype.exec.call(nativeRe, inputStr);
+      nativeRe.lastIndex = 0;
+      if (!m) return [];
+      const groups = new Array(m.length);
+      for (let i = 0; i < m.length; i++) groups[i] = m[i];
+      return [{
+        start: m.index,
+        end: m.index + m[0].length,
+        groups,
+        namedGroups: m.groups ? { ...m.groups } : undefined,
+      }];
+    }
+    const spans = [];
     let guard = 0;
     while (guard++ < 5000) {
       const m = WIN.RegExp.prototype.exec.call(nativeRe, inputStr);
@@ -1510,7 +1523,6 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
         groups,
         namedGroups: m.groups ? { ...m.groups } : undefined,
       });
-      if (!isGlobal) break;
       if (m[0].length === 0) {
         if (nativeRe.lastIndex >= inputStr.length) break;
         nativeRe.lastIndex += 1;

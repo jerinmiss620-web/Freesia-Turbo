@@ -63,6 +63,17 @@ html.ft-regex-list-opt #saved_preset_scripts > .regex-script-label.ui-sortable-h
   contain: none !important;
 }
 
+/* 切聊/切角色瞬态过渡动画盾：隔离配套正则抽屉与消息按钮区的连环重绘过渡 */
+html.ft-chat-switch-burst #saved_scoped_scripts,
+html.ft-chat-switch-burst #saved_scoped_scripts *,
+html.ft-chat-switch-burst #saved_preset_scripts,
+html.ft-chat-switch-burst #saved_preset_scripts *,
+html.ft-chat-switch-burst #chat .mes_buttons,
+html.ft-chat-switch-burst #chat .mes_buttons * {
+  transition: none !important;
+  animation: none !important;
+}
+
 /* 扩展栏内嵌设置抽屉样式 */
 #freesia_turbo_drawer .ft-drawer-body {
   display: flex;

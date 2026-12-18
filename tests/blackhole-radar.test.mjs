@@ -283,3 +283,87 @@ test("static scenes and dynamic source boundaries are explicit, not runtime proo
  assert.equal(entry.dynamicSourceClues,true);
  assert.equal(entry.moRuntimeActiveCount,"unknown");
 });
+
+test("short 1-2 char minified call chains and for-of event loops are traced", () => {
+  const source = [
+    "function se(e) { const w = document.createTreeWalker(e, 4, null); return w.nextNode(); }",
+    "function pe() { for (const m of document.querySelectorAll('#chat .mes[mesid]')) { se(m); } }",
+    "function ce() { setTimeout(() => { pe(); }, 180); }",
+    "const H = new MutationObserver(() => { ce(); });",
+    "H.observe(document.getElementById('chat'), { childList: true, subtree: true });",
+    "for (const ev of ['CHARACTER_MESSAGE_RENDERED', 'MESSAGE_UPDATED']) bindEv(events[ev], () => ce());",
+  ].join("\n");
+  const mo = analyzeMutationObservers(source);
+  assert.ok(mo.instances[0].calledNames.includes("ce"));
+  assert.ok(mo.instances[0].calledNames.includes("pe"));
+  assert.ok(mo.instances[0].calledNames.includes("se"));
+  assert.equal(mo.instances[0].callbackCost.costLevel, "heavy");
+  const hot = verifyHotPathEvidence(source);
+  assert.equal(hot.listensHotMessageEvents, true);
+  assert.ok(hot.subscriptions.some((s) => s.calledNames.includes("se")));
+});
+
+test("continuous self-rescheduling rAF loops are detected while bounded tweens are ignored", async () => {
+  const radar = createBlackholeRadar();
+  const continuousSrc = [
+    "let active = true;",
+    "function animateLoop(now) {",
+    "  if (!active) return;",
+    "  requestAnimationFrame(animateLoop);",
+    "  if (document.hidden) return;",
+    "  node.setAttribute('data-angle', String(now));",
+    "}",
+    "requestAnimationFrame(animateLoop);",
+  ].join("\n");
+  const boundedSrc = [
+    "function tween() {",
+    "  let t = 0;",
+    "  function step() { t += 0.1; if (t < 1) requestAnimationFrame(step); }",
+    "  requestAnimationFrame(step);",
+    "}",
+  ].join("\n");
+  const rep = await radar.scanBlackholes({
+    scriptTrees: [
+      { id: "raf-loop", name: "Continuous rAF", enabled: true, content: continuousSrc },
+      { id: "raf-tween", name: "Bounded tween", enabled: true, content: boundedSrc },
+    ],
+    verifiedAssessmentsOverride: [],
+  });
+  const loopRep = rep.allScriptReports.find((x) => x.id === "raf-loop");
+  const tweenRep = rep.allScriptReports.find((x) => x.id === "raf-tween");
+  assert.equal(loopRep.rafAnalysis.highImpactCount, 1);
+  assert.equal(loopRep.performanceRisk.level, "medium");
+  assert.equal(tweenRep.rafAnalysis.loopCount, 0);
+  assert.equal(tweenRep.performanceRisk.level, "none");
+});
+
+test("one-shot mount interval waits and adapter subscribe declarations are not over-counted", async () => {
+  const radar = createBlackholeRadar();
+  const source = [
+    "class Adapter {",
+    "  subscribe(callback) {",
+    "    for (const name of ['CHAT_CHANGED', 'PRESET_CHANGED']) {",
+    "      const ev = this.types[name];",
+    "      if (ev) this.es.on(ev, callback);",
+    "    }",
+    "  }",
+    "}",
+    "class Manager {",
+    "  mount() {",
+    "    const waitId = setInterval(() => {",
+    "      if (document.querySelectorAll('#extensionsMenu').length > 0) { clearInterval(waitId); }",
+    "    }, 200);",
+    "    this.adapter.subscribe(() => this.refresh());",
+    "  }",
+    "  refresh() { if (!this.visible) return; }",
+    "}",
+  ].join("\n");
+  const rep = await radar.scanBlackholes({
+    scriptTrees: [{ id: "clean-adapter", name: "Adapter Script", enabled: true, content: source }],
+    verifiedAssessmentsOverride: [],
+  });
+  const item = rep.allScriptReports[0];
+  assert.equal(item.intervalAnalysis.declaredTotal, 0);
+  assert.equal(item.bundleInfo.chatChangedHooks, 1);
+  assert.equal(item.performanceRisk.level, "none");
+});

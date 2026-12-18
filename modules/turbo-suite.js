@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.10)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.11)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -52,7 +52,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.10";
+  const VERSION = "1.4.11";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -257,6 +257,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     tokInFlightMap: new Map(),
     tokHitCount: 0,
     tokMissCount: 0,
+    tokIdbHydrated: 0,
 
     // Active measurement trace buffers
     traceFetches: [],
@@ -623,6 +624,114 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     };
   }
 
+  const TOK_IDB_NAME = "freesia-turbo-tok-cache-v1";
+  const TOK_IDB_STORE = "entries";
+  const TOK_IDB_MAX_ENTRIES = 800;
+  const TOK_IDB_MAX_ENTRY_BYTES = 65536;
+  let tokIdbDbPromise = null;
+
+  function openTokenizerIdb() {
+    if (tokIdbDbPromise) return tokIdbDbPromise;
+    const idb = WIN.indexedDB;
+    if (!idb || typeof idb.open !== "function") return null;
+    tokIdbDbPromise = new Promise((resolve) => {
+      try {
+        const req = idb.open(TOK_IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          try {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(TOK_IDB_STORE)) {
+              db.createObjectStore(TOK_IDB_STORE, { keyPath: "key" });
+            }
+          } catch (_) {}
+        };
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+    return tokIdbDbPromise;
+  }
+
+  async function hydrateTokenizerCacheFromIdb() {
+    if (state.cleaned || !state.presetBoostEnabled) return 0;
+    const db = await openTokenizerIdb();
+    if (!db || state.cleaned || !state.presetBoostEnabled) return 0;
+    const generation = state.tokCacheGen;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(TOK_IDB_STORE, "readonly");
+        const store = tx.objectStore(TOK_IDB_STORE);
+        const req = store.getAll(undefined, TOK_IDB_MAX_ENTRIES);
+        req.onsuccess = () => {
+          if (state.cleaned || !state.presetBoostEnabled || generation !== state.tokCacheGen) {
+            resolve(0);
+            return;
+          }
+          const rows = Array.isArray(req.result) ? req.result : [];
+          rows.sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+          let added = 0;
+          for (const row of rows) {
+            if (!row || typeof row.key !== "string" || typeof row.reqBody !== "string" || typeof row.text !== "string") continue;
+            if (state.tokCacheMap.has(row.key)) continue;
+            const byteCost = row.reqBody.length + row.text.length;
+            state.tokCacheMap.set(row.key, {
+              reqBody: row.reqBody,
+              text: row.text,
+              status: Number(row.status) || 200,
+              statusText: String(row.statusText || "OK"),
+              byteCost,
+            });
+            state.tokCacheBytes += byteCost;
+            added += 1;
+          }
+          if (added > 0) {
+            pruneTokenizerCache();
+            state.tokIdbHydrated += added;
+            schedulePresetCacheUi();
+          }
+          resolve(added);
+        };
+        req.onerror = () => resolve(0);
+      } catch (_) {
+        resolve(0);
+      }
+    });
+  }
+
+  function persistTokenizerEntryToIdb(key, entry) {
+    if (state.cleaned || !state.presetBoostEnabled || !entry || entry.byteCost > TOK_IDB_MAX_ENTRY_BYTES) return;
+    const p = openTokenizerIdb();
+    if (!p) return;
+    p.then((db) => {
+      if (!db || state.cleaned || !state.presetBoostEnabled) return;
+      try {
+        const tx = db.transaction(TOK_IDB_STORE, "readwrite");
+        const store = tx.objectStore(TOK_IDB_STORE);
+        store.put({
+          key,
+          reqBody: entry.reqBody,
+          text: entry.text,
+          status: entry.status,
+          statusText: entry.statusText,
+          updatedAt: Date.now(),
+        });
+      } catch (_) {}
+    }).catch(() => {});
+  }
+
+  async function clearTokenizerIdb() {
+    const p = openTokenizerIdb();
+    if (!p) return;
+    const db = await p;
+    if (!db) return;
+    try {
+      const tx = db.transaction(TOK_IDB_STORE, "readwrite");
+      tx.objectStore(TOK_IDB_STORE).clear();
+    } catch (_) {}
+  }
+
   function pruneTokenizerCache() {
     while (
       state.tokCacheMap.size > TOK_CACHE_MAX_ENTRIES ||
@@ -864,6 +973,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
                     state.tokCacheMap.set(tokInfo.key, entry);
                     state.tokCacheBytes += byteCost;
                     pruneTokenizerCache();
+                    persistTokenizerEntryToIdb(tokInfo.key, entry);
                     schedulePresetCacheUi();
                     return makeFastJsonResponse(entry, "X-ST-Tokenizer-Cache", "MISS-STORED");
                   }
@@ -894,6 +1004,9 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       }
 
       // 2D-2. 设置保存串行队列与背景/文件夹并发预取（前端网络辅助）
+      if (method === "POST" && pathname === "/api/settings/save") {
+        presetEngine.noteSettingsSaveCall();
+      }
       if (!resPromise && frontendBoosts) {
         try {
           resPromise = frontendBoosts.handleFetch({
@@ -2328,45 +2441,6 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     log("已停用聊天 DOM 虚拟化并完整还原全部楼层");
   }
 
-  function jumpToFloor(targetMesId) {
-    const chatEl = vEngine.chatEl || DOC.getElementById("chat");
-    if (!chatEl) return { ok: false, msg: "未找到聊天容器" };
-
-    const num = Number(targetMesId);
-    if (!Number.isFinite(num) || num < 0) {
-      return { ok: false, msg: "请输入有效楼层号（从 0 开始）" };
-    }
-
-    if (!vEngine.active) {
-      const el = chatEl.querySelector(`.mes[mesid="${num}"]`);
-      if (!el) return { ok: false, msg: `当前已加载楼层中未找到 #${num} 楼（可先点「加载更多」）` };
-      el.scrollIntoView({ behavior: "auto", block: "center" });
-      return { ok: true, msg: `已定位到 #${num} 楼` };
-    }
-
-    ingestCurrentDomMessages();
-    if (vEngine.offsetsDirty) rebuildOffsets();
-    const idx = vEngine.items.findIndex((it) => it.mesid === num);
-    if (idx === -1) {
-      const minId = vEngine.items.length ? vEngine.items[0].mesid : "-";
-      const maxId = vEngine.items.length ? vEngine.items[vEngine.items.length - 1].mesid : "-";
-      return {
-        ok: false,
-        msg: `当前已纳管范围 #${minId}~#${maxId}，不含 #${num} 楼（需先加载更多历史）`,
-      };
-    }
-
-    const baseTop = getBaseTopOffset(chatEl);
-    const targetTop = Math.max(0, baseTop + vEngine.offsets[idx] - 40);
-    chatEl.scrollTop = targetTop;
-    applyWindow(true);
-    const mountedEl = vEngine.items[idx]?.el;
-    if (mountedEl && mountedEl.isConnected) {
-      mountedEl.scrollIntoView({ behavior: "auto", block: "center" });
-    }
-    return { ok: true, msg: `已虚拟化跳转至 #${num} 楼` };
-  }
-
   function getVirtualizerStats() {
     const chatEl = DOC.getElementById("chat");
     const mountedMes = chatEl ? chatEl.querySelectorAll(":scope > .mes").length : 0;
@@ -2788,6 +2862,68 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     obsHandle: null,
     currentSwitch: null,
     lastSwitch: null,
+    reloadHook: null,
+
+    installReloadObserver() {
+      const ctx = getSTContext();
+      if (!ctx || typeof ctx.reloadCurrentChat !== "function") return;
+      if (this.reloadHook && ctx.reloadCurrentChat === this.reloadHook.wrapped) return;
+      if (this.reloadHook) this.removeReloadObserver();
+      const orig = ctx.reloadCurrentChat;
+      const self = this;
+      const wrapped = function (...args) {
+        self.noteReloadChatCall();
+        return orig.apply(this, args);
+      };
+      ctx.reloadCurrentChat = wrapped;
+      this.reloadHook = { ctx, orig, wrapped };
+    },
+
+    removeReloadObserver() {
+      if (!this.reloadHook) return;
+      const { ctx, orig, wrapped } = this.reloadHook;
+      try {
+        if (ctx && ctx.reloadCurrentChat === wrapped) {
+          ctx.reloadCurrentChat = orig;
+        }
+      } catch (_) {}
+      this.reloadHook = null;
+    },
+
+    noteReloadChatCall() {
+      const cur = this.currentSwitch;
+      if (cur && !cur.settled) {
+        cur.reloadChatCalls += 1;
+        cur.tLastActivity = WIN.performance.now();
+      }
+    },
+
+    noteSettingsSaveCall() {
+      const cur = this.currentSwitch;
+      if (cur && !cur.settled) {
+        cur.settingsSaveCalls += 1;
+      }
+    },
+
+    calibratePromptRowHeight() {
+      if (!this.active || !DOC) return;
+      const list = DOC.getElementById("completion_prompt_manager_list");
+      if (!list || typeof list.querySelectorAll !== "function") return;
+      const rows = list.querySelectorAll("li:not(.pfg-heading)");
+      const heights = [];
+      for (let i = 0; i < rows.length && heights.length < 3; i++) {
+        const el = rows[i];
+        if (!el || typeof el.getBoundingClientRect !== "function") continue;
+        const rect = el.getBoundingClientRect();
+        if (rect && rect.height >= 20 && rect.height <= 180) {
+          heights.push(Math.round(rect.height));
+        }
+      }
+      if (heights.length === 0) return;
+      heights.sort((a, b) => a - b);
+      const medianH = heights[Math.floor(heights.length / 2)];
+      DOC.documentElement?.style?.setProperty?.("--ft-pm-item-h", `${medianH}px`);
+    },
 
     triggerBurstShield(ms = 3500) {
       if (!this.active || !DOC.documentElement) return;
@@ -2976,6 +3112,8 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
         sortableMs: 0,
         sortableMaxMs: 0,
         sortableItems: 0,
+        reloadChatCalls: 0,
+        settingsSaveCalls: 0,
         timeStr: nowTimeStr(),
         settleTimer: null,
         pollTimer: null,
@@ -3030,6 +3168,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       if (sw.checkTimer != null) WIN.clearTimeout(sw.checkTimer);
       this.stopObservers();
       this.releaseBurstShield();
+      this.removeReloadObserver();
       if (sw.settleTimer !== null) {
         WIN.clearTimeout(sw.settleTimer);
         sw.settleTimer = null;
@@ -3092,10 +3231,13 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
         sortableMs: Number(sw.sortableMs.toFixed(1)),
         sortableMaxMs: Number(sw.sortableMaxMs.toFixed(1)),
         sortableItems: sw.sortableItems,
+        reloadChatCalls: sw.reloadChatCalls || 0,
+        settingsSaveCalls: sw.settingsSaveCalls || 0,
         longTaskCount: null,
         longTaskTotalMs: null,
         maxLongTaskMs: null,
       };
+      if (sw.domSynced) this.calibratePromptRowHeight();
       updatePresetBoostUi();
     },
 
@@ -3111,7 +3253,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
 #completion_prompt_manager_list > li:not(.pfg-heading),
 #completion_prompt_manager_list .completion_prompt_manager_prompt:not(.pfg-heading) {
   content-visibility: auto;
-  contain-intrinsic-size: auto 34px;
+  contain-intrinsic-size: auto var(--ft-pm-item-h, 34px);
   contain: layout style;
 }
 /* Preserve TLE preset-grouping heading artwork outside native row paint containment. */
@@ -3130,7 +3272,11 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   contain: none !important;
 }
 html.st-lt-preset-burst #completion_prompt_manager_list,
-html.st-lt-preset-burst #completion_prompt_manager_list * {
+html.st-lt-preset-burst #completion_prompt_manager_list *,
+html.st-lt-preset-burst #saved_preset_scripts,
+html.st-lt-preset-burst #saved_preset_scripts *,
+html.st-lt-preset-burst #saved_scoped_scripts,
+html.st-lt-preset-burst #saved_scoped_scripts * {
   transition: none !important;
   animation: none !important;
 }
@@ -3141,6 +3287,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
     removeStyle() {
       DOC.getElementById(PRESET_STYLE_ID)?.remove();
       DOC.documentElement?.classList.remove("st-lt-preset-burst");
+      DOC.documentElement?.style?.removeProperty?.("--ft-pm-item-h");
     },
 
     start() {
@@ -3203,9 +3350,11 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       });
 
 
+      this.installReloadObserver();
+      void hydrateTokenizerCacheFromIdb();
       syncFetchDispatcher();
       updatePresetBoostUi();
-      log("已启用大预设提示词加速（Sortable 句柄合批 + 渲染隔离 + Tokenizer 微任务缓存）");
+      log("已启用大预设提示词加速（Sortable 句柄合批 + 渲染隔离 + Tokenizer 微任务/IDB 缓存）");
     },
 
     stop() {
@@ -3213,6 +3362,7 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
       this.active = false;
       this.stopObservers();
       this.releaseBurstShield();
+      this.removeReloadObserver();
       if (this.currentSwitch) {
         this.currentSwitch.settled = true;
         if (this.currentSwitch.checkTimer != null) WIN.clearTimeout(this.currentSwitch.checkTimer);
@@ -3674,6 +3824,8 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
     state.tokCacheMap.clear();
     state.tokInFlightMap.clear();
     state.tokCacheBytes = 0;
+    state.tokIdbHydrated = 0;
+    void clearTokenizerIdb();
     updatePresetBoostUi();
   }
 
@@ -3701,7 +3853,8 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
         `- **切换耗时**：列表与排序 **${fmtShort(sw.listRenderMs)}** | 首帧绘制 **${fmtShort(sw.totalMs)}** | 彻底稳定 **${fmtShort(sw.settleMs ?? sw.totalMs)}**${sw.eventMs !== null ? `（事件 @+${fmtShort(sw.eventMs)}` : ""}${sw.domSyncMs !== null ? ` · DOM同步 @+${fmtShort(sw.domSyncMs)}` : ""}${sw.eventMs !== null ? "）" : ""}`,
         `- **条目变化**：${sw.prevPromptCount} → **${sw.promptCount} 条提示词**（配置期望 ${sw.expectedCount ?? "?"} 条 · 启用 ${sw.enabledCount} 条 · 列表重建 ${sw.listMutationCount} 次）`,
         `- **本次 Sortable 耗时 (${modeName})**：触发 ${sw.sortableCalls} 次，累计 **${fmtShort(sw.sortableMs)}**（最长单次 ${fmtShort(sw.sortableMaxMs ?? sw.sortableMs)}，处理 ${sw.sortableItems} 项）`,
-        `- **本次 Token 请求**：共 ${sw.tokTotal} 次 · 缓存直出命中 ${sw.tokHits} 次`,
+        `- **本次 Token 请求**：共 ${sw.tokTotal} 次 · 缓存直出命中 ${sw.tokHits} 次（IDB 跨刷新回填 ${state.tokIdbHydrated || 0} 条）`,
+        `- **切换期伴随重载/写盘**：聊天重绘 reloadCurrentChat ${sw.reloadChatCalls || 0} 次 · 设置写盘 saveSettings ${sw.settingsSaveCalls || 0} 次`,
         `- **切换期主线程卡顿**：${sw.longTaskCount === null ? "未采集（请使用独立预设切换测速）" : sw.longTaskCount + " 次，累计 " + fmtShort(sw.longTaskTotalMs)}`
       );
     } else {
@@ -3909,7 +4062,8 @@ html.st-lt-preset-burst #completion_prompt_manager_list * {
             : `排序合批×${st.calls}`
           : "排序:原生";
         if (sw) {
-          status.textContent = `上次 ${sw.prevPromptCount}→${sw.promptCount}条「${sw.presetName}」：${fmtShort(sw.totalMs)}（Sortable ${sw.sortableCalls}次/${fmtShort(sw.sortableMs)}${sw.maxLongTaskMs >= 50 ? ` · 最长卡顿 ${fmtShort(sw.maxLongTaskMs)}` : ""}）· ${sortTag}`;
+          const companionNote = (sw.reloadChatCalls || sw.settingsSaveCalls) ? ` · 重载${sw.reloadChatCalls || 0}/写盘${sw.settingsSaveCalls || 0}` : "";
+          status.textContent = `上次 ${sw.prevPromptCount}→${sw.promptCount}条「${sw.presetName}」：${fmtShort(sw.totalMs)}（Sortable ${sw.sortableCalls}次/${fmtShort(sw.sortableMs)}${sw.maxLongTaskMs >= 50 ? ` · 最长卡顿 ${fmtShort(sw.maxLongTaskMs)}` : ""}）· ${sortTag}${companionNote}`;
         } else {
           status.textContent = `已生效（当前 ${truth.promptCount} 条提示词）· ${st.reason} · Token缓存 ${state.tokCacheMap.size}条`;
         }
@@ -14659,11 +14813,6 @@ button.lt-btn.danger {
                 </select>
                 <button type="button" class="lt-btn lt-vlist-refresh" title="刷新当前虚拟化节点统计">刷新统计</button>
               </div>
-              <div class="lt-row">
-                <input type="number" class="lt-input lt-jump-input" min="0" placeholder="输入楼层号 (mesid)" style="flex:1;min-width:110px;">
-                <button type="button" class="lt-btn lt-jump-btn">跳楼</button>
-                <button type="button" class="lt-btn lt-bottom-btn">回底</button>
-              </div>
               <div class="lt-sub-status lt-vlist-status">关闭状态</div>
             </div>
 
@@ -14905,7 +15054,6 @@ button.lt-btn.danger {
     const wiTtlSelect = root.querySelector(".lt-wi-ttl");
     const vListChk = root.querySelector(".lt-vlist-chk");
     const vListOverscan = root.querySelector(".lt-vlist-overscan");
-    const jumpInput = root.querySelector(".lt-jump-input");
 
     noteInput.value = state.runNote;
     floorSelect.value = String(state.minFloors);
@@ -15110,20 +15258,6 @@ button.lt-btn.danger {
     root.querySelector(".lt-vlist-refresh")?.addEventListener("click", () => {
       if (vEngine.active) scheduleVirtualize(true);
       updateVListUi();
-    });
-
-    root.querySelector(".lt-jump-btn")?.addEventListener("click", () => {
-      const res = jumpToFloor(jumpInput.value);
-      const st = root.querySelector(".lt-vlist-status");
-      if (st) st.textContent = res.msg;
-    });
-
-    root.querySelector(".lt-bottom-btn")?.addEventListener("click", () => {
-      const chatEl = DOC.getElementById("chat");
-      if (chatEl) {
-        chatEl.scrollTop = chatEl.scrollHeight;
-        if (vEngine.active) scheduleVirtualize(true);
-      }
     });
 
     avatarChk.addEventListener("change", () => {

@@ -17,6 +17,7 @@ import {
   analyzeSetIntervals,
   analyzeBackdropFilters,
   analyzeExternalFonts,
+  analyzeAnimationLoops,
   verifyHotPathEvidence,
   countInvokedIifeEntries,
   buildExecutionState,
@@ -34,6 +35,7 @@ export {
   analyzeSetIntervals,
   analyzeBackdropFilters,
   analyzeExternalFonts,
+  analyzeAnimationLoops,
   verifyHotPathEvidence,
 };
 
@@ -414,6 +416,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
     const intervalAnalysis = analyzeSetIntervals(targetText);
     const backdropAnalysis = analyzeBackdropFilters(targetText);
     const fontAnalysis = analyzeExternalFonts(targetText);
+    const rafAnalysis = analyzeAnimationLoops(targetText);
 
     const isLikelyOnDemandTool = Boolean(
       (!hotPathEvidence.onHotChatPath || hotPathEvidence.allSubscriptionsGatedOnDemand) &&
@@ -431,6 +434,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       intervalAnalysis,
       backdropAnalysis,
       fontAnalysis,
+      rafAnalysis,
       hotPathEvidence,
       verification,
       isLikelyOnDemandTool,
@@ -454,6 +458,9 @@ export function createBlackholeRadar({ regexShield } = {}) {
       if (observer.isRoot && observer.hasSubtree) scenes.add("全页 DOM 变化（场景不限定）");
     }
     if (intervalAnalysis.persistentShortCount > 0) scenes.add("常驻定时器（包括静置）");
+    if (rafAnalysis.loopCount > 0 && (rafAnalysis.highImpactCount > 0 || rafAnalysis.unconditionalWakeCount > 0)) {
+      scenes.add("动画循环（持续 rAF）");
+    }
     // A script tree covers the stored source, not the code it may load later.
     const dynamicSourceClues = /\bimport\s*\(|\b(?:window|host|globalThis)\s*\.\s*Function\s*\(|\bcreateElement\s*\(\s*['"]script['"]\s*\)|\b(?:eval|importScripts)\s*\(/.test(targetText);
     return {
@@ -478,6 +485,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       intervalAnalysis,
       backdropAnalysis,
       fontAnalysis,
+      rafAnalysis,
       moCount: moAnalysis.declaredCount,
       moObserveCallCount: moAnalysis.observeCallCount,
       moPersistentCount: moAnalysis.persistentCount,

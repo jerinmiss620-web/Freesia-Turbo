@@ -133,6 +133,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
     removedMsgStyles: [], // [{ styleEl, parent, nextSibling, hashKey }]
     styleDedupObserver: null,
     styleDedupApplying: false,
+    chatBurstTimer: null,
     prewarmTimer: null,
     recentCacheMap: new Map(),
     recentInFlight: new Map(),
@@ -1359,7 +1360,24 @@ export function createUiLoadBoost({ settingsStore } = {}) {
         installRegexDeferHook({ silentFallback: false });
       }
     };
+    const clearChatBurstShield = () => {
+      if (state.chatBurstTimer !== null) {
+        WIN.clearTimeout(state.chatBurstTimer);
+        state.chatBurstTimer = null;
+      }
+      DOC.documentElement?.classList?.remove("ft-chat-switch-burst");
+    };
+    const triggerChatBurstShield = () => {
+      if (state.cleaned || !prefs.enabled || !DOC.documentElement?.classList) return;
+      DOC.documentElement.classList.add("ft-chat-switch-burst");
+      if (state.chatBurstTimer !== null) WIN.clearTimeout(state.chatBurstTimer);
+      state.chatBurstTimer = WIN.setTimeout(() => {
+        state.chatBurstTimer = null;
+        DOC.documentElement?.classList?.remove("ft-chat-switch-burst");
+      }, 280);
+    };
     const onChatChangedGuard = (newChatId) => {
+      triggerChatBurstShield();
       // 若此时背景延迟/正则抽屉延迟尚未挂上钩子，在目标监听器执行前最后一次补挂！
       if (prefs.enabled && prefs.bgDefer && !state.bgDeferHook) {
         installBgDeferHook({ silentFallback: false });
@@ -1475,6 +1493,11 @@ export function createUiLoadBoost({ settingsStore } = {}) {
       try { state.styleDedupObserver.disconnect(); } catch (_) {}
       state.styleDedupObserver = null;
     }
+    if (state.chatBurstTimer !== null) {
+      WIN.clearTimeout(state.chatBurstTimer);
+      state.chatBurstTimer = null;
+    }
+    DOC.documentElement?.classList?.remove("ft-chat-switch-burst");
     restoreDedupedStyles();
     removeBgDeferHook({ flushPending: false });
     removeRegexDeferHook({ flushPending: false });
