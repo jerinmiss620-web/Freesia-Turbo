@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.15)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.16)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -53,7 +53,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.15";
+  const VERSION = "1.4.16";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -1251,6 +1251,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     // 吸收 native-surface 精华：记录容器宽度、Flex rowGap 与原 overflowAnchor 状态
     contentWidth: 0,
     rowGap: 0,
+    defaultMesMarginY: null,
     metricsDirty: true,
     ignoreNextScrollTop: null,
     ignoreScrollUntil: 0,
@@ -1261,6 +1262,8 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
 
     winStart: 0,
     winEnd: -1,
+    lastVisStart: -1,
+    lastVisEnd: -1,
     lastLayoutSig: "",
 
     rafId: null,
@@ -1362,6 +1365,14 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       if (vEngine.contentWidth === 0 || vEngine.metricsDirty) {
         const cs = WIN.getComputedStyle(chatEl);
         nextGap = parseFloat(cs.rowGap) || 0;
+        vEngine.defaultMesMarginY = null;
+      }
+      if (vEngine.defaultMesMarginY === null) {
+        const sampleMes = chatEl.querySelector?.(":scope > .mes:not([data-lt-vspacer])");
+        if (sampleMes) {
+          const mcs = WIN.getComputedStyle(sampleMes);
+          vEngine.defaultMesMarginY = (parseFloat(mcs.marginTop) || 0) + (parseFloat(mcs.marginBottom) || 0);
+        }
       }
       vEngine.metricsDirty = false;
 
@@ -1376,6 +1387,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       if (widthChanged || gapChanged) {
         vEngine.contentWidth = nextWidth;
         vEngine.rowGap = nextGap;
+        vEngine.defaultMesMarginY = null;
         for (let i = 0; i < vEngine.items.length; i++) {
           vEngine.items[i].measured = false;
         }
@@ -1396,16 +1408,33 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     let wasHidden = false;
     try {
       if (!el || !el.isConnected) return null;
-      const cs = WIN.getComputedStyle(el);
-      if (cs.display === "none") {
+      if (el.style?.display === "none") {
         wasHidden = true;
         return 0;
       }
+      const hasInlineMargin = Boolean(el.style?.marginTop || el.style?.marginBottom);
       const rect = el.getBoundingClientRect();
-      if (!rect || rect.height <= 0) return null;
-      const mt = parseFloat(cs.marginTop) || 0;
-      const mb = parseFloat(cs.marginBottom) || 0;
-      return Math.max(24, rect.height + mt + mb) + vEngine.rowGap;
+      if (!rect || rect.height <= 0) {
+        const cs = WIN.getComputedStyle(el);
+        if (cs.display === "none") {
+          wasHidden = true;
+          return 0;
+        }
+        return null;
+      }
+      let marginY = vEngine.defaultMesMarginY;
+      if (marginY === null || hasInlineMargin) {
+        const cs = WIN.getComputedStyle(el);
+        if (cs.display === "none") {
+          wasHidden = true;
+          return 0;
+        }
+        marginY = (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+        if (!hasInlineMargin && vEngine.defaultMesMarginY === null) {
+          vEngine.defaultMesMarginY = marginY;
+        }
+      }
+      return Math.max(24, rect.height + marginY) + vEngine.rowGap;
     } finally {
       if (profOn) vProf.recordHeightMeasure(tProf0, WIN.performance.now(), wasHidden, false);
     }
@@ -1641,11 +1670,9 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     const overscan = Math.max(2, Math.min(20, state.vListOverscan || 6));
     const minVirtualThreshold = overscan * 2 + 6;
 
-    if (n <= minVirtualThreshold) {
-      measureMountedItems(true);
-    } else if (!vEngine.items[n - 1].measured) {
+    if (n > minVirtualThreshold && !vEngine.items[n - 1].measured) {
       // 初次进大聊前仅抽测最末 3 楼（必然保留在视口底部）以校准真实 avgHeight，
-      // 避免用 220px 默认估算多留 16 楼导致下一帧二次裁切与额外回流！
+      // 其余新挂楼层交给 ResizeObserver 在本帧布局后异步回填，避免同帧强排！
       const sampleFrom = Math.max(0, n - 3);
       for (let i = sampleFrom; i < n; i++) {
         const it = vEngine.items[i];
@@ -1670,10 +1697,14 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     let anchorItem = null;
     let anchorTopRel = 0;
     if (!wasAtBottom) {
-      for (let i = 0; i < n; i++) {
-        const it = vEngine.items[i];
-        if (!it.el.isConnected) continue;
-        const r = it.el.getBoundingClientRect();
+      // P2: 仅扫描当前已挂载在 #chat DOM 中的节点，避免大聊天 O(N) 空扫
+      const children = chatEl.children;
+      for (let i = 0; i < children.length; i++) {
+        const ch = children[i];
+        if (!isMesElement(ch)) continue;
+        const it = vEngine.itemByEl.get(ch);
+        if (!it) continue;
+        const r = ch.getBoundingClientRect();
         if (r.bottom >= chatRect.top - 4) {
           anchorItem = it;
           anchorTopRel = r.top - chatRect.top;
@@ -1682,6 +1713,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       }
     }
 
+    const wantedSet = collectPinnedIndices(chatEl);
     let winStart = 0;
     let winEnd = n - 1;
 
@@ -1689,8 +1721,22 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       if (wasAtBottom) {
         const totalEstH = vEngine.offsets[n] || n * vEngine.avgHeight;
         const visStart = findIndexByOffset(Math.max(0, totalEstH - viewHeight));
-        winStart = Math.max(0, visStart - overscan);
+        const innerMargin = Math.max(1, Math.floor(overscan / 3));
+        const canReuseWindow =
+          !force &&
+          !metricsChanged &&
+          !vEngine.offsetsDirty &&
+          vEngine.winEnd === n - 1 &&
+          vEngine.winStart >= 0 &&
+          (vEngine.winStart === 0 || visStart >= vEngine.winStart + innerMargin);
+        if (canReuseWindow) {
+          winStart = vEngine.winStart;
+        } else {
+          winStart = Math.max(0, visStart - overscan);
+        }
         winEnd = n - 1;
+        vEngine.lastVisStart = visStart;
+        vEngine.lastVisEnd = n - 1;
       } else {
         const baseTop = getBaseTopOffset(chatEl);
         const relTop = Math.max(0, scrollTop - baseTop);
@@ -1698,14 +1744,35 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
 
         const visStart = findIndexByOffset(relTop);
         const visEnd = findIndexByOffset(relBottom);
+        const innerMargin = Math.max(1, Math.floor(overscan / 3));
 
-        winStart = Math.max(0, visStart - overscan);
-        winEnd = Math.min(n - 1, visEnd + overscan);
+        const canReuseWindow =
+          !force &&
+          !metricsChanged &&
+          !vEngine.offsetsDirty &&
+          vEngine.winEnd >= vEngine.winStart &&
+          vEngine.winStart >= 0 &&
+          vEngine.winEnd < n &&
+          (vEngine.winStart === 0 || visStart >= vEngine.winStart + innerMargin) &&
+          (vEngine.winEnd === n - 1 || visEnd <= vEngine.winEnd - innerMargin);
+
+        if (canReuseWindow) {
+          winStart = vEngine.winStart;
+          winEnd = vEngine.winEnd;
+        } else {
+          const scrollingDown = vEngine.lastVisEnd >= 0 && visEnd > vEngine.lastVisEnd;
+          const scrollingUp = vEngine.lastVisStart >= 0 && visStart < vEngine.lastVisStart;
+          const leadBefore = scrollingUp ? overscan + innerMargin : overscan;
+          const leadAfter = scrollingDown ? overscan + innerMargin : overscan;
+          winStart = Math.max(0, visStart - leadBefore);
+          winEnd = Math.min(n - 1, visEnd + leadAfter);
+        }
+        vEngine.lastVisStart = visStart;
+        vEngine.lastVisEnd = visEnd;
       }
     }
 
     // 合并「视口+缓冲窗口」与「固定保护集合（末楼/编辑中/聚焦/划词选区）」
-    const wantedSet = collectPinnedIndices(chatEl);
     for (let i = winStart; i <= winEnd; i++) wantedSet.add(i);
     const wantedIndices = Array.from(wantedSet).sort((a, b) => a - b);
 
@@ -1726,7 +1793,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     const layoutSig =
       wantedIndices.join(",") +
       "|" +
-      gapSpecs.map((g) => `${g.key}=${Math.round(g.height / 2)}`).join(",");
+      gapSpecs.map((g) => `${g.key}=${Math.round(g.height / 8)}`).join(",");
 
     if (!force && !metricsChanged && layoutSig === vEngine.lastLayoutSig) {
       updateVListUi();
@@ -1750,11 +1817,12 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
       return;
     }
 
-    let profDetMes = 0;
-    let profDetSp = 0;
-    let profMntMes = 0;
-    let profMntSp = 0;
-    let profKept = 0;
+    let detMesCount = 0;
+    let detSpCount = 0;
+    let mntMesCount = 0;
+    let mntSpCount = 0;
+    let keptCount = 0;
+    let spacerMutated = false;
 
     vEngine.applying = true;
     try {
@@ -1769,13 +1837,20 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
           const spec = gapSpecs[gapPtr++];
           let gap = vEngine.gaps.get(spec.key);
           if (!gap) {
-            gap = { start: spec.start, end: spec.end, el: createSpacerEl(spec.key) };
+            gap = { start: spec.start, end: spec.end, el: createSpacerEl(spec.key), lastHeight: spec.height };
+            gap.el.style.height = `${spec.height}px`;
             vEngine.gaps.set(spec.key, gap);
+            spacerMutated = true;
             if (profOn) vProf.recordSpacerOp("create");
-          } else if (profOn) {
-            vProf.recordSpacerOp("update");
+          } else {
+            const prevH = Number.isFinite(gap.lastHeight) ? gap.lastHeight : (parseFloat(gap.el.style.height) || 0);
+            if (Math.abs(spec.height - prevH) >= 4) {
+              gap.el.style.height = `${spec.height}px`;
+              gap.lastHeight = spec.height;
+              spacerMutated = true;
+              if (profOn) vProf.recordSpacerOp("update");
+            }
           }
-          gap.el.style.height = `${spec.height}px`;
           usedGapKeys.add(spec.key);
           desiredNodes.push(gap.el);
           desiredSet.add(gap.el);
@@ -1790,6 +1865,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
         if (!usedGapKeys.has(key)) {
           gap.el.remove();
           vEngine.gaps.delete(key);
+          spacerMutated = true;
           if (profOn) vProf.recordSpacerOp("remove");
         }
       }
@@ -1811,12 +1887,10 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
           try { vEngine.resizeObserver.unobserve(node); } catch (_) {}
         }
         node.remove();
-        if (profOn) {
-          if (isMes) profDetMes += 1;
-          else profDetSp += 1;
-        }
+        if (isMes) detMesCount += 1;
+        else detSpCount += 1;
       }
-      if (profOn) vProf.recordDetach(tDet0, WIN.performance.now(), profDetMes, profDetSp);
+      if (profOn) vProf.recordDetach(tDet0, WIN.performance.now(), detMesCount, detSpCount);
 
       // 2. 差量挂载：已就位的可见节点完全不动（零闪烁/不打断选区与卡片）
       const tMnt0 = profOn ? WIN.performance.now() : 0;
@@ -1837,47 +1911,28 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
         const isMes = isMesElement(node);
         if (cursor === node) {
           cursor = node.nextSibling;
-          if (profOn) profKept += 1;
+          keptCount += 1;
         } else {
           chatEl.insertBefore(node, cursor);
-          if (profOn) {
-            if (isMes) profMntMes += 1;
-            else profMntSp += 1;
-          }
+          if (isMes) mntMesCount += 1;
+          else mntSpCount += 1;
         }
 
         if (vEngine.resizeObserver && isMes) {
           try { vEngine.resizeObserver.observe(node); } catch (_) {}
         }
       }
-      if (profOn) vProf.recordMount(tMnt0, WIN.performance.now(), profMntMes, profMntSp, profKept);
+      if (profOn) vProf.recordMount(tMnt0, WIN.performance.now(), mntMesCount, mntSpCount, keptCount);
 
       vEngine.winStart = winStart;
       vEngine.winEnd = winEnd;
 
-      // 3. 重新测量刚挂载楼层的真实高度并刷新所有间隙高度
-      const newlyMeasured = measureMountedItems(true);
-      if (newlyMeasured) {
-        rebuildOffsets();
-        for (const gap of vEngine.gaps.values()) {
-          if (gap.el.isConnected) {
-            gap.el.style.height = `${computeGapHeight(gap.start, gap.end)}px`;
-            if (profOn) vProf.recordSpacerOp("update");
-          }
-        }
-      }
+      // 更新最新布局签名（不再在 DOM 写入后同帧同步强制重排测量，真实高度交由 ResizeObserver 在布局结束后异步回填）
+      vEngine.lastLayoutSig = layoutSig;
 
-      // 更新最新布局签名
-      vEngine.lastLayoutSig =
-        wantedIndices.join(",") +
-        "|" +
-        Array.from(vEngine.gaps.values())
-          .map((g) => `${g.start}:${g.end}=${Math.round((parseFloat(g.el.style.height) || 0) / 2)}`)
-          .join(",");
-
-      // 4. 精确滚动锚定补偿（仅在 DOM 或占位高度确实变动时执行，避免无改动时触发多余几何回流）
+      // 3. 精确滚动锚定补偿（彻底脱离 profOn 开关，只要 DOM 或占位高度变动就执行）
       const domOrHeightMutated = Boolean(
-        newlyMeasured || profDetMes > 0 || profDetSp > 0 || profMntMes > 0 || profMntSp > 0
+        spacerMutated || detMesCount > 0 || detSpCount > 0 || mntMesCount > 0 || mntSpCount > 0
       );
       if (domOrHeightMutated) {
         const tScr0 = profOn ? WIN.performance.now() : 0;
@@ -1925,11 +1980,11 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
         winStart,
         winEnd,
         pinnedCount: wantedSet.size,
-        mountedCount: profMntMes,
-        detachedCount: profDetMes,
+        mountedCount: mntMesCount,
+        detachedCount: detMesCount,
         skipped: false,
       });
-      vProf.recordStage("applyWindow", tApply0, tApplyEnd, `[${winStart}..${winEnd}] +${profMntMes}/-${profDetMes}`);
+      vProf.recordStage("applyWindow", tApply0, tApplyEnd, `[${winStart}..${winEnd}] +${mntMesCount}/-${detMesCount}`);
     }
 
     updateVListUi();
@@ -1977,10 +2032,13 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
         let anchorItem = null;
         let anchorTopRel = 0;
         if (!wasAtBottom) {
-          for (let i = 0; i < vEngine.items.length; i++) {
-            const it = vEngine.items[i];
-            if (!it.el.isConnected) continue;
-            const r = it.el.getBoundingClientRect();
+          const children = chatEl.children;
+          for (let i = 0; i < children.length; i++) {
+            const ch = children[i];
+            if (!isMesElement(ch)) continue;
+            const it = vEngine.itemByEl.get(ch);
+            if (!it) continue;
+            const r = ch.getBoundingClientRect();
             if (r.bottom >= chatRect.top - 4) {
               anchorItem = it;
               anchorTopRel = r.top - chatRect.top;
@@ -2021,6 +2079,9 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     vEngine.offsetsDirty = true;
     vEngine.winStart = 0;
     vEngine.winEnd = -1;
+    vEngine.lastVisStart = -1;
+    vEngine.lastVisEnd = -1;
+    vEngine.defaultMesMarginY = null;
     vEngine.ignoreNextScrollTop = null;
     vEngine.ignoreScrollUntil = 0;
     vEngine.earlyCroppedAt = 0;
@@ -2068,6 +2129,8 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     vEngine.offsetsDirty = true;
     vEngine.winStart = 0;
     vEngine.winEnd = -1;
+    vEngine.lastVisStart = -1;
+    vEngine.lastVisEnd = -1;
     vEngine.lastLayoutSig = "";
   }
 
@@ -2091,7 +2154,10 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     vEngine.offsetsDirty = true;
     vEngine.contentWidth = 0;
     vEngine.rowGap = 0;
+    vEngine.defaultMesMarginY = null;
     vEngine.metricsDirty = true;
+    vEngine.lastVisStart = -1;
+    vEngine.lastVisEnd = -1;
     vEngine.lastLayoutSig = "";
 
     // 禁用浏览器原生滚动锚定，防止与虚拟化占位高度补偿互相抢夺 scrollTop 导致抽搐
@@ -2145,7 +2211,20 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
           }
           const it = vEngine.itemByEl.get(entry.target);
           if (!it) continue;
-          const h = measureOuterHeight(it.el);
+          const blockSize = entry.borderBoxSize?.[0]?.blockSize;
+          let h = null;
+          if (
+            Number.isFinite(blockSize) &&
+            blockSize > 0 &&
+            vEngine.defaultMesMarginY !== null &&
+            !it.el.style?.marginTop &&
+            !it.el.style?.marginBottom &&
+            it.el.style?.display !== "none"
+          ) {
+            h = Math.max(24, blockSize + vEngine.defaultMesMarginY) + vEngine.rowGap;
+          } else {
+            h = measureOuterHeight(it.el);
+          }
           if (h !== null && (!it.measured || Math.abs(h - it.height) > 2)) {
             it.height = h;
             it.measured = true;

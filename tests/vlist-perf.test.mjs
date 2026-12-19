@@ -1,0 +1,371 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createTurboSuite } from "../modules/turbo-suite.js";
+
+function createVirtualizerDomMock({ count = 40, heights = null } = {}) {
+  let computedStyleCalls = 0;
+  let rectCalls = 0;
+  let insertBeforeCalls = 0;
+  let removeCalls = 0;
+  let resizeObserverCallback = null;
+  const observedSet = new Set();
+  const scrollListeners = new Set();
+  let rafQueue = [];
+  let nextRafId = 1;
+
+  function makeNode({ id = "", isMes = false, mesid = 0, realHeight = 220 } = {}) {
+    const attrs = new Map();
+    const classes = new Set();
+    if (isMes) {
+      classes.add("mes");
+      attrs.set("mesid", String(mesid));
+    }
+    const style = {
+      _height: "",
+      get height() { return this._height; },
+      set height(v) { this._height = String(v); },
+    };
+    const node = {
+      id,
+      nodeType: 1,
+      parentElement: null,
+      children: [],
+      style,
+      _realHeight: realHeight,
+      get isConnected() {
+        let cur = this;
+        while (cur) {
+          if (cur === chatEl) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      get firstChild() { return this.children[0] || null; },
+      get nextSibling() {
+        if (!this.parentElement) return null;
+        const arr = this.parentElement.children;
+        const idx = arr.indexOf(this);
+        return idx >= 0 && idx + 1 < arr.length ? arr[idx + 1] : null;
+      },
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        contains: (c) => classes.has(c),
+      },
+      hasAttribute: (k) => attrs.has(k),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: (k) => attrs.delete(k),
+      querySelector: (sel) => {
+      if (sel === ":scope > .mes:not([data-lt-vspacer])") {
+        return chatEl.children.find((c) => c.classList.contains("mes") && !c.hasAttribute("data-lt-vspacer")) || null;
+      }
+      return null;
+    },
+      querySelectorAll: () => [],
+      contains: (other) => other === node,
+      remove() {
+        if (!this.parentElement) return;
+        const arr = this.parentElement.children;
+        const idx = arr.indexOf(this);
+        if (idx !== -1) arr.splice(idx, 1);
+        this.parentElement = null;
+        removeCalls += 1;
+      },
+      getBoundingClientRect() {
+        rectCalls += 1;
+        const pos = getChildYBounds(node);
+        return {
+          top: pos.top - chatEl.scrollTop,
+          bottom: pos.bottom - chatEl.scrollTop,
+          height: pos.bottom - pos.top,
+          width: 800,
+        };
+      },
+    };
+    return node;
+  }
+
+  function childHeight(ch) {
+    if (ch.hasAttribute("data-lt-vspacer")) {
+      return parseFloat(ch.style.height) || 0;
+    }
+    return ch._realHeight || 220;
+  }
+
+  function getChildYBounds(target) {
+    let y = 0;
+    for (const ch of chatEl.children) {
+      const h = childHeight(ch);
+      if (ch === target) return { top: y, bottom: y + h };
+      y += h;
+    }
+    return { top: 0, bottom: 0 };
+  }
+
+  const chatEl = {
+    id: "chat",
+    nodeType: 1,
+    isConnected: true,
+    clientWidth: 800,
+    clientHeight: 900,
+    scrollTop: 0,
+    style: {},
+    children: [],
+    get firstChild() { return this.children[0] || null; },
+    get scrollHeight() {
+      let sum = 0;
+      for (const ch of this.children) sum += childHeight(ch);
+      return sum;
+    },
+    addEventListener(ev, fn) {
+      if (ev === "scroll") scrollListeners.add(fn);
+    },
+    removeEventListener(ev, fn) {
+      if (ev === "scroll") scrollListeners.delete(fn);
+    },
+    contains: (other) => Boolean(other && (other === chatEl || other.parentElement === chatEl)),
+    querySelector: (sel) => {
+      if (sel === ":scope > .mes:not([data-lt-vspacer])") {
+        return chatEl.children.find((c) => c.classList.contains("mes") && !c.hasAttribute("data-lt-vspacer")) || null;
+      }
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel === ":scope > [data-lt-vspacer]") {
+        return chatEl.children.filter((c) => c.hasAttribute("data-lt-vspacer"));
+      }
+      return [];
+    },
+    appendChild(child) {
+      child.parentElement = chatEl;
+      chatEl.children.push(child);
+      return child;
+    },
+    insertBefore(node, refNode) {
+      if (node.parentElement === chatEl) {
+        const curIdx = chatEl.children.indexOf(node);
+        if (curIdx !== -1) chatEl.children.splice(curIdx, 1);
+      }
+      node.parentElement = chatEl;
+      if (!refNode) {
+        chatEl.children.push(node);
+      } else {
+        const idx = chatEl.children.indexOf(refNode);
+        if (idx === -1) chatEl.children.push(node);
+        else chatEl.children.splice(idx, 0, node);
+      }
+      insertBeforeCalls += 1;
+      return node;
+    },
+    getBoundingClientRect() {
+      rectCalls += 1;
+      return { top: 0, bottom: 900, height: 900, width: 800 };
+    },
+  };
+
+  const mesNodes = [];
+  for (let i = 0; i < count; i++) {
+    const h = Array.isArray(heights) ? heights[i] : (200 + (i % 4) * 80);
+    const n = makeNode({ isMes: true, mesid: i, realHeight: h });
+    mesNodes.push(n);
+    chatEl.appendChild(n);
+  }
+
+  const storage = new Map();
+  const doc = {
+    activeElement: null,
+    head: { appendChild() {} },
+    body: { appendChild() {} },
+    getElementById: (id) => (id === "chat" ? chatEl : null),
+    createElement: (tag) => makeNode({ id: "", isMes: false }),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const eventSource = {
+    events: {},
+    on(ev, fn) {
+      if (!this.events[ev]) this.events[ev] = [];
+      this.events[ev].push(fn);
+      return () => this.off(ev, fn);
+    },
+    off(ev, fn) {
+      const a = this.events[ev];
+      if (!a) return;
+      const idx = a.indexOf(fn);
+      if (idx !== -1) a.splice(idx, 1);
+    },
+  };
+
+  const win = {
+    document: doc,
+    innerHeight: 900,
+    performance: { now: () => Date.now() },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    sessionStorage: {
+      getItem: () => null,
+      setItem() {},
+      removeItem() {},
+    },
+    AbortController: globalThis.AbortController,
+    ResizeObserver: class FakeResizeObserver {
+      constructor(cb) { resizeObserverCallback = cb; }
+      observe(el) { observedSet.add(el); }
+      unobserve(el) { observedSet.delete(el); }
+      disconnect() { observedSet.clear(); }
+    },
+    MutationObserver: class FakeMutationObserver {
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    },
+    getComputedStyle(el) {
+      computedStyleCalls += 1;
+      if (el === chatEl) return { rowGap: "0px" };
+      return { display: "block", marginTop: "0px", marginBottom: "0px" };
+    },
+    getSelection: () => null,
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame(cb) {
+      const id = nextRafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      rafQueue = rafQueue.filter((x) => x.id !== id);
+    },
+    SillyTavern: {
+      getContext: () => ({
+        chatId: "perf_chat",
+        eventSource,
+        event_types: { CHAT_CHANGED: "chat_id_changed" },
+      }),
+    },
+  };
+
+  const flushRaf = () => {
+    const q = rafQueue.slice();
+    rafQueue = [];
+    for (const item of q) item.cb(Date.now());
+  };
+
+  const deliverResize = (els) => {
+    if (!resizeObserverCallback) return;
+    const entries = els.map((el) => ({
+      target: el,
+      borderBoxSize: [{ blockSize: el._realHeight }],
+      contentRect: { height: el._realHeight, width: 800 },
+    }));
+    resizeObserverCallback(entries);
+  };
+
+  const resetCounters = () => {
+    computedStyleCalls = 0;
+    rectCalls = 0;
+    insertBeforeCalls = 0;
+    removeCalls = 0;
+  };
+
+  return {
+    win,
+    doc,
+    chatEl,
+    mesNodes,
+    scrollListeners,
+    flushRaf,
+    deliverResize,
+    resetCounters,
+    getCounts: () => ({ computedStyleCalls, rectCalls, insertBeforeCalls, removeCalls }),
+  };
+}
+
+test("vEngine applies scroll anchor compensation even with profOn=false and skips synchronous reflow/getComputedStyle during scroll & ResizeObserver", async () => {
+  // 45 条变高消息（不均匀高度，精确复现往回滚动时锚定偏移风险）
+  const heights = Array.from({ length: 45 }, (_, i) => (i % 2 === 0 ? 180 : 420));
+  const env = createVirtualizerDomMock({ count: 45, heights });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = env.win;
+  globalThis.document = env.doc;
+
+  try {
+    const suite = createTurboSuite();
+    suite.boot();
+    suite.setVListEnabled(true);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 让 ResizeObserver 回填已挂载窗口的真实高度，且验证 0 次 getComputedStyle
+    env.resetCounters();
+    const mountedMesInitial = env.chatEl.children.filter((c) => c.classList.contains("mes"));
+    env.deliverResize(mountedMesInitial);
+    env.flushRaf();
+    assert.equal(env.getCounts().computedStyleCalls, 0, "ResizeObserver 复用 borderBoxSize 与缓存外边距，不应调用 getComputedStyle");
+
+    // 滚动到顶部让上方全测完，再滚到中部并继续往上回滚（触发 P0 锚定与 P1 滞回检查）
+    env.chatEl.scrollTop = 3200;
+    for (const fn of env.scrollListeners) fn();
+    env.flushRaf();
+    const mountedMid = env.chatEl.children.filter((c) => c.classList.contains("mes"));
+    env.deliverResize(mountedMesInitial.concat(mountedMid));
+    env.flushRaf();
+
+    // 记录某条视口内可见锚定节点在回滚前的视觉相对 top
+    const visibleBefore = env.chatEl.children.find((c) => {
+      if (!c.classList.contains("mes")) return false;
+      const r = c.getBoundingClientRect();
+      return r.top >= 50 && r.bottom <= 850;
+    });
+    assert.ok(visibleBefore, "应能在中段找到可见锚定消息");
+
+    // 在仅滚动 60px（仍处于滞回安全缓冲区 innerMargin 内）时，应实现零 DOM 摘挂、零 rect 回流
+    env.resetCounters();
+    env.chatEl.scrollTop -= 60;
+    for (const fn of env.scrollListeners) fn();
+    env.flushRaf();
+    const hystCounts = env.getCounts();
+    assert.equal(hystCounts.insertBeforeCalls, 0, "滞回安全区内滚动不应触发布局重挂载");
+    assert.equal(hystCounts.removeCalls, 0, "滞回安全区内滚动不应卸载楼层");
+    assert.equal(hystCounts.computedStyleCalls, 0);
+
+    // 继续大跨度往回滚（故意让某条已测过的上方消息真实高度与占位存在差异，以检验 P0 修复）：
+    // 先把第 5 楼改成 700px 高度（模拟此前仅以旧高度或 avgHeight 占位，尚未展开同步），再滚过去触发换窗
+    env.mesNodes[5]._realHeight = 700;
+    env.chatEl.scrollTop = 1800;
+    for (const fn of env.scrollListeners) fn();
+    env.flushRaf();
+
+    // 模拟用户滚到 2400 后在 applyWindowImpl 运行前，记录当前第一条可见锚定节点在该帧中的视觉位置
+    env.chatEl.scrollTop = 2400;
+    const firstVis = env.chatEl.children.find((c) => c.classList.contains("mes") && c.getBoundingClientRect().bottom >= -4);
+    assert.ok(firstVis);
+    const relTopBefore = firstVis.getBoundingClientRect().top;
+
+    env.resetCounters();
+    for (const fn of env.scrollListeners) fn();
+    env.flushRaf();
+
+    const afterMutCounts = env.getCounts();
+    assert.equal(afterMutCounts.computedStyleCalls, 0, "正常换窗滚动期间不应触发任何 getComputedStyle");
+    // 当窗口发生变化时，若锚定节点仍在 DOM 中，其视觉相对 top 应保持一致（误差 <= 1px）
+    if (firstVis.isConnected) {
+      const relTopAfter = firstVis.getBoundingClientRect().top;
+      assert.ok(
+        Math.abs(relTopAfter - relTopBefore) <= 1,
+        `滚动锚定补偿必须生效（profOn=false），实测偏移 ${relTopAfter - relTopBefore}`
+      );
+    }
+
+    suite.cleanup();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+  }
+});
