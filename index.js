@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.18) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.19) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -6,10 +6,11 @@ import { createLibraryPanelBoost } from "./modules/library-panel-boost.js";
 import { createFrontendBoosts } from "./modules/frontend-boosts.js";
 import { createDisabledExtensionsCleaner } from "./modules/disabled-extensions-cleaner.js";
 import { createCharacterPreflightController } from "./modules/character-card-preflight.js";
+import { createExtensionUpdater } from "./modules/extension-updater.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
 
 const EXT_KEY = "freesia_turbo";
-const VERSION = "1.4.18";
+const VERSION = "1.4.19";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -77,6 +78,7 @@ let libraryBoost = null;
 let frontendBoosts = null;
 let extCleaner = null;
 let charPreflight = null;
+let extUpdater = null;
 
 // 当前扩展实例的入口生命周期。destroy 后，任何排队中的 UI 初始化任务都必须失效。
 let instanceDestroyed = false;
@@ -149,6 +151,30 @@ function syncSettingsDrawer() {
   }
 }
 
+async function copyDrawerTextSafe(text) {
+  const str = String(text || "");
+  if (!str) return false;
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(str);
+      return true;
+    }
+  } catch (_) {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = str;
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return Boolean(ok);
+  } catch (_) {
+    return false;
+  }
+}
+
 function mountExtensionsSettingsDrawer() {
   if (instanceDestroyed) return false;
   if (document.getElementById(DRAWER_ID)) {
@@ -173,7 +199,12 @@ function mountExtensionsSettingsDrawer() {
         <div class="ft-drawer-body">
           <div class="ft-drawer-status">加载中…</div>
           <div class="ft-drawer-row">
-            <button type="button" class="menu_button ft-d-open-panel" style="flex:1;">打开悬浮控制面板（测速 / 加速 / 排毒）</button>
+            <button type="button" class="menu_button ft-d-open-panel" style="flex:1;min-width:140px;">打开悬浮控制面板（测速 / 加速 / 排毒）</button>
+            <button type="button" class="menu_button ft-d-check-update" style="flex:0 0 auto;white-space:nowrap;" title="检查 GitHub 最新版本并尝试通过酒馆 Git 接口更新">🔄 检查/更新</button>
+          </div>
+          <div class="ft-d-update-box" style="display:none;font-size:12px;line-height:1.45;padding:6px 8px;border-radius:8px;border:1px solid var(--SmartThemeBorderColor,rgba(127,127,127,.28));background:rgba(127,127,127,.08);">
+            <div class="ft-d-update-msg"></div>
+            <div class="ft-d-update-actions" style="display:none;gap:6px;flex-wrap:wrap;margin-top:5px;"></div>
           </div>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-avatar"><span>⚡ 人设头像微任务缓存</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-wi"><span>📚 世界书微任务缓存</span></label>
@@ -198,6 +229,73 @@ function mountExtensionsSettingsDrawer() {
   host.appendChild(wrap);
 
   wrap.querySelector(".ft-d-open-panel")?.addEventListener("click", () => suite?.openPanel());
+  const updateBtn = wrap.querySelector(".ft-d-check-update");
+  const updateBox = wrap.querySelector(".ft-d-update-box");
+  const updateMsg = wrap.querySelector(".ft-d-update-msg");
+  const updateActions = wrap.querySelector(".ft-d-update-actions");
+  updateBtn?.addEventListener("click", async () => {
+    if (!extUpdater || !updateBox || !updateMsg || !updateActions) return;
+    const oldText = updateBtn.textContent;
+    updateBtn.disabled = true;
+    updateBtn.textContent = "检查中…";
+    updateBox.style.display = "block";
+    updateMsg.textContent = "正在查询远端最新版本与本地扩展仓库状态…";
+    updateActions.innerHTML = "";
+    updateActions.style.display = "none";
+    try {
+      const res = await extUpdater.checkAndUpdate({ autoUpdate: true });
+      updateMsg.textContent = res.message || "检查完成";
+      const acts = Array.isArray(res.actions) ? res.actions : [];
+      if (acts.length > 0) {
+        updateActions.style.display = "flex";
+        if (acts.includes("reload")) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "menu_button";
+          btn.textContent = "🔄 刷新酒馆页面";
+          btn.addEventListener("click", () => window.location.reload());
+          updateActions.appendChild(btn);
+        }
+        if (acts.includes("copy_git")) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "menu_button";
+          btn.textContent = "📋 复制 Git 安装链接";
+          btn.addEventListener("click", async () => {
+            const ok = await copyDrawerTextSafe(extUpdater.repoUrl);
+            if (ok) {
+              const prev = btn.textContent;
+              btn.textContent = "已复制链接 ✔";
+              window.setTimeout(() => { if (btn.isConnected) btn.textContent = prev; }, 1500);
+            }
+          });
+          updateActions.appendChild(btn);
+        }
+        if (acts.includes("download_zip")) {
+          const a = document.createElement("a");
+          a.href = extUpdater.zipUrl;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.className = "menu_button";
+          a.style.textDecoration = "none";
+          a.textContent = "⬇️ 下载最新 ZIP";
+          updateActions.appendChild(a);
+        }
+      }
+      if (res.status === "updated") {
+        window.toastr?.success?.("Freesia Turbo 已更新，刷新酒馆即可生效", "Freesia 加速侠");
+      } else if (res.status === "up_to_date") {
+        window.toastr?.info?.(`当前已是最新版 v${VERSION}`, "Freesia 加速侠");
+      } else if (res.status === "not_git_repo") {
+        window.toastr?.warning?.("当前目录非 Git 仓库，请查看扩展面板中的更新指引", "Freesia 加速侠");
+      }
+    } catch (err) {
+      updateMsg.textContent = `检查更新异常：${String(err?.message || err)}`;
+    } finally {
+      updateBtn.disabled = false;
+      if (updateBtn.isConnected) updateBtn.textContent = oldText;
+    }
+  });
   wrap.querySelector(".ft-d-avatar")?.addEventListener("change", (e) => suite?.setAvatarCacheEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-wi")?.addEventListener("change", (e) => suite?.setWiCacheEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-vlist")?.addEventListener("change", (e) => suite?.setVListEnabled(e.currentTarget.checked));
@@ -307,6 +405,7 @@ async function main() {
   libraryBoost = createLibraryPanelBoost({ settingsStore });
   frontendBoosts = createFrontendBoosts({ settingsStore });
   extCleaner = createDisabledExtensionsCleaner({ settingsStore });
+  extUpdater = createExtensionUpdater({ currentVersion: VERSION, moduleUrl: import.meta.url });
   charPreflight = createCharacterPreflightController({
     settingsStore,
     getVListEnabled: () => Boolean(suite?.getSummaryState?.()?.vlist),
