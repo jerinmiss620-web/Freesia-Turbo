@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.14)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.15)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -53,7 +53,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.14";
+  const VERSION = "1.4.15";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -13521,10 +13521,12 @@ button.lt-btn.danger {
 
     const listEl = root.querySelector(".lt-extclean-list");
     if (listEl) {
+      const blocks = [];
+
       if (scan?.ok && scan.removableCount > 0) {
-        const itemsHtml = [];
+        const pendingRows = [];
         for (const it of scan.stale) {
-          itemsHtml.push(
+          pendingRows.push(
             `<div class="lt-rec-card" style="padding:5px 8px;gap:2px;">` +
               `<div style="font-weight:700;word-break:break-all;">🗑️ ${esc(it.name)}</div>` +
               `<div style="opacity:.82;font-size:11.5px;">${esc(it.reason)}</div>` +
@@ -13532,7 +13534,7 @@ button.lt-btn.danger {
           );
         }
         for (const it of scan.duplicates) {
-          itemsHtml.push(
+          pendingRows.push(
             `<div class="lt-rec-card" style="padding:5px 8px;gap:2px;">` +
               `<div style="font-weight:700;word-break:break-all;">♻️ ${esc(it.name)}</div>` +
               `<div style="opacity:.82;font-size:11.5px;">${esc(it.reason)}</div>` +
@@ -13540,20 +13542,80 @@ button.lt-btn.danger {
           );
         }
         for (const it of scan.invalid) {
-          itemsHtml.push(
+          pendingRows.push(
             `<div class="lt-rec-card" style="padding:5px 8px;gap:2px;">` +
               `<div style="font-weight:700;word-break:break-all;">⚠️ ${esc(JSON.stringify(it.raw))}</div>` +
               `<div style="opacity:.82;font-size:11.5px;">${esc(it.reason)}</div>` +
             `</div>`
           );
         }
+        blocks.push(
+          `<div style="padding:6px 8px;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);display:flex;flex-direction:column;gap:4px;">` +
+            `<div style="font-weight:700;font-size:12px;">待清理残留清单（${scan.removableCount} 条，确认后点「一键清理残留」）</div>` +
+            pendingRows.join("") +
+          `</div>`
+        );
+      }
+
+      if (clean?.ok && clean.cleaned) {
+        const cleanedNames = [
+          ...(clean.stale || []).map((x) => `🗑️ ${x.name}`),
+          ...(clean.duplicates || []).map((x) => `♻️ ${x.name}（重复）`),
+          ...(clean.invalid || []).map((x) => `⚠️ ${JSON.stringify(x.raw)}（无效）`),
+        ];
+        const tStr = clean.cleanedAt ? new Date(clean.cleanedAt).toTimeString().slice(0, 8) : "";
+        blocks.push(
+          `<div style="padding:6px 8px;border-radius:8px;background:rgba(16,185,129,.11);border:1px solid rgba(16,185,129,.35);font-size:12px;">` +
+            `<div style="font-weight:700;">✅ 最近一次已清理 (${esc(tStr)}) · 共移除 ${clean.removedCount} 条：</div>` +
+            `<div style="margin-top:3px;display:flex;flex-direction:column;gap:2px;word-break:break-all;opacity:.92;">` +
+              cleanedNames.map((n) => `<div>• ${esc(n)}</div>`).join("") +
+            `</div>` +
+          `</div>`
+        );
+      }
+
+      if (scan?.ok) {
+        const keptRows = (scan.keptDetails && scan.keptDetails.length ? scan.keptDetails : scan.kept.map((n) => ({ name: n, type: "", displayName: "" })));
+        blocks.push(
+          `<details class="lt-details" style="margin-top:2px;">` +
+            `<summary>📦 查看当前 disabledExtensions 保留项（${keptRows.length} 条 · 仍在硬盘上的已关闭扩展）</summary>` +
+            `<div style="margin-top:4px;display:flex;flex-direction:column;gap:2px;font-size:11.5px;max-height:180px;overflow-y:auto;">` +
+              (keptRows.length === 0
+                ? `<div style="opacity:.75;">（空，当前没有任何已关闭的扩展记录）</div>`
+                : keptRows
+                    .map((it) => {
+                      const label = it.displayName && it.displayName !== it.name ? `${it.displayName} (` + it.name + `)` : it.name;
+                      const typeBadge = it.type ? ` [${it.type}]` : "";
+                      return `<div style="word-break:break-all;">• ${esc(label)}${esc(typeBadge)}</div>`;
+                    })
+                    .join("")) +
+            `</div>` +
+          `</details>`
+        );
+
+        const instRows = scan.installedDetails && scan.installedDetails.length
+          ? scan.installedDetails
+          : (scan.installedNames || []).map((n) => ({ name: n, type: "" }));
+        if (instRows.length > 0) {
+          blocks.push(
+            `<details class="lt-details">` +
+              `<summary>🗂️ 查看已安装扩展池对照表（${instRows.length} 个 · 来自 /api/extensions/discover）</summary>` +
+              `<div style="margin-top:4px;display:flex;flex-direction:column;gap:2px;font-size:11.5px;max-height:180px;overflow-y:auto;">` +
+                instRows
+                  .map((it) => `<div style="word-break:break-all;">• ${esc(it.name)}${it.type ? esc(` [${it.type}]`) : ""}</div>`)
+                  .join("") +
+              `</div>` +
+            `</details>`
+          );
+        }
+      }
+
+      if (blocks.length > 0) {
         listEl.style.display = "flex";
         listEl.style.flexDirection = "column";
-        listEl.style.gap = "4px";
+        listEl.style.gap = "5px";
         listEl.style.marginTop = "4px";
-        listEl.innerHTML =
-          itemsHtml.join("") +
-          `<div style="font-size:11.5px;opacity:.75;margin-top:2px;">安全保护：其余 ${scan.kept.length} 条仍在硬盘上的已关闭扩展将完整保留，绝不误删。</div>`;
+        listEl.innerHTML = blocks.join("");
       } else {
         listEl.style.display = "none";
         listEl.innerHTML = "";
@@ -15149,9 +15211,9 @@ button.lt-btn.danger {
             ${extCleaner ? `
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
-                <label class="lt-switch-label" title="开启后在酒馆启动就绪时自动核对 /api/extensions/discover，清除 settings.json 中已卸载旧扩展留在 disabledExtensions 里的历史残留（默认关闭；绝不触碰当前已安装但关闭的扩展）">
+                <label class="lt-switch-label" title="开启后将在后续酒馆启动就绪时自动清理 settings.json 中已卸载旧扩展留在 disabledExtensions 里的历史残留（当前勾选仅先执行只读扫描展示，不会擅自直接删数据；绝不触碰当前已安装但关闭的扩展）">
                   <input type="checkbox" class="lt-extclean-auto-chk">
-                  <span>🧹 已卸载扩展禁用残留清理（disabledExtensions）</span>
+                  <span>🧹 启动时自动清理 disabledExtensions 残留</span>
                 </label>
                 <span class="lt-badge-pill lt-extclean-badge">待扫描</span>
               </div>

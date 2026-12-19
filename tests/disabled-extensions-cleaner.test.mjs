@@ -221,3 +221,24 @@ test("autoCleanOnBoot runs once on APP_READY and destroy cancels pending timers 
   cleaner.destroy();
   assert.equal(env.listeners.get("app_ready")?.size || 0, 0);
 });
+
+test("toggling autoCleanOnBoot ON in UI only performs read-only scan without silently deleting entries", async () => {
+  const arr = ["assets", "third-party/should-be-reviewed-first"];
+  const env = createMockEnv({
+    disabledExtensions: arr,
+    discovered: [{ type: "system", name: "assets" }],
+  });
+
+  const cleaner = createDisabledExtensionsCleaner({ win: env.win, doc: env.doc });
+  cleaner.boot();
+  cleaner.setPref("autoCleanOnBoot", true);
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const snap = cleaner.getUiSnapshot();
+  assert.equal(snap.lastScan?.ok, true);
+  assert.equal(snap.lastScan?.removableCount, 1);
+  // 勾选只做只读扫描预览，原数组不该被偷偷改写
+  assert.deepEqual(arr, ["assets", "third-party/should-be-reviewed-first"]);
+  assert.equal(env.getSaveCalls(), 0);
+  cleaner.destroy();
+});

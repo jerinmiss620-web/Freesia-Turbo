@@ -152,6 +152,7 @@ export function analyzeDisabledExtensions(rawDisabledExtensions, discoveredExten
     reason: "ok",
     totalRaw: rawDisabledExtensions.length,
     installedCount: discoveredNames.size,
+    installedNames: Array.from(discoveredNames),
     kept,
     stale,
     duplicates,
@@ -294,9 +295,35 @@ export function createDisabledExtensionsCleaner({ settingsStore, win = window, d
         return res;
       }
 
+      const { ctx } = resolveExtensionSettings();
+      const discoveredMetaMap = new Map();
+      for (const item of discovered) {
+        const nm = typeof item === "string" ? item : item?.name;
+        if (typeof nm === "string" && nm.trim()) {
+          discoveredMetaMap.set(nm, typeof item === "object" && item?.type ? String(item.type) : "");
+        }
+      }
+      const keptDetails = analysis.kept.map((nm) => {
+        let displayName = "";
+        try {
+          displayName = String(ctx?.getExtensionManifest?.(nm)?.display_name || "").trim();
+        } catch (_) {}
+        return {
+          name: nm,
+          type: discoveredMetaMap.get(nm) || "",
+          displayName,
+        };
+      });
+      const installedDetails = analysis.installedNames.map((nm) => ({
+        name: nm,
+        type: discoveredMetaMap.get(nm) || "",
+      }));
+
       const res = {
         ok: true,
         ...analysis,
+        keptDetails,
+        installedDetails,
         scannedAt: Date.now(),
       };
       state.lastScan = res;
@@ -390,7 +417,10 @@ export function createDisabledExtensionsCleaner({ settingsStore, win = window, d
       reason: "ok",
       totalRaw: scanRes.kept.length,
       installedCount: scanRes.installedCount,
+      installedNames: scanRes.installedNames || [],
+      installedDetails: scanRes.installedDetails || [],
       kept: scanRes.kept,
+      keptDetails: scanRes.keptDetails || [],
       stale: [],
       duplicates: [],
       invalid: [],
@@ -483,8 +513,9 @@ export function createDisabledExtensionsCleaner({ settingsStore, win = window, d
     savePrefs();
     if (key === "autoCleanOnBoot") {
       if (next) {
+        // 勾选时仅做一次只读扫描展示明细，不擅自直接清理，仅在后续酒馆启动 APP_READY 时自动清理
         state.autoRanThisBoot = false;
-        scheduleAutoClean(300);
+        void scan();
       } else {
         clearAutoTimer();
       }
