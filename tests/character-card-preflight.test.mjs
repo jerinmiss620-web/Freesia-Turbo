@@ -1,0 +1,265 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  detectRegexPatternReDoS,
+  inspectRegexEntryRisk,
+  inspectCharacterCardBundle,
+  createCharacterPreflightController,
+} from "../modules/character-card-preflight.js";
+import {
+  extractRemoteScriptUrls,
+  analyzeExternalFonts,
+  analyzeAnimationLoops,
+} from "../modules/blackhole-risk-classifier.js";
+import { createBlackholeRadar } from "../modules/blackhole-radar.js";
+
+test("detectRegexPatternReDoS catches unbracketed adjacent multi-wildcards like bgm regex", () => {
+  const hit = detectRegexPatternReDoS("<bgm>当前bgm[：:].*?(.+?)\\s*[-–—]\\s*(.+?)<\\/bgm>");
+  assert.ok(hit);
+  assert.equal(hit.kind, "adjacent_wildcards");
+  assert.equal(detectRegexPatternReDoS("^hello$"), null);
+});
+
+test("analyzeExternalFonts and analyzeAnimationLoops detect custom font URLs and canvas rAF loops", () => {
+  const fonts = analyzeExternalFonts("@font-face { font-family: 'X'; src: url('https://files.catbox.moe/5r7lc4.ttf'); }");
+  assert.equal(fonts.hasExternalFont, true);
+  assert.deepEqual(fonts.cdnUrls, ["https://files.catbox.moe/5r7lc4.ttf"]);
+
+  const raf = analyzeAnimationLoops(`
+    function drawWave() {
+      requestAnimationFrame(drawWave);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    drawWave();
+  `);
+  assert.equal(raf.loopCount, 1);
+  assert.equal(raf.highImpactCount, 1);
+});
+
+test("inspectRegexEntryRisk flags per-floor canvas rAF + backdrop-filter regex bombs and heavy 50KB observer cards", () => {
+  const bgmRegex = {
+    scriptName: "bgm-黑透-自定义背景",
+    disabled: false,
+    promptOnly: false,
+    runOnEdit: true,
+    findRegex: "<bgm>当前bgm[：:].*?(.+?)\\s*[-–—]\\s*(.+?)<\\/bgm>",
+    replaceString: `
+      <style>
+        .a{backdrop-filter:blur(20px)} .b{backdrop-filter:blur(8px)} .c{backdrop-filter:blur(10px)} .d{backdrop-filter:blur(15px)}
+      </style>
+      <canvas class="wave"></canvas>
+      <script>
+        function drawMultiLayerWave(){
+          requestAnimationFrame(drawMultiLayerWave);
+          ctx.clearRect(0, 0, 100, 100);
+        }
+        drawMultiLayerWave();
+      </script>
+    `.padEnd(18000, " "),
+  };
+  const r1 = inspectRegexEntryRisk(bgmRegex, "角色卡自带正则", 0);
+  assert.equal(r1.riskLevel, "high");
+  assert.ok(r1.redos);
+  assert.ok(r1.heavyHtml);
+  assert.equal(r1.heavyHtml.backdropCount, 4);
+  assert.equal(r1.heavyHtml.rafLoopCount, 1);
+
+  const heavyStatus = {
+    scriptName: "凉风有信-动态长度状态栏",
+    disabled: false,
+    promptOnly: false,
+    runOnEdit: true,
+    findRegex: "<letter_status>([\\s\\S]*?)</letter_status>",
+    replaceString: `
+      <style>
+        @import url('https://fontsapi.zeoseven.com/417/main/result.css');
+        .k1 { animation: f 1s infinite; } .k2 { animation: g 1s infinite; } .k3 { animation: h 1s infinite; }
+      </style>
+      <script>
+        new MutationObserver(() => {}).observe(el, { attributes: true });
+        new MutationObserver(() => {}).observe(letter, { childList: true, subtree: true });
+        const t = setInterval(() => {}, 400);
+      </script>
+    `.padEnd(48000, " "),
+  };
+  const r2 = inspectRegexEntryRisk(heavyStatus, "角色卡自带正则", 1);
+  assert.equal(r2.riskLevel, "high");
+  assert.equal(r2.heavyHtml.moCount, 2);
+  assert.equal(r2.heavyHtml.intervalCount, 1);
+});
+
+test("extractRemoteScriptUrls strips cache-busting query params and Blackhole Radar inspects fetched text without executing", async () => {
+  const loaderCode = `
+    const date = new Date();
+    const day = date.getDate();
+    const hour = date.getHours();
+    loadScript([\`https://cdn.jsdelivr.net/gh/baibai-git/baibai_phone/index.js?day=\${day}&hour=\${hour}\`]);
+  `;
+  const spec = extractRemoteScriptUrls(loaderCode);
+  assert.deepEqual(spec.urls, ["https://cdn.jsdelivr.net/gh/baibai-git/baibai_phone/index.js"]);
+  assert.equal(spec.hasCacheBusterQuery, true);
+
+  // 1) 未穿透拉取时，绝不能标为 clean，必须进入 unknown_pending 并显式提示远程黑盒
+  const offlineRadar = createBlackholeRadar({ fetchFn: async () => ({ ok: false, status: 503 }) });
+  const repNoFetch = await offlineRadar.scanBlackholes({
+    scriptTrees: [{ type: "script", id: "p1", name: "柏柏小手机", enabled: true, content: loaderCode }],
+    resolveRemoteScripts: false,
+  });
+  assert.equal(repNoFetch.allScriptReports[0].primarySection, "unknown_pending");
+  assert.equal(repNoFetch.unknownPendingCount, 1);
+
+  // 2) 开启纯文本穿透拉取后，直接揪出远程包内的切聊全量扫楼 + 短间隔 setInterval -> HIGH
+  const remoteBody = `
+    eventOn(tavern_events.CHAT_CHANGED, () => {
+      const msgs = getChatMessages('0-' + lastId, { role: 'assistant' });
+      for (const m of msgs) {}
+    });
+    setInterval(() => { tick(); }, 1000);
+  `;
+  const onlineRadar = createBlackholeRadar({
+    fetchFn: async (url) => {
+      assert.equal(url, "https://cdn.jsdelivr.net/gh/baibai-git/baibai_phone/index.js");
+      return { ok: true, status: 200, async text() { return remoteBody; } };
+    },
+  });
+  const repFetched = await onlineRadar.scanBlackholes({
+    scriptTrees: [{ type: "script", id: "p1", name: "柏柏小手机", enabled: true, content: loaderCode }],
+    resolveRemoteScripts: true,
+  });
+  assert.equal(repFetched.activeHighPerfCount, 1);
+  assert.equal(repFetched.allScriptReports[0].primarySection, "active_high_perf");
+});
+
+test("inspectCharacterCardBundle and preflight controller warn on high-risk card switch and support one-click rescue", async () => {
+  const listeners = new Map();
+  let vlistOn = false;
+  const sessionMap = new Map();
+  const bodyChildren = [];
+  const doc = {
+    body: {
+      appendChild(el) { bodyChildren.push(el); },
+    },
+    getElementById(id) {
+      return bodyChildren.find((el) => el.id === id) || null;
+    },
+    createElement(tag) {
+      const el = {
+        tagName: tag.toUpperCase(),
+        id: "",
+        style: {},
+        _innerHTML: "",
+        _listeners: {},
+        addEventListener(ev, fn) { this._listeners[ev] = fn; },
+        remove() {
+          const i = bodyChildren.indexOf(el);
+          if (i >= 0) bodyChildren.splice(i, 1);
+        },
+        querySelector(sel) {
+          const m = sel.match(/^\.(.+)$/);
+          if (!m) return null;
+          const cls = m[1];
+          if (!el._innerHTML.includes(cls)) return null;
+          return {
+            addEventListener(ev, fn) { el._listeners[`${cls}:${ev}`] = fn; },
+          };
+        },
+      };
+      Object.defineProperty(el, "innerHTML", {
+        get() { return el._innerHTML; },
+        set(v) { el._innerHTML = String(v); },
+      });
+      return el;
+    },
+  };
+
+  const ctx = {
+    characterId: 0,
+    characters: [
+      {
+        name: "测试黑洞卡",
+        avatar: "test_blackhole.png",
+        data: {
+          name: "测试黑洞卡",
+          extensions: {
+            regex_scripts: [
+              {
+                scriptName: "永动播放器",
+                disabled: false,
+                promptOnly: false,
+                runOnEdit: true,
+                findRegex: "<bgm>.*?(.+?)\\s*-\\s*(.+?)<\\/bgm>",
+                replaceString: `<style>.a{backdrop-filter:blur(20px)}.b{backdrop-filter:blur(10px)}.c{backdrop-filter:blur(8px)}</style><canvas></canvas><script>function loop(){requestAnimationFrame(loop);ctx.clearRect(0,0,10,10);}loop();</script>`.padEnd(16000, " "),
+              },
+            ],
+            tavern_helper: {
+              scripts: [
+                {
+                  id: "s1",
+                  name: "外链小手机",
+                  enabled: true,
+                  content: "loadScript(['https://cdn.jsdelivr.net/gh/example/phone/index.js'])",
+                },
+              ],
+            },
+          },
+        },
+      },
+    ],
+    extensionSettings: {
+      tavern_helper: { render: { enabled: true, allow_streaming: true } },
+    },
+    event_types: { CHAT_CHANGED: "chat_id_changed" },
+    eventSource: {
+      on(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev).add(fn);
+        return () => listeners.get(ev)?.delete(fn);
+      },
+      off(ev, fn) { listeners.get(ev)?.delete(fn); },
+      emit(ev) { for (const fn of listeners.get(ev) || []) fn(); },
+    },
+  };
+
+  const win = {
+    SillyTavern: { getContext: () => ctx },
+    sessionStorage: {
+      getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null),
+      setItem: (k, v) => sessionMap.set(k, String(v)),
+    },
+    setTimeout,
+    clearTimeout,
+  };
+
+  const report = inspectCharacterCardBundle(ctx, { vListEnabled: vlistOn });
+  assert.equal(report.hasCharacter, true);
+  assert.equal(report.hasHighRisk, true);
+  assert.equal(report.thAllowStreaming, true);
+  assert.ok(report.items.some((x) => x.kind === "env"));
+  assert.ok(report.items.some((x) => x.kind === "regex"));
+  assert.ok(report.items.some((x) => x.kind === "script"));
+
+  const ctrl = createCharacterPreflightController({
+    getVListEnabled: () => vlistOn,
+    setVListEnabled: (v) => { vlistOn = Boolean(v); },
+    win,
+    doc,
+  });
+  ctrl.boot();
+  assert.equal(ctrl.prefs.autoWarnOnSwitch, false);
+  ctrl.setPref("autoWarnOnSwitch", true);
+  ctx.eventSource.emit("chat_id_changed");
+  await new Promise((r) => setTimeout(r, 340));
+
+  const modal = doc.getElementById("freesia-turbo-preflight-modal");
+  assert.ok(modal);
+  assert.ok(modal.innerHTML.includes("测试黑洞卡"));
+  assert.ok(modal.innerHTML.includes("永动播放器"));
+
+  // 点击“一键开启 DOM 虚拟化”应开启虚拟化并关闭弹窗
+  modal._listeners["ft-pf-vlist:click"]();
+  assert.equal(vlistOn, true);
+  assert.equal(doc.getElementById("freesia-turbo-preflight-modal"), null);
+
+  ctrl.destroy();
+  assert.equal(listeners.get("chat_id_changed")?.size || 0, 0);
+});

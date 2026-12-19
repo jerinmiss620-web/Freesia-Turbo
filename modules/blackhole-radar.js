@@ -18,11 +18,13 @@ import {
   analyzeBackdropFilters,
   analyzeExternalFonts,
   analyzeAnimationLoops,
+  extractRemoteScriptUrls,
   verifyHotPathEvidence,
   countInvokedIifeEntries,
   buildExecutionState,
   classifyScriptRisks,
 } from "./blackhole-risk-classifier.js";
+import { inspectRegexEntriesList } from "./character-card-preflight.js";
 
 export {
   EXECUTION_STATUS_MAP,
@@ -36,10 +38,11 @@ export {
   analyzeBackdropFilters,
   analyzeExternalFonts,
   analyzeAnimationLoops,
+  extractRemoteScriptUrls,
   verifyHotPathEvidence,
 };
 
-export function createBlackholeRadar({ regexShield } = {}) {
+export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
   const WIN = typeof window !== "undefined" ? window : globalThis;
 
   function getSTContext() {
@@ -360,7 +363,56 @@ export function createBlackholeRadar({ regexShield } = {}) {
     return "";
   }
 
-  async function inspectSingleScript(item, stealthLoadedMarks, verifiedRecords) {
+  async function fetchRemoteScriptTextSafe(url, remoteCache) {
+    if (!url || !/^https:\/\//i.test(url)) return { ok: false, reason: "invalid_url" };
+    if (remoteCache.has(url)) return remoteCache.get(url);
+
+    const doFetch =
+      typeof fetchFn === "function"
+        ? fetchFn
+        : typeof WIN.fetch === "function"
+          ? WIN.fetch.bind(WIN)
+          : null;
+    if (!doFetch) {
+      const res = { ok: false, reason: "fetch_unavailable" };
+      remoteCache.set(url, res);
+      return res;
+    }
+
+    const ctrl = typeof WIN.AbortController === "function" ? new WIN.AbortController() : null;
+    const timer = ctrl ? WIN.setTimeout?.(() => { try { ctrl.abort(); } catch (_) {} }, 4000) : null;
+    try {
+      const resp = await doFetch(url, {
+        method: "GET",
+        mode: "cors",
+        cache: "default",
+        signal: ctrl?.signal,
+      });
+      if (!resp || !resp.ok) {
+        const res = { ok: false, reason: `HTTP ${resp?.status || "error"}` };
+        remoteCache.set(url, res);
+        return res;
+      }
+      const text = await resp.text();
+      if (typeof text !== "string" || !text.trim()) {
+        const res = { ok: false, reason: "empty_body" };
+        remoteCache.set(url, res);
+        return res;
+      }
+      const clipped = text.length > 2 * 1024 * 1024 ? text.slice(0, 2 * 1024 * 1024) : text;
+      const res = { ok: true, text: clipped, chars: text.length };
+      remoteCache.set(url, res);
+      return res;
+    } catch (err) {
+      const res = { ok: false, reason: err?.name === "AbortError" ? "超时(4s)" : "跨域或网络受限" };
+      remoteCache.set(url, res);
+      return res;
+    } finally {
+      if (timer !== null) WIN.clearTimeout?.(timer);
+    }
+  }
+
+  async function inspectSingleScript(item, stealthLoadedMarks, verifiedRecords, { resolveRemoteScripts = false, remoteCache = null } = {}) {
     const rawContent = String(item.content || "");
     const apparentChars = rawContent.length;
     const sourceSha256 = await computeSha256Hex(rawContent);
@@ -389,6 +441,40 @@ export function createBlackholeRadar({ regexShield } = {}) {
           unpackedChars: apparentChars,
           status: decomp?.status || "opaque",
         };
+      }
+    }
+
+    // 远程加载器静态URL提取 + 可选纯文本穿透静态扫描（绝不执行远程代码）
+    const remoteSpec = extractRemoteScriptUrls(targetText);
+    const remoteLoaderInfo = {
+      urls: remoteSpec.urls,
+      hasCacheBusterQuery: remoteSpec.hasCacheBusterQuery,
+      resolvedUrls: [],
+      unresolvedUrls: [],
+      fetchNote: "",
+    };
+    if (remoteSpec.urls.length > 0 && item.enabled) {
+      if (resolveRemoteScripts && remoteCache) {
+        const remoteBodies = [];
+        const notes = [];
+        for (const rUrl of remoteSpec.urls.slice(0, 3)) {
+          const fetched = await fetchRemoteScriptTextSafe(rUrl, remoteCache);
+          if (fetched.ok) {
+            remoteLoaderInfo.resolvedUrls.push(rUrl);
+            remoteBodies.push(fetched.text);
+          } else {
+            remoteLoaderInfo.unresolvedUrls.push(rUrl);
+            if (fetched.reason) notes.push(fetched.reason);
+          }
+        }
+        if (remoteBodies.length > 0) {
+          targetText = `${targetText}\n;\n${remoteBodies.join("\n;\n")}`;
+          unpackedChars = targetText.length;
+        }
+        if (notes.length > 0) remoteLoaderInfo.fetchNote = Array.from(new Set(notes)).join("/");
+      } else {
+        remoteLoaderInfo.unresolvedUrls.push(...remoteSpec.urls);
+        remoteLoaderInfo.fetchNote = resolveRemoteScripts ? "无fetch能力" : "未启用外链穿透拉取";
       }
     }
 
@@ -421,6 +507,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
     const isLikelyOnDemandTool = Boolean(
       (!hotPathEvidence.onHotChatPath || hotPathEvidence.allSubscriptionsGatedOnDemand) &&
       !blackboxInfo &&
+      remoteSpec.urls.length === 0 &&
       /(?:createEditor|CodeMirror|togglePanel|openPanel|openSettings|getButtonEvent|extensionsMenu|regex_container|button)/i.test(targetText)
     );
 
@@ -435,6 +522,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       backdropAnalysis,
       fontAnalysis,
       rafAnalysis,
+      remoteLoaderInfo,
       hotPathEvidence,
       verification,
       isLikelyOnDemandTool,
@@ -499,6 +587,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       eventSubscriptionCount: hotPathEvidence.eventSubscriptionCount || 0,
       staticRiskScenes: [...scenes],
       dynamicSourceClues,
+      remoteLoaderInfo,
       eventSubscriptions: hotPathEvidence.subscriptions.map((x) => ({
         events: x.events,
         callbackName: x.callbackName,
@@ -580,11 +669,45 @@ export function createBlackholeRadar({ regexShield } = {}) {
     return { ...scriptRep, benchmarkNote, recentMaxMeasuredMs: maxMeasuredMs };
   }
 
+  function collectHostRegexHtmlRisks() {
+    const ctx = getSTContext();
+    if (!ctx) return [];
+    const results = [];
+    try {
+      const globalArr = ctx.extensionSettings?.regex;
+      if (Array.isArray(globalArr)) {
+        const normal = [];
+        const preset = [];
+        for (const r of globalArr) {
+          if (r && (r.scope === "preset" || r.isPreset)) preset.push(r);
+          else normal.push(r);
+        }
+        results.push(...inspectRegexEntriesList(normal, "全局正则"));
+        results.push(...inspectRegexEntriesList(preset, "预设正则"));
+      }
+    } catch (_) {}
+    try {
+      const chid = ctx.characterId;
+      const charObj = chid !== undefined && chid !== null ? ctx.characters?.[chid] : null;
+      const charRx = charObj?.data?.extensions?.regex_scripts || charObj?.extensions?.regex_scripts;
+      results.push(...inspectRegexEntriesList(charRx, "当前角色卡自带正则"));
+    } catch (_) {}
+    try {
+      const presetRx =
+        ctx.chatCompletionSettings?.extensions?.regex_scripts ||
+        WIN.oai_settings?.extensions?.regex_scripts ||
+        ctx.getPresetManager?.()?.getPresetSettings?.()?.extensions?.regex_scripts;
+      results.push(...inspectRegexEntriesList(presetRx, "当前预设自带正则"));
+    } catch (_) {}
+    return results.sort((a, b) => (b.score || 0) - (a.score || 0));
+  }
+
   async function scanBlackholes({
     scriptTrees = null,
     includeDisabled = true,
     recentRecords = null,
     verifiedAssessmentsOverride = null,
+    resolveRemoteScripts = false,
   } = {}) {
     const {
       trees: rawTrees,
@@ -595,6 +718,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
     } = collectTavernHelperScriptTrees(scriptTrees);
     const flat = flattenScriptTree(rawTrees);
     const verifiedRecords = await loadVerifiedAssessments({ overrideRecords: verifiedAssessmentsOverride });
+    const remoteCache = new Map();
 
     const stealthMarks = new Set();
     for (const s of flat) {
@@ -607,7 +731,12 @@ export function createBlackholeRadar({ regexShield } = {}) {
 
     const scriptReports = [];
     for (const item of flat) {
-      scriptReports.push(await inspectSingleScript(item, stealthMarks, verifiedRecords));
+      scriptReports.push(
+        await inspectSingleScript(item, stealthMarks, verifiedRecords, {
+          resolveRemoteScripts,
+          remoteCache,
+        })
+      );
     }
 
     const folderMap = new Map();
@@ -773,6 +902,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       : activeFlaggedScripts;
 
     const regexAlerts = getRegexTrippedAlerts();
+    const regexHtmlRisks = scriptTrees === null ? collectHostRegexHtmlRisks() : [];
 
     return {
       scannedAt: new Date().toISOString(),
@@ -795,6 +925,7 @@ export function createBlackholeRadar({ regexShield } = {}) {
       unflaggedCount: unflaggedScripts.length,
       includeDisabled: Boolean(includeDisabled),
       regexAlerts,
+      regexHtmlRisks,
       folderSummaries,
       // 六大分区
       activeHighPerfIssues,

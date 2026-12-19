@@ -1,9 +1,10 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.13)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.14)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar } from "./blackhole-radar.js";
+import { inspectRegexEntryRisk } from "./character-card-preflight.js";
 
 export function selectLiveTleLoader(win) {
   const candidates=[win?.__TLE_REMOTE_LOADER_TEST_V1__,win?.__TLE_REMOTE_LOADER_STABLE_V1__]
@@ -29,7 +30,7 @@ export function tleHealth(live) {
   return "ready";
 }
 
-export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, extCleaner, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -52,7 +53,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.13";
+  const VERSION = "1.4.14";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -244,6 +245,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     wiCacheTotalBytes: 0,
     wiHitCount: 0,
     blackholeReport: null,
+    bhResolveRemote: true,
 
     // 可选加速 3：聊天 DOM 虚拟化
     vListEnabled: Boolean(initVListPref.enabled),
@@ -5619,6 +5621,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
     if (libraryBoost?.isOwnListener?.(real)) return true;
     if (frontendBoosts?.isOwnListener?.(real)) return true;
     if (extCleaner?.isOwnListener?.(real)) return true;
+    if (charPreflight?.isOwnListener?.(real)) return true;
     if (state.shieldGuardSub && state.shieldGuardSub[1] === real) return true;
     return false;
   }
@@ -11741,23 +11744,20 @@ button.lt-btn.danger {
         else if (scopeLabel === "角色卡自带") counts.character += 1;
         else counts.preset += 1;
 
-        const name = String(r.scriptName || `未命名正则#${i + 1}`).slice(0, 36);
-        const findStr = String(r.findRegex || "");
-        const repStr = String(r.replaceString || "");
-
-        if (findStr.length > 280 || REDOS_RISK_RE.test(findStr)) {
+        const inspected = inspectRegexEntryRisk(r, scopeLabel, i);
+        if (!inspected) continue;
+        if (inspected.redos) {
           redosRisks.push({
             scope: scopeLabel,
-            name,
-            reason: findStr.length > 280 ? `超长正则(${findStr.length}字符)` : "嵌套量词/多重通配回溯风险",
+            name: inspected.name,
+            reason: inspected.redos.reason,
           });
         }
-        const heavyMatch = repStr.match(HEAVY_REPLACE_RE);
-        if (heavyMatch) {
+        if (inspected.heavyHtml) {
           heavyHtmlRisks.push({
             scope: scopeLabel,
-            name,
-            tag: heavyMatch[0].replace(/\s*:$/, ""),
+            name: inspected.name,
+            tag: inspected.tags[0] || inspected.heavyHtml.tag,
           });
         }
       }
@@ -12872,6 +12872,16 @@ button.lt-btn.danger {
       }
       lines.push("");
     }
+    const rxHtmlRisks = Array.isArray(rep?.regexHtmlRisks) ? rep.regexHtmlRisks : [];
+    if (rxHtmlRisks.length > 0) {
+      lines.push(`## 🧨 重型前端渲染与回溯风险正则 (${rxHtmlRisks.length} 条 · 全局/预设/当前角色卡)`);
+      for (const rx of rxHtmlRisks) {
+        lines.push(
+          `- **[${String(rx.riskLevel || "medium").toUpperCase()}] ${rx.scope} → ${rx.name}**（${(rx.replaceLength / 1024).toFixed(1)}KB${rx.runOnEdit ? " · runOnEdit" : ""}）| 特征：${(rx.tags || []).join("、")}${rx.reasons?.length ? ` | 说明：${rx.reasons.join("；")}` : ""}`
+        );
+      }
+      lines.push("");
+    }
     if (rep?.folderSummaries?.length) {
       lines.push(`## 📦 脚本文件夹汇总 (${rep.folderSummaries.length} 个文件夹 / ${rep.totalScriptsScanned} 个脚本)`);
       for (const f of rep.folderSummaries) {
@@ -13093,6 +13103,22 @@ button.lt-btn.danger {
             )
             .join("")}
           <div style="opacity:.82;margin-top:3px;">加速侠已保护酒馆不被冻死；是否停用对应美化/预设正则由你决定。</div>
+        </div>`
+      );
+    }
+
+    const rxHtmlRisks = Array.isArray(rep?.regexHtmlRisks) ? rep.regexHtmlRisks : [];
+    if (rxHtmlRisks.length > 0) {
+      blocks.push(
+        `<div style="padding:6px 8px;border-radius:6px;background:rgba(245,158,11,.13);border:1px solid rgba(245,158,11,.42);font-size:12px;margin-top:4px;">
+          <b>🧨 检测到 ${rxHtmlRisks.length} 条重型正则渲染炸弹/回溯线索（全局/预设/当前角色卡）：</b>
+          ${rxHtmlRisks
+            .slice(0, 6)
+            .map(
+              (rx) =>
+                `<div style="margin-top:3px;">• ${rx.riskLevel === "high" ? "🔴" : "🟡"} <b>${esc(rx.scope)} → ${esc(rx.name)}</b>（${(rx.replaceLength / 1024).toFixed(1)}KB）<br><span style="opacity:.84;">${esc((rx.tags || []).join(" · "))}${rx.reasons?.length ? " — " + esc(rx.reasons[0]) : ""}</span></div>`
+            )
+            .join("")}
         </div>`
       );
     }
@@ -13531,6 +13557,50 @@ button.lt-btn.danger {
       } else {
         listEl.style.display = "none";
         listEl.innerHTML = "";
+      }
+    }
+  }
+
+  function updateCharPreflightUi() {
+    const panel = DOC.getElementById(PANEL_ID);
+    const root = panel?.__tiRoot;
+    if (!root || !charPreflight) return;
+    const snap = charPreflight.getUiSnapshot();
+    const chk = root.querySelector(".lt-charpf-auto-chk");
+    if (chk) chk.checked = Boolean(snap.prefs?.autoWarnOnSwitch);
+
+    const rep = snap.lastReport;
+    const badge = root.querySelector(".lt-charpf-badge");
+    if (badge) {
+      if (rep?.hasCharacter && rep.hasHighRisk) {
+        badge.textContent = "发现高危黑洞";
+        badge.classList.add("on");
+      } else if (rep?.hasCharacter && rep.hasMediumRisk) {
+        badge.textContent = "中度负载";
+        badge.classList.toggle("on", Boolean(snap.prefs?.autoWarnOnSwitch));
+      } else if (rep?.hasCharacter) {
+        badge.textContent = "当前卡正常";
+        badge.classList.toggle("on", Boolean(snap.prefs?.autoWarnOnSwitch));
+      } else {
+        badge.textContent = snap.prefs?.autoWarnOnSwitch ? "监听中" : "未开启";
+        badge.classList.toggle("on", Boolean(snap.prefs?.autoWarnOnSwitch));
+      }
+    }
+
+    const status = root.querySelector(".lt-charpf-status");
+    if (status) {
+      if (!rep) {
+        status.textContent = snap.prefs?.autoWarnOnSwitch
+          ? "已开启切角色高危自动弹窗预警（同卡只提醒一次）；也可随时点上方按钮立即体检当前角色卡。"
+          : "关闭状态（默认不主动弹窗）；可勾选切卡预警，或点上方按钮立即扫描当前角色卡配套正则与脚本。";
+      } else if (!rep.hasCharacter) {
+        status.textContent = "当前未打开具体角色卡（处于主页或群聊中）。";
+      } else if (rep.items.length === 0) {
+        status.textContent = `角色「${rep.charName}」体检通过（正则 ${rep.stats.regexTotal} 条 · 脚本 ${rep.stats.scriptTotal} 个），暂未发现重型渲染或黑盒风险。`;
+      } else {
+        status.textContent =
+          `角色「${rep.charName}」检出 ${rep.items.length} 项风险（${rep.hasHighRisk ? "高危" : "中度"}）：` +
+          rep.items.slice(0, 3).map((x) => x.title).join("、");
       }
     }
   }
@@ -14483,6 +14553,7 @@ button.lt-btn.danger {
       mvuPreload: Boolean(frontendBoosts?.prefs?.mvuPreload),
       sortableLeakCleanup: Boolean(frontendBoosts?.prefs?.sortableLeakCleanup),
       autoCleanDisabledExtensions: Boolean(extCleaner?.prefs?.autoCleanOnBoot),
+      charPreflightAutoWarn: Boolean(charPreflight?.prefs?.autoWarnOnSwitch),
       records: state.records.length,
     };
   }
@@ -14835,6 +14906,12 @@ button.lt-btn.danger {
                 <button type="button" class="lt-btn primary lt-bh-scan-btn" style="padding:2px 8px;font-size:12px;">扫描当前脚本包</button>
                 <button type="button" class="lt-btn lt-bh-copy-btn" style="padding:2px 8px;font-size:12px;" title="复制完整体检报告，可直接发给 AI 帮你分析哪些脚本在拖慢速度">复制清单</button>
               </div>
+              <div class="lt-row">
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="仅在手动点「扫描当前脚本包」时按纯文本拉取外链脚本（如柏柏小手机 cdn.jsdelivr.net）源码做静态分析，绝不执行任何代码；离线或跨域受限会自动退回黑盒提示">
+                  <input type="checkbox" class="lt-bh-remote-chk" ${state.bhResolveRemote ? "checked" : ""}>
+                  <span>🌐 穿透拉取外链脚本源码复核（纯文本静态扫 · 抓远程加载器）</span>
+                </label>
+              </div>
               <div class="lt-sub-status lt-bh-status">纯只读体检，绝不自动关脚本。看不懂专业词？扫完点「复制清单」直接发给 AI，让 AI 帮你挑出真正拖慢速度的脚本。</div>
               <div class="lt-bh-alerts"></div>
             </div>
@@ -15084,6 +15161,21 @@ button.lt-btn.danger {
               </div>
               <div class="lt-sub-status lt-extclean-status">等待扫描</div>
               <div class="lt-extclean-list" style="display:none;"></div>
+            </div>` : ""}
+
+            ${charPreflight ? `
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <label class="lt-switch-label" title="开启后在切换到角色卡时自动体检自带正则与脚本（查每楼 rAF/Canvas 动画、多处毛玻璃、多路 Observer、远程脚本黑盒及流式渲染冲突），命中高危时弹窗预警并提供一键开启 DOM 虚拟化救援（默认关闭，同卡会话内只提醒一次）">
+                  <input type="checkbox" class="lt-charpf-auto-chk">
+                  <span>🚨 切角色卡高危黑洞预警弹窗（正则/脚本预检）</span>
+                </label>
+                <span class="lt-badge-pill lt-charpf-badge">未开启</span>
+              </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn primary lt-charpf-scan-btn" style="flex:1;" title="立即只读扫描当前打开角色卡自带的正则替换 HTML/JS 与角色脚本风险">🔎 立即体检当前角色卡</button>
+              </div>
+              <div class="lt-sub-status lt-charpf-status">关闭状态</div>
             </div>` : ""}
 
             <div class="lt-box lt-boost-box">
@@ -15552,21 +15644,29 @@ button.lt-btn.danger {
 
     root.querySelector(".lt-close")?.addEventListener("click", closePanel);
 
+    root.querySelector(".lt-bh-remote-chk")?.addEventListener("change", (e) => {
+      state.bhResolveRemote = Boolean(e.currentTarget.checked);
+    });
+
     root.querySelector(".lt-bh-scan-btn")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       const old = btn.textContent;
       btn.textContent = "扫描中…";
       btn.disabled = true;
       try {
-        state.blackholeReport = await blackholeRadar.scanBlackholes({ recentRecords: state.records });
+        state.blackholeReport = await blackholeRadar.scanBlackholes({
+          recentRecords: state.records,
+          resolveRemoteScripts: Boolean(state.bhResolveRemote),
+        });
         renderBlackholeRadarUi();
         const scanCoverageLabel = state.blackholeReport.sourceCoverageMode === "explicit"
           ? "显式脚本树"
           : state.blackholeReport.sourceCoverageComplete
             ? "全局/预设/角色来源完整"
             : "来源不完整，请查看来源明细";
+        const rxHtmlCount = Array.isArray(state.blackholeReport.regexHtmlRisks) ? state.blackholeReport.regexHtmlRisks.length : 0;
         setStatus(
-          `性能黑洞扫描完成：${state.blackholeReport.totalScriptsScanned} 个脚本 · ${scanCoverageLabel}（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
+          `性能黑洞扫描完成：${state.blackholeReport.totalScriptsScanned} 个脚本 · ${scanCoverageLabel}（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 重型正则 ${rxHtmlCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
           "done"
         );
       } finally {
@@ -15676,6 +15776,24 @@ button.lt-btn.danger {
         } finally {
           btn.disabled = false;
           if (btn.isConnected) btn.textContent = old;
+        }
+      });
+    }
+
+    if (charPreflight) {
+      root.querySelector(".lt-charpf-auto-chk")?.addEventListener("change", (e) => {
+        charPreflight.setPref("autoWarnOnSwitch", e.target.checked);
+        updateCharPreflightUi();
+      });
+      root.querySelector(".lt-charpf-scan-btn")?.addEventListener("click", () => {
+        const rep = charPreflight.scanCurrentCharacter({ showPopup: true, respectDismissed: false });
+        updateCharPreflightUi();
+        if (!rep.hasCharacter) {
+          setStatus("当前未进入具体角色聊天，请先打开一张角色卡再点体检", "err");
+        } else if (rep.items.length === 0) {
+          setStatus(`角色「${rep.charName}」配套正则与脚本未发现重型或黑盒风险`, "done");
+        } else {
+          setStatus(`角色「${rep.charName}」共检出 ${rep.items.length} 项风险`, rep.hasHighRisk ? "err" : "done");
         }
       });
     }
@@ -15888,6 +16006,7 @@ button.lt-btn.danger {
     updateLibraryBoostUi();
     updateFrontendBoostsUi();
     updateExtCleanerUi();
+    updateCharPreflightUi();
     updateBlackBoxUi();
     updateLiveTleUi();
     setActiveTab(state.activeTab, false);
@@ -15913,6 +16032,7 @@ button.lt-btn.danger {
     updateLibraryBoostUi();
     updateFrontendBoostsUi();
     updateExtCleanerUi();
+    updateCharPreflightUi();
     updateBlackBoxUi();
     updateLiveTleUi();
     setActiveTab(state.activeTab, false);
@@ -16060,6 +16180,12 @@ button.lt-btn.danger {
     if (extCleaner) {
       extCleaner.subscribe(() => {
         updateExtCleanerUi();
+        try { onStateChange?.(); } catch (_) {}
+      });
+    }
+    if (charPreflight) {
+      charPreflight.subscribe(() => {
+        updateCharPreflightUi();
         try { onStateChange?.(); } catch (_) {}
       });
     }

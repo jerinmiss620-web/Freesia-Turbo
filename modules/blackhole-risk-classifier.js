@@ -1532,20 +1532,98 @@ export function analyzeBackdropFilters(targetText) {
 
 export function analyzeExternalFonts(targetText) {
   const text = String(targetText || "");
-  const fontFaceCount = (text.match(/@font-face\b/gi) || []).length;
+  const fontFaceBlocks = text.match(/@font-face\s*\{[^}]*\}/gi) || [];
+  const fontFaceCount = fontFaceBlocks.length;
   const cdnUrls = [];
-  if (fontFaceCount > 0) {
-    const urlRe = /https?:\/\/(?:fastly\.jsdelivr\.net|cdn\.jsdelivr\.net|fonts\.googleapis\.com|fonts\.gstatic\.com|raw\.githubusercontent\.com|cdnjs\.cloudflare\.com|unpkg\.com)[^'"\s)]+/gi;
+  for (const block of fontFaceBlocks) {
+    const urlRe = /https?:\/\/[^'"\s)]+/gi;
     let m;
-    while ((m = urlRe.exec(text)) !== null) {
+    while ((m = urlRe.exec(block)) !== null) {
       if (!cdnUrls.includes(m[0])) cdnUrls.push(m[0]);
       if (cdnUrls.length >= 6) break;
     }
   }
+  const importCssFontRe = /https?:\/\/(?:fonts\.googleapis\.com|fontsapi\.zeoseven\.com)[^'"\s)]+/gi;
+  let fm;
+  while ((fm = importCssFontRe.exec(text)) !== null) {
+    if (!cdnUrls.includes(fm[0])) cdnUrls.push(fm[0]);
+    if (cdnUrls.length >= 6) break;
+  }
   return {
-    hasExternalFont: fontFaceCount > 0 && cdnUrls.length > 0,
-    fontFaceCount,
+    hasExternalFont: cdnUrls.length > 0 && (fontFaceCount > 0 || /fonts\.googleapis\.com|fontsapi\.zeoseven\.com/i.test(text)),
+    fontFaceCount: Math.max(fontFaceCount, cdnUrls.length),
     cdnUrls,
+  };
+}
+
+/**
+ * 提取脚本中的静态外链 JS 脚本地址（用于识别远程加载器外壳与按需纯文本穿透复核，绝不执行远程代码）。
+ */
+export function extractRemoteScriptUrls(targetText) {
+  const text = String(targetText || "");
+  const urls = [];
+  const seen = new Set();
+  let hasCacheBusterQuery = false;
+
+  const normalizeCandidate = (rawLiteral) => {
+    const raw = String(rawLiteral || "").trim();
+    if (!/^https:\/\//i.test(raw)) return null;
+    if (/\$\{[^}]+\}/.test(raw)) {
+      hasCacheBusterQuery = true;
+    }
+    // 剥离模板插值（如 ?day=${day}&hour=${hour}）以便还原纯净远程源码地址
+    const clean = raw
+      .replace(/[?&][^=&#]*=\$\{[^}]+\}/g, "")
+      .replace(/\$\{[^}]+\}/g, "")
+      .replace(/[?&]+$/, "");
+    if (!/^https:\/\/[^\s"'`<>)]+/i.test(clean)) return null;
+    // 忽略纯样式文件、音乐/音频、图片资源
+    if (/\.(?:css|png|jpg|jpeg|webp|gif|svg|ttf|woff2?|mp3|wav|ogg)(?:$|[?#]|\/\+esm)/i.test(clean)) {
+      return null;
+    }
+    try {
+      const u = new URL(clean);
+      if (u.protocol !== "https:" || !u.hostname) return null;
+      return u.href;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const patterns = [
+    /\bimport\s*\(\s*(?:`([^`]{12,500})`|'([^']{12,500})'|"([^"]{12,500})")/g,
+    /\bloadScript\s*\(\s*\[?([\s\S]{12,1200}?)\]?\s*\)/g,
+    /(?:\.src\s*=|createElement\s*\(\s*['"]script['"]\s*\)[\s\S]{0,160}?\.src\s*=)\s*(?:`([^`]{12,500})`|'([^']{12,500})'|"([^"]{12,500})")/g,
+    /<script[^>]+src=["'](https:\/\/[^"']{10,500})["']/gi,
+  ];
+
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const chunk = m[1] || m[2] || m[3] || "";
+      if (re === patterns[1]) {
+        for (const strM of chunk.matchAll(/(?:`([^`]{12,500})`|'([^']{12,500})'|"([^"]{12,500})")/g)) {
+          const lit = strM[1] || strM[2] || strM[3] || "";
+          const normalized = normalizeCandidate(lit);
+          if (normalized && !seen.has(normalized)) {
+            seen.add(normalized);
+            urls.push(normalized);
+          }
+        }
+      } else {
+        const normalized = normalizeCandidate(chunk);
+        if (normalized && !seen.has(normalized)) {
+          seen.add(normalized);
+          urls.push(normalized);
+        }
+      }
+      if (urls.length >= 8) break;
+    }
+  }
+
+  return {
+    urls,
+    hasCacheBusterQuery,
   };
 }
 
@@ -1575,7 +1653,7 @@ export function analyzeAnimationLoops(targetText) {
       if (isBoundedTween) continue;
 
       const schedulesBeforeVisibilityGate = !/(?:\bhidden\b|\bvisibilityState\b)/.test(beforeRaf);
-      const mutatesDomInLoop = /\.(?:setAttribute|style\b|classList|querySelectorAll|innerHTML)/.test(body);
+      const mutatesDomInLoop = /\.(?:setAttribute|style\b|classList|querySelectorAll|innerHTML)|\b(?:clearRect|fillRect|lineTo|fillText|drawImage|getByteFrequencyData)\s*\(/.test(body);
       if (!mutatesDomInLoop && !schedulesBeforeVisibilityGate) continue;
       if (!mutatesDomInLoop && /\bif\s*\(\s*!\s*(?:raf|active|running|started)\b/i.test(beforeRaf)) continue;
       const key = `${fnName}@${def.index}`;
@@ -2049,6 +2127,7 @@ export function classifyScriptRisks({
   backdropAnalysis,
   fontAnalysis,
   rafAnalysis = null,
+  remoteLoaderInfo = null,
   hotPathEvidence,
   verification,
   isLikelyOnDemandTool,
@@ -2284,6 +2363,27 @@ export function classifyScriptRisks({
 
   if (verification?.status === "stale_fingerprint") {
     unknownReasons.push(verification.reason);
+  }
+
+  if (remoteLoaderInfo && Array.isArray(remoteLoaderInfo.urls) && remoteLoaderInfo.urls.length > 0) {
+    const resolved = remoteLoaderInfo.resolvedUrls || [];
+    const unresolved = remoteLoaderInfo.unresolvedUrls || [];
+    if (resolved.length > 0) {
+      resourceTags.push(`已穿透复核远程脚本(${resolved.length})`);
+      resourceFacts.push(
+        `已按纯文本拉取并穿透静态扫描远程脚本源码：${resolved.join("、")}${remoteLoaderInfo.hasCacheBusterQuery ? "（注意：该脚本含动态时间戳/小时破缓存参数，可能绕过浏览器缓存反复拉取）" : ""}`
+      );
+    }
+    if (unresolved.length > 0) {
+      resourceTags.push(`远程动态脚本黑盒(${unresolved.length})`);
+      const reasonSuffix = remoteLoaderInfo.fetchNote ? `（${remoteLoaderInfo.fetchNote}）` : "";
+      resourceFacts.push(
+        `检测到外部远程脚本加载地址：${unresolved.join("、")}${remoteLoaderInfo.hasCacheBusterQuery ? "（且含动态破缓存参数，可能反复全量拉取）" : ""}`
+      );
+      unknownReasons.push(
+        `远程脚本加载器黑盒${reasonSuffix}：真实运行代码位于外部链接（${unresolved.slice(0, 2).join("、")}），未读取到全部远程源码，实际开销可能远高于当前壳体体积`
+      );
+    }
   }
 
   const performanceRisk = {

@@ -1,0 +1,747 @@
+// Freesia Turbo · modules/character-card-preflight.js
+// 角色卡与配套正则/脚本「高危性能黑洞」体检与切卡预警系统：
+//   1) 深入分析正则 replaceString 内嵌 HTML/JS 渲染炸弹（无限 rAF/Canvas、多路 Observer、定时器、多处毛玻璃、外链字体、60KB 级大卡片）
+//   2) 扩充静态 ReDoS 规则（覆盖无括号相邻多段非锚定通配如 .*?(.+?)-(.+?)）
+//   3) 识别角色卡自带远程脚本加载器黑盒（如 import / loadScript 拉取外链 JS）并支持合并已穿透拉取的远程源码分析
+//   4) 可选切角色卡自动预检 + 友好救命弹窗（支持一键开启 DOM 虚拟化 / 正则盾 / 本卡不再提醒，绝不擅自改卡）
+
+import {
+  analyzeMutationObservers,
+  analyzeSetIntervals,
+  analyzeBackdropFilters,
+  analyzeExternalFonts,
+  analyzeAnimationLoops,
+  extractRemoteScriptUrls,
+  verifyHotPathEvidence,
+  buildExecutionState,
+  classifyScriptRisks,
+} from "./blackhole-risk-classifier.js";
+
+export const CLASSIC_REDOS_RISK_RE =
+  /(\([^)]*[*+][^)]*\)\s*[*+{])|(\.\*[^)]*\.\*[^)]*\.\*)|(\[\\s\\S\]\*[^)]*\[\\s\\S\]\*)|(\(\?:[^)]*[*+][^)]*\)[*+])/;
+
+export const HEAVY_REPLACE_TAG_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
+
+function getSTContext(win) {
+  try {
+    return win?.SillyTavern?.getContext?.() || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+export function detectRegexPatternReDoS(findStr) {
+  const s = String(findStr || "");
+  if (!s) return null;
+  if (s.length > 280) {
+    return {
+      kind: "oversized",
+      reason: `超长正则 (${s.length} 字符)`,
+    };
+  }
+  if (CLASSIC_REDOS_RISK_RE.test(s)) {
+    return {
+      kind: "nested_quantifier",
+      reason: "嵌套量词/多重通配回溯风险",
+    };
+  }
+  // 相邻多段非锚定任意通配（如 <bgm>...*?(.+?)\s*-\s*(.+?)</bgm>）在流式未闭合时易呈三次方回溯
+  const unanchoredWildcardHits = (s.match(/(?:\.\*\??|\.\+\??|\[\\s\\S\][*+]\??)/g) || []).length;
+  if (unanchoredWildcardHits >= 3) {
+    return {
+      kind: "adjacent_wildcards",
+      reason: `多段非锚定通配 (${unanchoredWildcardHits} 处 .*?/.+? 并存，流式未闭合易高回溯)`,
+    };
+  }
+  return null;
+}
+
+export function extractInlineScriptsText(html) {
+  const text = String(html || "");
+  if (!/<script\b/i.test(text)) return "";
+  const chunks = [];
+  const re = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m[1]) chunks.push(m[1]);
+  }
+  return chunks.join("\n;\n");
+}
+
+/**
+ * 静态体检单条正则（兼顾 findRegex 回溯风险 与 replaceString HTML/JS 渲染炸弹）。
+ */
+export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", index = 0) {
+  if (!entry || typeof entry !== "object") return null;
+  const disabled = Boolean(entry.disabled);
+  const promptOnly = Boolean(entry.promptOnly);
+  const runOnEdit = Boolean(entry.runOnEdit);
+  const name = String(entry.scriptName || `未命名正则#${index + 1}`).slice(0, 48);
+  const findStr = String(entry.findRegex || "");
+  const repStr = String(entry.replaceString || "");
+  const redos = detectRegexPatternReDoS(findStr);
+
+  if (disabled || promptOnly) {
+    return {
+      scope: scopeLabel,
+      name,
+      disabled,
+      promptOnly,
+      runOnEdit,
+      findLength: findStr.length,
+      replaceLength: repStr.length,
+      redos,
+      heavyHtml: null,
+      riskLevel: "none",
+      reasons: [],
+      tags: [],
+    };
+  }
+
+  const heavyTagMatch = repStr.match(HEAVY_REPLACE_TAG_RE);
+  const scriptBody = extractInlineScriptsText(repStr);
+  const hasScript = /<script\b/i.test(repStr);
+  const hasCanvas = /<canvas\b/i.test(repStr);
+  const hasAudioObj = /\b(?:new\s+Audio|AudioContext|webkitAudioContext)\b/i.test(scriptBody);
+  const hasNetworkAutoFetch =
+    /\bfetch\s*\(/i.test(scriptBody) &&
+    /(?:addEventListener\s*\(\s*['"]load['"]|DOMContentLoaded|\bsetTimeout\s*\()/i.test(scriptBody);
+
+  const backdrop = analyzeBackdropFilters(repStr);
+  const fonts = analyzeExternalFonts(repStr);
+  const keyframesCount = (repStr.match(/@keyframes\b/gi) || []).length;
+  const infiniteAnimCount = (repStr.match(/\binfinite\b/gi) || []).length;
+
+  let moAnalysis = { declaredCount: 0, overallRisk: "none" };
+  let intervalAnalysis = { declaredTotal: 0, highRiskCount: 0, mediumRiskCount: 0 };
+  let rafAnalysis = { loopCount: 0, highImpactCount: 0, unconditionalWakeCount: 0, loops: [] };
+  if (scriptBody) {
+    moAnalysis = analyzeMutationObservers(scriptBody);
+    intervalAnalysis = analyzeSetIntervals(scriptBody);
+    rafAnalysis = analyzeAnimationLoops(scriptBody);
+  }
+
+  const reasons = [];
+  const tags = [];
+  let score = 0;
+
+  if (repStr.length >= 45000) {
+    score += 2;
+    tags.push(`超大替换HTML(${(repStr.length / 1024).toFixed(0)}KB)`);
+    reasons.push(`单楼替换内容高达 ${(repStr.length / 1024).toFixed(1)} KB`);
+  } else if (repStr.length >= 15000) {
+    score += 1;
+    tags.push(`重型替换HTML(${(repStr.length / 1024).toFixed(0)}KB)`);
+    reasons.push(`单楼替换内容 ${(repStr.length / 1024).toFixed(1)} KB`);
+  }
+
+  if (rafAnalysis.loopCount > 0 && (rafAnalysis.highImpactCount > 0 || rafAnalysis.unconditionalWakeCount > 0 || hasCanvas)) {
+    score += 3;
+    tags.push(hasCanvas ? "每楼永动Canvas+rAF动画" : "每楼持续rAF循环");
+    reasons.push("每楼前端内嵌无限 requestAnimationFrame 循环（离屏或未暂停仍持续重绘）");
+  }
+  if (backdrop.declaredCount >= 3) {
+    score += 2;
+    tags.push(`多处毛玻璃(${backdrop.declaredCount})`);
+    reasons.push(`单楼含 ${backdrop.declaredCount} 处 backdrop-filter，多层叠放极易耗尽移动端 GPU 合成内存`);
+  } else if (backdrop.declaredCount > 0) {
+    score += 1;
+    tags.push(`毛玻璃(${backdrop.declaredCount})`);
+  }
+  if (moAnalysis.declaredCount >= 2 || intervalAnalysis.declaredTotal >= 1) {
+    score += 2;
+    tags.push(`每楼Observer(${moAnalysis.declaredCount})/定时器(${intervalAnalysis.declaredTotal})`);
+    reasons.push(
+      `每楼单独创建 ${moAnalysis.declaredCount} 个 MutationObserver 与 ${intervalAnalysis.declaredTotal} 个 setInterval`
+    );
+  }
+  if (hasScript && (infiniteAnimCount >= 3 || keyframesCount >= 10)) {
+    score += 1;
+    tags.push(`高频无限CSS动画(${infiniteAnimCount}处)`);
+    reasons.push(`含 ${keyframesCount} 个 @keyframes 与 ${infiniteAnimCount} 处 infinite 动画`);
+  }
+  if (hasAudioObj || hasNetworkAutoFetch) {
+    score += 1;
+    tags.push("挂载即创建音频/外部请求");
+    reasons.push("渲染挂载后自动发起外部网络请求或创建 Audio/AudioContext");
+  }
+  if (fonts.hasExternalFont) {
+    tags.push(`外链字体(${fonts.cdnUrls.length})`);
+    reasons.push("引入外部 CDN 字体资源");
+  }
+  if (redos) {
+    score += runOnEdit ? 2 : 1;
+    tags.push("正则高回溯线索");
+    reasons.push(redos.reason);
+  }
+
+  let riskLevel = "none";
+  if (score >= 4) riskLevel = "high";
+  else if (
+    score >= 2 ||
+    redos ||
+    hasCanvas ||
+    backdrop.declaredCount > 0 ||
+    (hasScript && repStr.length >= 6000)
+  ) {
+    riskLevel = "medium";
+  }
+
+  const heavyHtml =
+    heavyTagMatch || repStr.length >= 15000 || score >= 2
+      ? {
+          tag: heavyTagMatch ? heavyTagMatch[0].replace(/\s*:$/, "") : "heavy-html",
+          replaceLength: repStr.length,
+          hasScript,
+          hasCanvas,
+          backdropCount: backdrop.declaredCount,
+          rafLoopCount: rafAnalysis.loopCount,
+          moCount: moAnalysis.declaredCount,
+          intervalCount: intervalAnalysis.declaredTotal,
+          infiniteAnimCount,
+          hasExternalFont: fonts.hasExternalFont,
+        }
+      : null;
+
+  return {
+    scope: scopeLabel,
+    name,
+    disabled,
+    promptOnly,
+    runOnEdit,
+    findLength: findStr.length,
+    replaceLength: repStr.length,
+    redos,
+    heavyHtml,
+    riskLevel,
+    score,
+    reasons,
+    tags,
+  };
+}
+
+export function inspectRegexEntriesList(entries, scopeLabel = "角色卡自带") {
+  const results = [];
+  if (!Array.isArray(entries)) return results;
+  for (let i = 0; i < entries.length; i++) {
+    const r = inspectRegexEntryRisk(entries[i], scopeLabel, i);
+    if (r && r.riskLevel !== "none") results.push(r);
+  }
+  return results;
+}
+
+export function extractCharacterTavernHelperScripts(charObj) {
+  const th = charObj?.data?.extensions?.tavern_helper ?? charObj?.extensions?.tavern_helper;
+  if (!th) return [];
+  let scripts = [];
+  if (Array.isArray(th)) {
+    for (const item of th) {
+      if (Array.isArray(item) && item[0] === "scripts" && Array.isArray(item[1])) {
+        scripts = item[1];
+        break;
+      }
+    }
+  } else if (Array.isArray(th.scripts)) {
+    scripts = th.scripts;
+  }
+  return scripts
+    .filter((s) => s && typeof s === "object")
+    .map((s, idx) => ({
+      id: s.id || `char_script_${idx}`,
+      name: String(s.name || `角色脚本#${idx + 1}`),
+      enabled: s.enabled !== false,
+      content: String(s.content || s.code || ""),
+    }));
+}
+
+/**
+ * 综合体检当前激活角色卡的配套正则、脚本与运行环境风险（纯只读，<5ms）。
+ */
+export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, vListEnabled = false, regexShieldEnabled = false } = {}) {
+  const chid = ctx?.characterId;
+  const charObj = chid !== undefined && chid !== null ? ctx?.characters?.[chid] : null;
+  if (!charObj) {
+    return {
+      hasCharacter: false,
+      cardKey: "",
+      charName: "",
+      riskLevel: "none",
+      hasHighRisk: false,
+      hasMediumRisk: false,
+      thAllowStreaming: false,
+      items: [],
+      recommendations: [],
+      regexRisks: [],
+      scriptRisks: [],
+      stats: { regexTotal: 0, scriptTotal: 0, altGreetings: 0, bookEntries: 0 },
+    };
+  }
+
+  const charName = String(charObj.name || charObj.data?.name || "当前角色").trim();
+  const avatar = String(charObj.avatar || "").trim();
+  const cardKey = avatar || `name:${charName}`;
+
+  const rawRegex = charObj.data?.extensions?.regex_scripts || charObj.extensions?.regex_scripts || [];
+  const regexRisks = inspectRegexEntriesList(rawRegex, "角色卡自带正则");
+
+  const scripts = extractCharacterTavernHelperScripts(charObj);
+  const scriptRisks = [];
+  for (const s of scripts) {
+    if (!s.enabled) continue;
+    const rawContent = s.content || "";
+    const remoteSpec = extractRemoteScriptUrls(rawContent);
+    const resolvedTexts = [];
+    const resolvedUrls = [];
+    const unresolvedUrls = [];
+    if (resolvedRemoteMap instanceof Map) {
+      for (const u of remoteSpec.urls) {
+        const hit = resolvedRemoteMap.get(u);
+        if (hit && typeof hit.text === "string" && hit.text) {
+          resolvedTexts.push(hit.text);
+          resolvedUrls.push(u);
+        } else {
+          unresolvedUrls.push(u);
+        }
+      }
+    } else {
+      unresolvedUrls.push(...remoteSpec.urls);
+    }
+
+    const combinedText = resolvedTexts.length > 0 ? `${rawContent}\n;\n${resolvedTexts.join("\n;\n")}` : rawContent;
+    const moAnalysis = analyzeMutationObservers(combinedText);
+    const intervalAnalysis = analyzeSetIntervals(combinedText);
+    const backdropAnalysis = analyzeBackdropFilters(combinedText);
+    const fontAnalysis = analyzeExternalFonts(combinedText);
+    const rafAnalysis = analyzeAnimationLoops(combinedText);
+    const hotPathEvidence = verifyHotPathEvidence(combinedText, { hostEnabled: true });
+    const executionState = buildExecutionState({
+      hostEnabled: true,
+      rawContent: combinedText,
+      targetText: combinedText,
+      independentIifeCount: 0,
+      canBeInvokedOnDemandByParent: false,
+    });
+    const cls = classifyScriptRisks({
+      rawContent: combinedText,
+      targetText: combinedText,
+      blackboxInfo: null,
+      bundleInfo: null,
+      executionState,
+      moAnalysis,
+      intervalAnalysis,
+      backdropAnalysis,
+      fontAnalysis,
+      rafAnalysis,
+      remoteLoaderInfo: {
+        urls: remoteSpec.urls,
+        hasCacheBusterQuery: remoteSpec.hasCacheBusterQuery,
+        resolvedUrls,
+        unresolvedUrls,
+      },
+      hotPathEvidence,
+      verification: null,
+      isLikelyOnDemandTool: false,
+    });
+
+    const isRemoteLoader = remoteSpec.urls.length > 0;
+    const level =
+      cls.performanceRisk.level === "critical" || cls.performanceRisk.level === "high"
+        ? "high"
+        : cls.performanceRisk.level === "medium" || isRemoteLoader
+          ? "medium"
+          : "none";
+
+    if (level !== "none" || cls.compatibilityRisk.score > 0) {
+      scriptRisks.push({
+        name: s.name,
+        chars: rawContent.length,
+        resolvedChars: combinedText.length,
+        level,
+        isRemoteLoader,
+        remoteUrls: remoteSpec.urls,
+        hasCacheBusterQuery: remoteSpec.hasCacheBusterQuery,
+        tags: [...cls.performanceRisk.tags, ...(isRemoteLoader && unresolvedUrls.length > 0 ? ["远程动态脚本黑盒"] : [])],
+        facts: [...cls.performanceRisk.facts, ...cls.compatibilityRisk.facts, ...cls.unknownReasons],
+      });
+    }
+  }
+
+  const extSet = ctx?.extensionSettings || {};
+  const thAllowStreaming = Boolean(
+    extSet.tavern_helper?.render?.enabled !== false &&
+    extSet.tavern_helper?.render?.allow_streaming
+  );
+
+  const items = [];
+  let highCount = 0;
+  let mediumCount = 0;
+
+  for (const r of regexRisks) {
+    if (r.riskLevel === "high") highCount += 1;
+    else if (r.riskLevel === "medium") mediumCount += 1;
+    items.push({
+      kind: "regex",
+      level: r.riskLevel,
+      title: `正则「${r.name}」(${(r.replaceLength / 1024).toFixed(1)}KB)`,
+      tags: r.tags,
+      detail: r.reasons.join("；") || "含有重型前端渲染或回溯线索",
+    });
+  }
+
+  for (const s of scriptRisks) {
+    if (s.level === "high") highCount += 1;
+    else if (s.level === "medium") mediumCount += 1;
+    items.push({
+      kind: "script",
+      level: s.level,
+      title: `脚本「${s.name}」(${(s.chars / 1024).toFixed(1)}KB)`,
+      tags: s.tags,
+      detail:
+        s.isRemoteLoader && s.resolvedChars === s.chars
+          ? `通过外链加载远程代码：${s.remoteUrls.join("、")}${s.hasCacheBusterQuery ? "（含按小时/时间戳破缓存参数，每次都会重新拉取）" : ""}，可能包含全聊扫楼或重型 UI`
+          : s.facts.slice(0, 2).join("；") || "存在常驻监听或性能线索",
+    });
+  }
+
+  const hasHeavyRegex = regexRisks.some((r) => r.heavyHtml);
+  const hasStreamingMultiplier = Boolean(thAllowStreaming && hasHeavyRegex);
+  if (hasStreamingMultiplier) {
+    highCount += 1;
+    items.unshift({
+      kind: "env",
+      level: "high",
+      title: "⚠️ 酒馆助手「流式前端渲染」与重型正则同时开启",
+      tags: ["高危崩溃放大器"],
+      detail: "AI 流式吐字期间每输出几个字就会反复销毁重建整楼 HTML/Canvas/Observer，极易把浏览器显存或内存直接打崩重启！",
+    });
+  }
+
+  const recommendations = [];
+  if (hasHeavyRegex && !vListEnabled) {
+    recommendations.push("建议开启「🧬 聊天 DOM 虚拟化」，离屏旧楼层的动画、Observer 与毛玻璃会随 DOM 休眠一并释放，显著降低崩溃重启概率。");
+  }
+  if (regexRisks.some((r) => r.redos) && !regexShieldEnabled) {
+    recommendations.push("建议开启「🛡️ 正则防卡死与加速盾」，防止复杂非锚定正则在流式阶段卡死主线程。");
+  }
+  if (hasStreamingMultiplier) {
+    recommendations.push("建议前往「酒馆助手 -> 渲染设置」关闭「流式渲染（allow_streaming）」，等消息生成完再渲染一次。");
+  }
+  if (scriptRisks.some((s) => s.isRemoteLoader && s.resolvedChars === s.chars)) {
+    recommendations.push("该角色卡内含远程外链脚本（壳体仅数百字节，本体在外部 CDN），可在加速侠「性能黑洞雷达」点击扫描穿透复核其真实源码开销。");
+  }
+
+  const riskLevel = highCount > 0 ? "high" : mediumCount > 0 ? "medium" : "none";
+  return {
+    hasCharacter: true,
+    cardKey,
+    charName,
+    riskLevel,
+    hasHighRisk: highCount > 0,
+    hasMediumRisk: mediumCount > 0,
+    thAllowStreaming,
+    items,
+    recommendations,
+    regexRisks,
+    scriptRisks,
+    stats: {
+      regexTotal: Array.isArray(rawRegex) ? rawRegex.length : 0,
+      scriptTotal: scripts.length,
+      altGreetings: Array.isArray(charObj.data?.alternate_greetings) ? charObj.data.alternate_greetings.length : 0,
+      bookEntries: Array.isArray(charObj.data?.character_book?.entries) ? charObj.data.character_book.entries.length : 0,
+    },
+  };
+}
+
+export function createCharacterPreflightController({
+  settingsStore,
+  getVListEnabled = () => false,
+  setVListEnabled = null,
+  getRegexShieldEnabled = () => false,
+  setRegexShieldEnabled = null,
+  onOpenRadar = null,
+  escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+  win = window,
+  doc = document,
+} = {}) {
+  const WIN = win;
+  const DOC = doc;
+  const STORAGE_KEY = "freesia-turbo-01-opt-char-preflight";
+  const DISMISS_SESSION_KEY = "freesia-turbo-01-preflight-dismissed";
+  const MODAL_ID = "freesia-turbo-preflight-modal";
+
+  const DEFAULTS = {
+    autoWarnOnSwitch: false,
+  };
+
+  function loadPrefs() {
+    if (settingsStore) {
+      const saved = settingsStore.get("characterPreflight");
+      if (saved && typeof saved === "object") return { ...DEFAULTS, ...saved };
+    }
+    try {
+      const raw = WIN.localStorage?.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") return { ...DEFAULTS, ...parsed };
+      }
+    } catch (_) {}
+    return { ...DEFAULTS };
+  }
+
+  const prefs = loadPrefs();
+
+  function savePrefs() {
+    if (settingsStore) settingsStore.set("characterPreflight", { ...prefs });
+    try {
+      WIN.localStorage?.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    } catch (_) {}
+  }
+
+  function loadDismissedSet() {
+    try {
+      const raw = WIN.sessionStorage?.getItem(DISMISS_SESSION_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  function saveDismissedSet(set) {
+    try {
+      WIN.sessionStorage?.setItem(DISMISS_SESSION_KEY, JSON.stringify(Array.from(set).slice(-50)));
+    } catch (_) {}
+  }
+
+  const state = {
+    booted: false,
+    cleaned: false,
+    timer: null,
+    stEventUnsubs: [],
+    listeners: new Set(),
+    lastReport: null,
+    dismissed: loadDismissedSet(),
+  };
+
+  function notify() {
+    const snap = getUiSnapshot();
+    for (const fn of state.listeners) {
+      try { fn(snap); } catch (_) {}
+    }
+  }
+
+  function closePopup() {
+    try { DOC.getElementById?.(MODAL_ID)?.remove(); } catch (_) {}
+  }
+
+  function showPreflightModal(report) {
+    if (state.cleaned || !report || !report.hasCharacter || !DOC.body) return;
+    closePopup();
+
+    const overlay = DOC.createElement("div");
+    overlay.id = MODAL_ID;
+    overlay.style.cssText = [
+      "position:fixed", "inset:0", "z-index:10080",
+      "background:rgba(0,0,0,0.52)",
+      "display:flex", "align-items:center", "justify-content:center",
+      "padding:14px", "box-sizing:border-box",
+    ].join(";");
+
+    const needVList = !getVListEnabled() && report.regexRisks.some((r) => r.heavyHtml);
+    const needRegexShield = !getRegexShieldEnabled() && report.regexRisks.some((r) => r.redos);
+    const highBadge = report.hasHighRisk ? "高危性能黑洞预警" : "中度负载体检提示";
+
+    overlay.innerHTML = `
+      <div style="width:min(520px,100%);max-height:85vh;display:flex;flex-direction:column;border-radius:14px;border:1px solid var(--SmartThemeQuoteColor,#4a76a8);background:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);color:var(--SmartThemeBodyColor,#f4f4f5);box-shadow:0 12px 36px rgba(0,0,0,.48);font-family:var(--mainFontFamily,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);font-size:13px;line-height:1.5;overflow:hidden;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 14px;border-bottom:1px solid rgba(127,127,127,.22);font-weight:700;">
+          <span>🚨 ${escHtml(highBadge)} · 角色「${escHtml(report.charName)}」</span>
+          <button type="button" class="ft-pf-close" style="background:none;border:0;color:inherit;cursor:pointer;font-size:16px;line-height:1;padding:2px 6px;" title="关闭">✕</button>
+        </div>
+        <div style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:9px;">
+          <div style="font-size:12.5px;opacity:.92;">
+            加速侠刚对当前角色卡的配套正则（${report.stats.regexTotal} 条）与角色脚本（${report.stats.scriptTotal} 个）完成了快速体检，发现以下可能导致掉帧、内存暴涨或浏览器崩溃重启的项目：
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${report.items.map((it) => `
+              <div style="padding:7px 9px;border-radius:9px;background:rgba(127,127,127,.12);border-left:3px solid ${it.level === "high" ? "#ef4444" : "#f59e0b"};">
+                <div style="font-weight:700;font-size:12.5px;">${it.level === "high" ? "🔴" : "🟡"} ${escHtml(it.title)}</div>
+                ${it.tags.length ? `<div style="font-size:11.5px;opacity:.85;margin-top:2px;">特征：${escHtml(it.tags.join(" · "))}</div>` : ""}
+                <div style="font-size:12px;opacity:.88;margin-top:2px;">${escHtml(it.detail)}</div>
+              </div>
+            `).join("")}
+          </div>
+          ${report.recommendations.length ? `
+            <div style="padding:8px 10px;border-radius:9px;background:rgba(127,127,127,.10);font-size:12px;">
+              <div style="font-weight:700;margin-bottom:4px;">🛡️ 加速侠护航建议：</div>
+              ${report.recommendations.map((tip) => `<div style="margin-top:2px;">• ${escHtml(tip)}</div>`).join("")}
+            </div>
+          ` : ""}
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px;border-top:1px solid rgba(127,127,127,.22);">
+          ${needVList && typeof setVListEnabled === "function" ? `<button type="button" class="ft-pf-vlist" style="flex:1;min-width:140px;padding:7px 10px;border-radius:9px;border:0;cursor:pointer;font-weight:600;background:var(--SmartThemeQuoteColor,#4a76a8);color:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);">🧬 一键开启 DOM 虚拟化</button>` : ""}
+          ${needRegexShield && typeof setRegexShieldEnabled === "function" ? `<button type="button" class="ft-pf-regex" style="flex:1;min-width:140px;padding:7px 10px;border-radius:9px;border:0;cursor:pointer;font-weight:600;background:var(--SmartThemeQuoteColor,#4a76a8);color:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);">🛡️ 开启正则防卡死盾</button>` : ""}
+          ${typeof onOpenRadar === "function" ? `<button type="button" class="ft-pf-radar" style="padding:7px 10px;border-radius:9px;border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;cursor:pointer;font-size:12px;">🔍 打开黑洞雷达</button>` : ""}
+          <button type="button" class="ft-pf-dismiss" style="padding:7px 10px;border-radius:9px;border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;cursor:pointer;font-size:12px;">本卡本次不再提醒</button>
+          <button type="button" class="ft-pf-ok" style="padding:7px 12px;border-radius:9px;border:1px solid rgba(127,127,127,.35);background:rgba(127,127,127,.22);color:inherit;cursor:pointer;font-weight:600;font-size:12px;">知道了</button>
+        </div>
+      </div>
+    `;
+
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) closePopup();
+    });
+    overlay.querySelector(".ft-pf-close")?.addEventListener("click", closePopup);
+    overlay.querySelector(".ft-pf-ok")?.addEventListener("click", closePopup);
+    overlay.querySelector(".ft-pf-dismiss")?.addEventListener("click", () => {
+      if (report.cardKey) {
+        state.dismissed.add(report.cardKey);
+        saveDismissedSet(state.dismissed);
+      }
+      closePopup();
+    });
+    overlay.querySelector(".ft-pf-vlist")?.addEventListener("click", () => {
+      setVListEnabled?.(true);
+      closePopup();
+      notify();
+    });
+    overlay.querySelector(".ft-pf-regex")?.addEventListener("click", () => {
+      setRegexShieldEnabled?.(true);
+      closePopup();
+      notify();
+    });
+    overlay.querySelector(".ft-pf-radar")?.addEventListener("click", () => {
+      closePopup();
+      onOpenRadar?.();
+    });
+
+    DOC.body.appendChild(overlay);
+  }
+
+  function scanCurrentCharacter({ showPopup = false, resolvedRemoteMap = null, respectDismissed = false } = {}) {
+    const ctx = getSTContext(WIN);
+    const report = inspectCharacterCardBundle(ctx, {
+      resolvedRemoteMap,
+      vListEnabled: Boolean(getVListEnabled()),
+      regexShieldEnabled: Boolean(getRegexShieldEnabled()),
+    });
+    state.lastReport = report;
+    notify();
+
+    if (
+      showPopup &&
+      report.hasCharacter &&
+      report.hasHighRisk &&
+      (!respectDismissed || !state.dismissed.has(report.cardKey))
+    ) {
+      showPreflightModal(report);
+    }
+    return report;
+  }
+
+  function clearTimer() {
+    if (state.timer !== null) {
+      WIN.clearTimeout?.(state.timer);
+      state.timer = null;
+    }
+  }
+
+  function scheduleSwitchScan() {
+    if (state.cleaned || !prefs.autoWarnOnSwitch) return;
+    clearTimer();
+    state.timer = WIN.setTimeout(() => {
+      state.timer = null;
+      if (state.cleaned || !prefs.autoWarnOnSwitch) return;
+      scanCurrentCharacter({ showPopup: true, respectDismissed: true });
+    }, 260);
+  }
+
+  function bindSTEvents() {
+    unbindSTEvents();
+    const ctx = getSTContext(WIN);
+    const es = ctx?.eventSource;
+    const et = ctx?.event_types || ctx?.eventTypes || {};
+    if (!es || typeof es.on !== "function") return;
+    const ev = et.CHAT_CHANGED || "chat_id_changed";
+    const onChatChanged = () => {
+      if (state.cleaned || !prefs.autoWarnOnSwitch) return;
+      scheduleSwitchScan();
+    };
+    const unsub = es.on(ev, onChatChanged);
+    state.stEventUnsubs.push([ev, onChatChanged, unsub]);
+  }
+
+  function unbindSTEvents() {
+    const ctx = getSTContext(WIN);
+    const es = ctx?.eventSource;
+    const off = es?.removeListener || es?.off;
+    for (const [ev, fn, unsub] of state.stEventUnsubs) {
+      if (typeof unsub === "function") {
+        try { unsub(); } catch (_) {}
+      } else if (es && typeof off === "function") {
+        try { off.call(es, ev, fn); } catch (_) {}
+      }
+    }
+    state.stEventUnsubs = [];
+  }
+
+  function boot() {
+    if (state.booted) return;
+    state.booted = true;
+    state.cleaned = false;
+    bindSTEvents();
+  }
+
+  function destroy() {
+    if (state.cleaned) return;
+    state.cleaned = true;
+    state.booted = false;
+    clearTimer();
+    unbindSTEvents();
+    closePopup();
+    state.listeners.clear();
+  }
+
+  function setPref(key, value) {
+    if (!(key in DEFAULTS)) return;
+    const next = Boolean(value);
+    prefs[key] = next;
+    savePrefs();
+    if (key === "autoWarnOnSwitch" && next) {
+      scheduleSwitchScan();
+    } else if (!next) {
+      clearTimer();
+      closePopup();
+    }
+    notify();
+  }
+
+  function getUiSnapshot() {
+    return {
+      prefs: { ...prefs },
+      lastReport: state.lastReport,
+    };
+  }
+
+  function subscribe(fn) {
+    if (typeof fn !== "function") return () => {};
+    state.listeners.add(fn);
+    return () => state.listeners.delete(fn);
+  }
+
+  function isOwnListener(fn) {
+    return state.stEventUnsubs.some((x) => x[1] === fn);
+  }
+
+  return {
+    boot,
+    destroy,
+    prefs,
+    setPref,
+    scanCurrentCharacter,
+    showPreflightModal,
+    closePopup,
+    getUiSnapshot,
+    subscribe,
+    isOwnListener,
+  };
+}
