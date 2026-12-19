@@ -263,3 +263,43 @@ test("inspectCharacterCardBundle and preflight controller warn on high-risk card
   ctrl.destroy();
   assert.equal(listeners.get("chat_id_changed")?.size || 0, 0);
 });
+
+test("detectRegexPatternReDoS and inspectRegexEntryRisk do not false-positive on Friedl unrolled loops or line-comment loops", () => {
+  // Friedl unrolled loops (no nested backtracking): <Options>, <Memo>
+  const friedlOptions = "/<Options>([^<]*(?:<(?!\\/?Options>)[^<]*)*)<\\/Options>/s";
+  const friedlMemo =
+    "/<Memo>\\s*(?:past:([^p]*(?:p(?!resent:)[^p]*)*))?\\s*(?:present:([^t]*(?:t(?!odo:)[^t]*)*))?\\s*(?:todo:([^<]*(?:<(?!\\/?Memo>)[^<]*)*))?\\s*<\\/Memo>[ \\t\\r\\n]*(?:(?:#[^\\r\\n]*\\r?\\n[ \\t\\r\\n]*)*)/i";
+
+  // Deterministic line-comment loop + negated line classes (> 350 chars)
+  const lineCommentLong =
+    "/(?:<Erotic_Status>\\s*(?:#[^\\r\\n]*\\r?\\n[ \\t\\r\\n]*)*阶段[：:]([^\\r\\n]*)(?:\\r?\\n[ \\t\\r\\n]*(?:#[^\\r\\n]*\\r?\\n[ \\t\\r\\n]*)*掌控[：:]([^\\r\\n]*))?(?:\\r?\\n[ \\t\\r\\n]*(?:#[^\\r\\n]*\\r?\\n[ \\t\\r\\n]*)*性奋[：:]([^\\r\\n]*))?(?:\\r?\\n[ \\t\\r\\n]*(?:#[^\\r\\n]*\\r?\\n[ \\t\\r\\n]*)*体征[：:]([^\\r\\n]*))?(?:\\r?\\n[ \\t\\r\\n]*(?:#[^\\r\\n]*\\r?\\n[ \\t\\r\\n]*)*体位[：:]([^\\r\\n]*))?\\s*<\\/Erotic_Status>)/i";
+
+  assert.equal(detectRegexPatternReDoS(friedlOptions), null);
+  assert.equal(detectRegexPatternReDoS(friedlMemo), null);
+  assert.equal(detectRegexPatternReDoS(lineCommentLong), null);
+
+  for (const pat of [friedlOptions, friedlMemo, lineCommentLong]) {
+    const risk = inspectRegexEntryRisk(
+      {
+        scriptName: "安全模板正则",
+        disabled: false,
+        promptOnly: false,
+        runOnEdit: true,
+        findRegex: pat,
+        replaceString: "<style>.card{color:#222}</style><div>$1</div>".padEnd(11000, " "),
+      },
+      "全局正则",
+      0
+    );
+    assert.equal(risk.redos, null);
+    assert.equal(risk.riskLevel, "none");
+  }
+
+  // Real ReDoS patterns must still be flagged
+  assert.ok(detectRegexPatternReDoS("(a+)+"));
+  assert.ok(detectRegexPatternReDoS("(?:a[^b]*)*"));
+  assert.equal(
+    detectRegexPatternReDoS("<bgm>当前bgm[：:].*?(.+?)\\s*[-–—]\\s*(.+?)<\\/bgm>")?.kind,
+    "adjacent_wildcards"
+  );
+});

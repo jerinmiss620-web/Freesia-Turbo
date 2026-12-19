@@ -1,6 +1,757 @@
 // Freesia Turbo · modules/regex-shield.js (v1.0.0)
 // 正则防卡死与加速盾：AST 字面量快筛 + 纯函数跨度 LRU 缓存 + 内置 PikeVM 线性引擎 + Rust WASM 热插拔 + Worker 隔离排毒 + 批量防烧心开关
 
+/* ══════════════════════════════════════════════════════════════════
+   § 1. 正则 AST 解析器 + 必填字面量推导 + ReDoS 静态高危识别
+   - 严格保真：绝不产生字面量漏判（False Negative），遇到未识别语法自动标记 vmSupported=false
+══════════════════════════════════════════════════════════════════ */
+
+function isWordCode(c) {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+}
+
+function isSpaceCode(c) {
+  return (
+    c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12 ||
+    c === 0x00a0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff
+  );
+}
+
+function isLineTermCode(c) {
+  return c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
+}
+
+function parseRegexAST(source, flags) {
+  const src = String(source || "");
+  const len = src.length;
+  let pos = 0;
+  let groupCount = 0;
+  const namedGroups = Object.create(null);
+  let hasLookaround = false;
+  let hasBackref = false;
+  let vmSupported = true;
+
+  function peek() { return pos < len ? src[pos] : ""; }
+
+  function readHex(digits) {
+    if (pos + digits > len) return null;
+    const sub = src.slice(pos, pos + digits);
+    if (!/^[0-9a-fA-F]+$/.test(sub)) return null;
+    pos += digits;
+    return parseInt(sub, 16);
+  }
+
+  function parseEscape(inClass) {
+    if (pos >= len) { vmSupported = false; return { type: "char", value: "\\" }; }
+    const ch = src[pos++];
+    switch (ch) {
+      case "n": return { type: "char", value: "\n" };
+      case "r": return { type: "char", value: "\r" };
+      case "t": return { type: "char", value: "\t" };
+      case "f": return { type: "char", value: "\f" };
+      case "v": return { type: "char", value: "\v" };
+      case "0": return { type: "char", value: "\0" };
+      case "d": return { type: "builtin", kind: "d" };
+      case "D": return { type: "builtin", kind: "D" };
+      case "w": return { type: "builtin", kind: "w" };
+      case "W": return { type: "builtin", kind: "W" };
+      case "s": return { type: "builtin", kind: "s" };
+      case "S": return { type: "builtin", kind: "S" };
+      case "b":
+        return inClass ? { type: "char", value: "\b" } : { type: "anchor", kind: "b" };
+      case "B":
+        if (inClass) return { type: "char", value: "B" };
+        return { type: "anchor", kind: "B" };
+      case "x": {
+        const code = readHex(2);
+        if (code !== null) return { type: "char", value: String.fromCharCode(code) };
+        return { type: "char", value: "x" };
+      }
+      case "u": {
+        if (src[pos] === "{") {
+          const closeIdx = src.indexOf("}", pos + 1);
+          if (closeIdx !== -1) {
+            const hex = src.slice(pos + 1, closeIdx);
+            if (/^[0-9a-fA-F]+$/.test(hex)) {
+              pos = closeIdx + 1;
+              const cp = parseInt(hex, 16);
+              if (cp > 0xffff) vmSupported = false;
+              try { return { type: "char", value: String.fromCodePoint(cp) }; }
+              catch (_) { vmSupported = false; return { type: "char", value: "u" }; }
+            }
+          }
+        }
+        const code = readHex(4);
+        if (code !== null) return { type: "char", value: String.fromCharCode(code) };
+        return { type: "char", value: "u" };
+      }
+      case "p":
+      case "P": {
+        vmSupported = false;
+        if (src[pos] === "{") {
+          const end = src.indexOf("}", pos + 1);
+          if (end !== -1) pos = end + 1;
+        }
+        return { type: "unknown" };
+      }
+      case "k": {
+        if (!inClass && src[pos] === "<") {
+          const end = src.indexOf(">", pos + 1);
+          if (end !== -1) {
+            pos = end + 1;
+            hasBackref = true;
+            vmSupported = false;
+            return { type: "backref" };
+          }
+        }
+        return { type: "char", value: "k" };
+      }
+      default: {
+        if (!inClass && ch >= "1" && ch <= "9") {
+          while (pos < len && src[pos] >= "0" && src[pos] <= "9") pos++;
+          hasBackref = true;
+          vmSupported = false;
+          return { type: "backref" };
+        }
+        return { type: "char", value: ch };
+      }
+    }
+  }
+
+  function parseCharClass() {
+    pos++; // skip '['
+    let negated = false;
+    if (peek() === "^") { negated = true; pos++; }
+    const parts = [];
+    let isAll = false;
+    const seenBuiltins = new Set();
+
+    while (pos < len && src[pos] !== "]") {
+      let item;
+      if (src[pos] === "\\") {
+        pos++;
+        item = parseEscape(true);
+      } else {
+        item = { type: "char", value: src[pos++] };
+      }
+
+      if (item.type === "char" && pos + 1 < len && src[pos] === "-" && src[pos + 1] !== "]") {
+        pos++; // skip '-'
+        let endItem;
+        if (src[pos] === "\\") {
+          pos++;
+          endItem = parseEscape(true);
+        } else {
+          endItem = { type: "char", value: src[pos++] };
+        }
+        if (endItem.type === "char") {
+          parts.push({ type: "range", from: item.value.charCodeAt(0), to: endItem.value.charCodeAt(0) });
+        } else {
+          parts.push(item, { type: "char", value: "-" }, endItem);
+        }
+      } else {
+        if (item.type === "builtin") seenBuiltins.add(item.kind);
+        parts.push(item);
+      }
+    }
+    if (pos < len && src[pos] === "]") pos++;
+
+    if (
+      !negated &&
+      ((seenBuiltins.has("s") && seenBuiltins.has("S")) ||
+        (seenBuiltins.has("d") && seenBuiltins.has("D")) ||
+        (seenBuiltins.has("w") && seenBuiltins.has("W")))
+    ) {
+      isAll = true;
+    }
+
+    return { type: "class", negated, parts, isAll };
+  }
+
+  function parseQuantifier(atom) {
+    if (pos >= len) return atom;
+    const ch = src[pos];
+    let min = null;
+    let max = null;
+    if (ch === "*") { min = 0; max = Infinity; pos++; }
+    else if (ch === "+") { min = 1; max = Infinity; pos++; }
+    else if (ch === "?") { min = 0; max = 1; pos++; }
+    else if (ch === "{") {
+      const saved = pos;
+      pos++;
+      let sMin = "";
+      while (pos < len && src[pos] >= "0" && src[pos] <= "9") sMin += src[pos++];
+      if (sMin.length > 0) {
+        if (src[pos] === "}") {
+          pos++;
+          min = Number(sMin);
+          max = min;
+        } else if (src[pos] === ",") {
+          pos++;
+          let sMax = "";
+          while (pos < len && src[pos] >= "0" && src[pos] <= "9") sMax += src[pos++];
+          if (src[pos] === "}") {
+            pos++;
+            min = Number(sMin);
+            max = sMax.length > 0 ? Number(sMax) : Infinity;
+          } else {
+            pos = saved;
+          }
+        } else {
+          pos = saved;
+        }
+      } else {
+        pos = saved;
+      }
+    }
+    if (min === null) return atom;
+    let lazy = false;
+    if (pos < len && src[pos] === "?") {
+      lazy = true;
+      pos++;
+    }
+    if (min > 80 || (Number.isFinite(max) && max > 80)) {
+      vmSupported = false;
+    }
+    return { type: "quant", child: atom, min, max, lazy };
+  }
+
+  function parseAtom() {
+    const ch = src[pos];
+    if (ch === "(") {
+      pos++;
+      let kind = "capture";
+      let gIdx = 0;
+      let gName = "";
+      if (src[pos] === "?") {
+        pos++;
+        if (src[pos] === ":") {
+          pos++;
+          kind = "noncapture";
+        } else if (src[pos] === "=") {
+          pos++;
+          kind = "posLookahead";
+          hasLookaround = true;
+          vmSupported = false;
+        } else if (src[pos] === "!") {
+          pos++;
+          kind = "negLookahead";
+          hasLookaround = true;
+          vmSupported = false;
+        } else if (src[pos] === "<") {
+          pos++;
+          if (src[pos] === "=") {
+            pos++;
+            kind = "posLookbehind";
+            hasLookaround = true;
+            vmSupported = false;
+          } else if (src[pos] === "!") {
+            pos++;
+            kind = "negLookbehind";
+            hasLookaround = true;
+            vmSupported = false;
+          } else {
+            const end = src.indexOf(">", pos);
+            if (end !== -1) {
+              gName = src.slice(pos, end);
+              pos = end + 1;
+              kind = "named";
+              gIdx = ++groupCount;
+              namedGroups[gName] = gIdx;
+            } else {
+              vmSupported = false;
+            }
+          }
+        } else {
+          // inline modifiers (?i:...) etc.
+          vmSupported = false;
+          while (pos < len && src[pos] !== ":" && src[pos] !== ")") pos++;
+          if (src[pos] === ":") pos++;
+          kind = "noncapture";
+        }
+      } else {
+        gIdx = ++groupCount;
+      }
+      const body = parseAlt();
+      if (pos < len && src[pos] === ")") pos++;
+      return { type: "group", kind, index: gIdx, name: gName, child: body };
+    }
+    if (ch === "[") return parseCharClass();
+    if (ch === ".") { pos++; return { type: "any" }; }
+    if (ch === "^") { pos++; return { type: "anchor", kind: "^" }; }
+    if (ch === "$") { pos++; return { type: "anchor", kind: "$" }; }
+    if (ch === "\\") { pos++; return parseEscape(false); }
+    pos++;
+    return { type: "char", value: ch };
+  }
+
+  function parseSeq() {
+    const items = [];
+    while (pos < len && src[pos] !== ")" && src[pos] !== "|") {
+      let atom = parseAtom();
+      if (atom.type !== "anchor") {
+        atom = parseQuantifier(atom);
+      }
+      items.push(atom);
+    }
+    if (items.length === 1) return items[0];
+    return { type: "seq", items };
+  }
+
+  function parseAlt() {
+    const branches = [parseSeq()];
+    while (pos < len && src[pos] === "|") {
+      pos++;
+      branches.push(parseSeq());
+    }
+    if (branches.length === 1) return branches[0];
+    return { type: "alt", branches };
+  }
+
+  const root = parseAlt();
+  if (flags.includes("u") && /[\uD800-\uDFFF]/.test(src)) {
+    vmSupported = false;
+  }
+  return {
+    root,
+    groupCount,
+    namedGroups,
+    hasLookaround,
+    hasBackref,
+    vmSupported,
+  };
+}
+
+/* ── 必填字面量快筛推导（100% 数学保真：绝不漏匹配） ── */
+
+function extractRequiredLiterals(ast, ignoreCase) {
+  const fold = (s) => (ignoreCase ? s.toLowerCase() : s);
+
+  function walk(node) {
+    if (!node) return [];
+    switch (node.type) {
+      case "char":
+        return [[fold(node.value)]];
+      case "seq": {
+        const clauses = [];
+        let buf = "";
+        const flush = () => {
+          if (buf.length > 0) {
+            clauses.push([fold(buf)]);
+            buf = "";
+          }
+        };
+        for (let i = 0; i < node.items.length; i++) {
+          const it = node.items[i];
+          if (it.type === "char") {
+            buf += it.value;
+          } else {
+            flush();
+            const sub = walk(it);
+            for (let j = 0; j < sub.length; j++) clauses.push(sub[j]);
+          }
+        }
+        flush();
+        return clauses;
+      }
+      case "group": {
+        if (node.kind === "capture" || node.kind === "noncapture" || node.kind === "named") {
+          return walk(node.child);
+        }
+        return [];
+      }
+      case "quant": {
+        if (node.min >= 1) return walk(node.child);
+        return [];
+      }
+      case "alt": {
+        if (!node.branches.length || node.branches.length > 8) return [];
+        const alts = [];
+        for (let i = 0; i < node.branches.length; i++) {
+          const bClauses = walk(node.branches[i]);
+          // Find strongest single-literal clause in this branch
+          let best = "";
+          for (let j = 0; j < bClauses.length; j++) {
+            if (bClauses[j].length === 1 && bClauses[j][0].length > best.length) {
+              best = bClauses[j][0];
+            }
+          }
+          if (!best) return [];
+          if (!alts.includes(best)) alts.push(best);
+        }
+        return alts.length > 0 ? [alts] : [];
+      }
+      default:
+        return [];
+    }
+  }
+
+  const raw = walk(ast.root);
+  const keep = [];
+  const seen = new Set();
+  for (let i = 0; i < raw.length; i++) {
+    const clause = raw[i].filter(Boolean);
+    if (clause.length === 0) continue;
+    const minLen = clause.reduce((m, s) => Math.min(m, s.length), Infinity);
+    // 保留长度 >= 2 的锚点，或高区分度结构界定符（如 < > ` { } [ ]）
+    const isStrongSingle =
+      minLen === 1 && clause.length === 1 && /^[<>`{}\[\]【】「」《》]$/.test(clause[0]);
+    if (minLen < 2 && !isStrongSingle) continue;
+    const sig = clause.join("\u0001");
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    keep.push(clause);
+  }
+
+  // 把最稀缺/最长的字面量排最前，同时优先放末尾闭合标签（极适合流式未闭合场景）
+  keep.sort((a, b) => {
+    const aClose = a.some((s) => s.includes("</") || s.startsWith("```")) ? 1 : 0;
+    const bClose = b.some((s) => s.includes("</") || s.startsWith("```")) ? 1 : 0;
+    if (aClose !== bClose) return bClose - aClose;
+    const aMin = a.reduce((m, s) => Math.min(m, s.length), Infinity);
+    const bMin = b.reduce((m, s) => Math.min(m, s.length), Infinity);
+    return bMin - aMin;
+  });
+
+  return keep.slice(0, 8);
+}
+
+function passesLiteralPrefilter(clauses, inputStr, ignoreCase) {
+  if (!clauses || clauses.length === 0) return true;
+  const hay = ignoreCase ? inputStr.toLowerCase() : inputStr;
+  for (let i = 0; i < clauses.length; i++) {
+    const alts = clauses[i];
+    if (alts.length === 1) {
+      if (hay.indexOf(alts[0]) === -1) return false;
+    } else {
+      let hit = false;
+      for (let j = 0; j < alts.length; j++) {
+        if (hay.indexOf(alts[j]) !== -1) { hit = true; break; }
+      }
+      if (!hit) return false;
+    }
+  }
+  return true;
+}
+
+/* ── 静态 ReDoS 灾难性回溯识别器 ── */
+
+function isWhitespaceOnlyClass(node) {
+  if (!node || node.type !== "class" || node.negated || node.isAll || node.parts.length === 0) return false;
+  return node.parts.every(
+    (p) => p.type === "char" && (p.value === " " || p.value === "\t" || p.value === "\r" || p.value === "\n")
+  );
+}
+
+function isWildcardAtom(node) {
+  if (!node) return false;
+  if (node.type === "any") return true;
+  if (node.type === "class") {
+    if (isWhitespaceOnlyClass(node)) return false;
+    return Boolean(node.isAll || node.negated || node.parts.length >= 2);
+  }
+  if (node.type === "builtin") return node.kind !== "s";
+  if (node.type === "group") return isWildcardAtom(node.child);
+  return false;
+}
+
+function collectLeadingDisjointTriggerChars(node) {
+  if (!node) return null;
+  if (node.type === "char") return [node.value];
+  if (node.type === "group") {
+    if (node.kind === "posLookahead" || node.kind === "negLookahead" ||
+        node.kind === "posLookbehind" || node.kind === "negLookbehind") return null;
+    return collectLeadingDisjointTriggerChars(node.child);
+  }
+  if (node.type === "seq") {
+    for (const item of node.items) {
+      if (!item) continue;
+      if (item.type === "anchor") continue;
+      return collectLeadingDisjointTriggerChars(item);
+    }
+    return null;
+  }
+  if (node.type === "alt") {
+    const chars = [];
+    for (const br of node.branches) {
+      const sub = collectLeadingDisjointTriggerChars(br);
+      if (!sub || sub.length === 0) return null;
+      for (const ch of sub) chars.push(ch);
+    }
+    return Array.from(new Set(chars));
+  }
+  return null;
+}
+
+function classExcludesAllTriggers(clsNode, triggerSet) {
+  if (!clsNode || clsNode.type !== "class" || clsNode.isAll) return false;
+  if (clsNode.negated) {
+    const excluded = new Set();
+    for (const p of clsNode.parts) {
+      if (p.type === "char") excluded.add(p.value);
+    }
+    for (const t of triggerSet) {
+      if (!excluded.has(t)) return false;
+    }
+    return true;
+  }
+  // 非否定字符类（如 [ \t\r\n]）：不能包含任何 trigger 字符
+  for (const p of clsNode.parts) {
+    if (p.type === "char" && triggerSet.has(p.value)) return false;
+    if (p.type === "range") {
+      for (const t of triggerSet) {
+        const code = t.charCodeAt(0);
+        if (code >= p.from && code <= p.to) return false;
+      }
+    }
+    if (p.type === "builtin") return false;
+  }
+  return true;
+}
+
+/**
+ * 识别经典 Friedl「展开循环」与行首定界注释循环（确定性 O(n)，无指数回溯分支）：
+ *   1) (?:<(?!\/?Options>)[^<]*)* / (?:(?:p(?!resent:)|<(?!\/?Memo>))[^p<]*)*
+ *   2) (?:#[^\r\n]*\r?\n[ \t\r\n]*)*
+ */
+function isSafeUnrolledLoopGroup(quantNode) {
+  if (!quantNode || quantNode.type !== "quant" || quantNode.child?.type !== "group") return false;
+  const inner = quantNode.child.child;
+  if (!inner || inner.type !== "seq" || inner.items.length < 2) return false;
+
+  const triggers = collectLeadingDisjointTriggerChars(inner.items[0]);
+  if (!triggers || triggers.length === 0) return false;
+  const triggerSet = new Set(triggers);
+
+  // 校验触发首字符与循环尾段互斥，且内部无其他复杂嵌套量词或万能通配
+  let allDisjoint = true;
+  let sawLineBreak = false;
+  let sawLineBodyQuant = false;
+  let hasDisallowed = false;
+
+  function checkTail(node) {
+    if (!node || hasDisallowed) return;
+    switch (node.type) {
+      case "anchor":
+        return;
+      case "char":
+        if (node.value === "\n") sawLineBreak = true;
+        return;
+      case "any":
+      case "builtin":
+      case "backref":
+      case "unknown":
+        hasDisallowed = true;
+        return;
+      case "class":
+        if (!classExcludesAllTriggers(node, triggerSet)) allDisjoint = false;
+        return;
+      case "group":
+        if (node.kind === "posLookahead" || node.kind === "negLookahead" ||
+            node.kind === "posLookbehind" || node.kind === "negLookbehind") return;
+        checkTail(node.child);
+        return;
+      case "seq":
+        for (const it of node.items) checkTail(it);
+        return;
+      case "alt":
+        for (const br of node.branches) checkTail(br);
+        return;
+      case "quant": {
+        const ch = node.child;
+        if (ch.type === "char") {
+          if (Number.isFinite(node.max) && node.max <= 1) return;
+          if (!triggerSet.has(ch.value)) return;
+          hasDisallowed = true;
+          return;
+        }
+        if (ch.type === "class") {
+          if (classExcludesAllTriggers(ch, triggerSet)) return;
+          // 允许单条定界行注释体 [^\r\n]* 後接 \n
+          if (
+            !sawLineBodyQuant &&
+            ch.negated &&
+            !ch.isAll &&
+            ch.parts.some((p) => p.type === "char" && p.value === "\n") &&
+            ch.parts.some((p) => p.type === "char" && p.value === "\r")
+          ) {
+            sawLineBodyQuant = true;
+            allDisjoint = false;
+            return;
+          }
+          hasDisallowed = true;
+          return;
+        }
+        hasDisallowed = true;
+        return;
+      }
+      default:
+        hasDisallowed = true;
+    }
+  }
+
+  for (let i = 1; i < inner.items.length; i++) {
+    checkTail(inner.items[i]);
+    if (hasDisallowed) return false;
+  }
+
+  if (allDisjoint) return true;
+  // 行首非空白字符 + 单行 [^\r\n]* + \n + 尾部纯空白
+  const nonWsTriggers = triggers.every((t) => t !== " " && t !== "\t" && t !== "\r" && t !== "\n");
+  return Boolean(nonWsTriggers && sawLineBodyQuant && sawLineBreak);
+}
+
+function canMatchEmpty(node) {
+  if (!node) return true;
+  switch (node.type) {
+    case "anchor": return true;
+    case "char":
+    case "any":
+    case "class":
+    case "builtin": return false;
+    case "quant": return node.min === 0 || canMatchEmpty(node.child);
+    case "group":
+      if (node.kind === "posLookahead" || node.kind === "negLookahead" ||
+          node.kind === "posLookbehind" || node.kind === "negLookbehind") return true;
+      return canMatchEmpty(node.child);
+    case "seq": return node.items.every(canMatchEmpty);
+    case "alt": return node.branches.some(canMatchEmpty);
+    default: return true;
+  }
+}
+
+function analyzeReDoSHazard(ast, source) {
+  const reasons = [];
+
+  function walk(node, inQuant) {
+    if (!node) return;
+    if (node.type === "quant") {
+      const unbounded = !Number.isFinite(node.max) || (node.max - node.min >= 4);
+      const repeating = !Number.isFinite(node.max) || (node.max - node.min >= 2);
+      if (!inQuant && unbounded && isSafeUnrolledLoopGroup(node)) {
+        return;
+      }
+      if (inQuant && unbounded) {
+        if (!reasons.includes("嵌套量词(指数级回溯风险)")) {
+          reasons.push("嵌套量词(指数级回溯风险)");
+        }
+      }
+      if (unbounded && canMatchEmpty(node.child)) {
+        if (!reasons.includes("可空子表达式被无限重复")) {
+          reasons.push("可空子表达式被无限重复");
+        }
+      }
+      if (repeating && node.child?.type === "group" && node.child.child?.type === "alt") {
+        const branches = node.child.child.branches;
+        const wildCnt = branches.filter((b) => isWildcardAtom(b) || b.type === "quant").length;
+        if (wildCnt >= 1 && branches.length >= 2) {
+          if (!reasons.includes("重复分支含通配/重叠匹配")) {
+            reasons.push("重复分支含通配/重叠匹配");
+          }
+        }
+      }
+      walk(node.child, inQuant || repeating);
+      return;
+    }
+    if (node.type === "seq") {
+      let wildQuants = 0;
+      let adjacentWild = false;
+      let prevWasWildQuant = false;
+      for (let i = 0; i < node.items.length; i++) {
+        const it = node.items[i];
+        const isWQ =
+          it.type === "quant" &&
+          !Number.isFinite(it.max) &&
+          isWildcardAtom(it.child);
+        if (isWQ) {
+          wildQuants += 1;
+          if (prevWasWildQuant) adjacentWild = true;
+        }
+        prevWasWildQuant = isWQ;
+        walk(it, inQuant);
+      }
+      if (adjacentWild && !reasons.includes("相邻无限通配符(多项式爆炸)")) {
+        reasons.push("相邻无限通配符(多项式爆炸)");
+      } else if (wildQuants >= 3 && !reasons.includes(`多段无限通配(${wildQuants}处)`)) {
+        reasons.push(`多段无限通配(${wildQuants}处)`);
+      }
+      return;
+    }
+    if (node.type === "alt") {
+      for (let i = 0; i < node.branches.length; i++) walk(node.branches[i], inQuant);
+      return;
+    }
+    if (node.type === "group") {
+      walk(node.child, inQuant);
+    }
+  }
+
+  walk(ast.root, false);
+  if (
+    source.length > 420 &&
+    reasons.length === 0 &&
+    /(?:\.\*|\.\+|\[\\s\\S\][*+]|\[\\S\\s\][*+]|\[\\w\\W\][*+]|\[\\W\\w\][*+])/.test(source)
+  ) {
+    reasons.push(`超长复杂正则(${source.length}字符)`);
+  }
+  return {
+    hazardous: reasons.length > 0,
+    reasons,
+  };
+}
+
+function parseRuleRegexParts(findRegexStr) {
+  const raw = String(findRegexStr || "");
+  const m = raw.match(/^\/([\s\S]*)\/([a-z]*)$/);
+  if (m) return { source: m[1], flags: m[2] };
+  return { source: raw, flags: "g" };
+}
+
+/**
+ * Pure static ReDoS analyzer shared by Regex Shield and Character Card Preflight.
+ * Unwraps `/pattern/flags`, runs AST analysis (`analyzeReDoSHazard`), and also checks
+ * multi-wildcard chains such as `.*?(.+?)-(.+?)` where `.+?` sits inside capture groups.
+ * @param {string} findStr
+ * @returns {{ kind: string, reason: string, reasons: string[] } | null}
+ */
+export function analyzeRegexPatternReDoS(findStr) {
+  const raw = String(findStr || "");
+  if (!raw) return null;
+  const { source, flags } = parseRuleRegexParts(raw);
+  if (!source) return null;
+  try {
+    const ast = parseRegexAST(source, flags);
+    const hazard = analyzeReDoSHazard(ast, source);
+    if (hazard && hazard.hazardous) {
+      const first = hazard.reasons[0] || "高危正则回溯风险";
+      const kind = first.includes("相邻") || first.includes("多段")
+        ? "adjacent_wildcards"
+        : first.includes("超长")
+          ? "oversized"
+          : "nested_quantifier";
+      return {
+        kind,
+        reason: hazard.reasons.join("；"),
+        reasons: hazard.reasons,
+      };
+    }
+  } catch (_) {
+    // Fall through to wildcard count check if AST parsing encounters exotic syntax
+  }
+  const unanchoredWildcardHits = (
+    source.match(/(?:\.\*\??|\.\+\??|\[\\s\\S\][*+]\??|\[\\S\\s\][*+]\??)/g) || []
+  ).length;
+  if (unanchoredWildcardHits >= 3) {
+    return {
+      kind: "adjacent_wildcards",
+      reason: `多段非锚定通配 (${unanchoredWildcardHits} 处 .*?/.+? 并存，流式未闭合易高回溯)`,
+      reasons: [`多段无限通配(${unanchoredWildcardHits}处)`],
+    };
+  }
+  return null;
+}
+
 export function createRegexShield({ settingsStore, baseUrl } = {}) {
   const WIN = window;
   const DOC = document;
@@ -160,543 +911,6 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
         WIN.toastr[level](msg, title, { timeOut: 4500 });
       }
     } catch (_) {}
-  }
-
-  /* ══════════════════════════════════════════════════════════════════
-     § 1. 正则 AST 解析器 + 必填字面量推导 + ReDoS 静态高危识别
-     - 严格保真：绝不产生字面量漏判（False Negative），遇到未识别语法自动标记 vmSupported=false
-  ══════════════════════════════════════════════════════════════════ */
-
-  function isWordCode(c) {
-    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
-  }
-
-  function isSpaceCode(c) {
-    return (
-      c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12 ||
-      c === 0x00a0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) ||
-      c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff
-    );
-  }
-
-  function isLineTermCode(c) {
-    return c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
-  }
-
-  function parseRegexAST(source, flags) {
-    const src = String(source || "");
-    const len = src.length;
-    let pos = 0;
-    let groupCount = 0;
-    const namedGroups = Object.create(null);
-    let hasLookaround = false;
-    let hasBackref = false;
-    let vmSupported = true;
-
-    function peek() { return pos < len ? src[pos] : ""; }
-
-    function readHex(digits) {
-      if (pos + digits > len) return null;
-      const sub = src.slice(pos, pos + digits);
-      if (!/^[0-9a-fA-F]+$/.test(sub)) return null;
-      pos += digits;
-      return parseInt(sub, 16);
-    }
-
-    function parseEscape(inClass) {
-      if (pos >= len) { vmSupported = false; return { type: "char", value: "\\" }; }
-      const ch = src[pos++];
-      switch (ch) {
-        case "n": return { type: "char", value: "\n" };
-        case "r": return { type: "char", value: "\r" };
-        case "t": return { type: "char", value: "\t" };
-        case "f": return { type: "char", value: "\f" };
-        case "v": return { type: "char", value: "\v" };
-        case "0": return { type: "char", value: "\0" };
-        case "d": return { type: "builtin", kind: "d" };
-        case "D": return { type: "builtin", kind: "D" };
-        case "w": return { type: "builtin", kind: "w" };
-        case "W": return { type: "builtin", kind: "W" };
-        case "s": return { type: "builtin", kind: "s" };
-        case "S": return { type: "builtin", kind: "S" };
-        case "b":
-          return inClass ? { type: "char", value: "\b" } : { type: "anchor", kind: "b" };
-        case "B":
-          if (inClass) return { type: "char", value: "B" };
-          return { type: "anchor", kind: "B" };
-        case "x": {
-          const code = readHex(2);
-          if (code !== null) return { type: "char", value: String.fromCharCode(code) };
-          return { type: "char", value: "x" };
-        }
-        case "u": {
-          if (src[pos] === "{") {
-            const closeIdx = src.indexOf("}", pos + 1);
-            if (closeIdx !== -1) {
-              const hex = src.slice(pos + 1, closeIdx);
-              if (/^[0-9a-fA-F]+$/.test(hex)) {
-                pos = closeIdx + 1;
-                const cp = parseInt(hex, 16);
-                if (cp > 0xffff) vmSupported = false;
-                try { return { type: "char", value: String.fromCodePoint(cp) }; }
-                catch (_) { vmSupported = false; return { type: "char", value: "u" }; }
-              }
-            }
-          }
-          const code = readHex(4);
-          if (code !== null) return { type: "char", value: String.fromCharCode(code) };
-          return { type: "char", value: "u" };
-        }
-        case "p":
-        case "P": {
-          vmSupported = false;
-          if (src[pos] === "{") {
-            const end = src.indexOf("}", pos + 1);
-            if (end !== -1) pos = end + 1;
-          }
-          return { type: "unknown" };
-        }
-        case "k": {
-          if (!inClass && src[pos] === "<") {
-            const end = src.indexOf(">", pos + 1);
-            if (end !== -1) {
-              pos = end + 1;
-              hasBackref = true;
-              vmSupported = false;
-              return { type: "backref" };
-            }
-          }
-          return { type: "char", value: "k" };
-        }
-        default: {
-          if (!inClass && ch >= "1" && ch <= "9") {
-            while (pos < len && src[pos] >= "0" && src[pos] <= "9") pos++;
-            hasBackref = true;
-            vmSupported = false;
-            return { type: "backref" };
-          }
-          return { type: "char", value: ch };
-        }
-      }
-    }
-
-    function parseCharClass() {
-      pos++; // skip '['
-      let negated = false;
-      if (peek() === "^") { negated = true; pos++; }
-      const parts = [];
-      let isAll = false;
-      const seenBuiltins = new Set();
-
-      while (pos < len && src[pos] !== "]") {
-        let item;
-        if (src[pos] === "\\") {
-          pos++;
-          item = parseEscape(true);
-        } else {
-          item = { type: "char", value: src[pos++] };
-        }
-
-        if (item.type === "char" && pos + 1 < len && src[pos] === "-" && src[pos + 1] !== "]") {
-          pos++; // skip '-'
-          let endItem;
-          if (src[pos] === "\\") {
-            pos++;
-            endItem = parseEscape(true);
-          } else {
-            endItem = { type: "char", value: src[pos++] };
-          }
-          if (endItem.type === "char") {
-            parts.push({ type: "range", from: item.value.charCodeAt(0), to: endItem.value.charCodeAt(0) });
-          } else {
-            parts.push(item, { type: "char", value: "-" }, endItem);
-          }
-        } else {
-          if (item.type === "builtin") seenBuiltins.add(item.kind);
-          parts.push(item);
-        }
-      }
-      if (pos < len && src[pos] === "]") pos++;
-
-      if (
-        !negated &&
-        ((seenBuiltins.has("s") && seenBuiltins.has("S")) ||
-          (seenBuiltins.has("d") && seenBuiltins.has("D")) ||
-          (seenBuiltins.has("w") && seenBuiltins.has("W")))
-      ) {
-        isAll = true;
-      }
-
-      return { type: "class", negated, parts, isAll };
-    }
-
-    function parseQuantifier(atom) {
-      if (pos >= len) return atom;
-      const ch = src[pos];
-      let min = null;
-      let max = null;
-      if (ch === "*") { min = 0; max = Infinity; pos++; }
-      else if (ch === "+") { min = 1; max = Infinity; pos++; }
-      else if (ch === "?") { min = 0; max = 1; pos++; }
-      else if (ch === "{") {
-        const saved = pos;
-        pos++;
-        let sMin = "";
-        while (pos < len && src[pos] >= "0" && src[pos] <= "9") sMin += src[pos++];
-        if (sMin.length > 0) {
-          if (src[pos] === "}") {
-            pos++;
-            min = Number(sMin);
-            max = min;
-          } else if (src[pos] === ",") {
-            pos++;
-            let sMax = "";
-            while (pos < len && src[pos] >= "0" && src[pos] <= "9") sMax += src[pos++];
-            if (src[pos] === "}") {
-              pos++;
-              min = Number(sMin);
-              max = sMax.length > 0 ? Number(sMax) : Infinity;
-            } else {
-              pos = saved;
-            }
-          } else {
-            pos = saved;
-          }
-        } else {
-          pos = saved;
-        }
-      }
-      if (min === null) return atom;
-      let lazy = false;
-      if (pos < len && src[pos] === "?") {
-        lazy = true;
-        pos++;
-      }
-      if (min > 80 || (Number.isFinite(max) && max > 80)) {
-        vmSupported = false;
-      }
-      return { type: "quant", child: atom, min, max, lazy };
-    }
-
-    function parseAtom() {
-      const ch = src[pos];
-      if (ch === "(") {
-        pos++;
-        let kind = "capture";
-        let gIdx = 0;
-        let gName = "";
-        if (src[pos] === "?") {
-          pos++;
-          if (src[pos] === ":") {
-            pos++;
-            kind = "noncapture";
-          } else if (src[pos] === "=") {
-            pos++;
-            kind = "posLookahead";
-            hasLookaround = true;
-            vmSupported = false;
-          } else if (src[pos] === "!") {
-            pos++;
-            kind = "negLookahead";
-            hasLookaround = true;
-            vmSupported = false;
-          } else if (src[pos] === "<") {
-            pos++;
-            if (src[pos] === "=") {
-              pos++;
-              kind = "posLookbehind";
-              hasLookaround = true;
-              vmSupported = false;
-            } else if (src[pos] === "!") {
-              pos++;
-              kind = "negLookbehind";
-              hasLookaround = true;
-              vmSupported = false;
-            } else {
-              const end = src.indexOf(">", pos);
-              if (end !== -1) {
-                gName = src.slice(pos, end);
-                pos = end + 1;
-                kind = "named";
-                gIdx = ++groupCount;
-                namedGroups[gName] = gIdx;
-              } else {
-                vmSupported = false;
-              }
-            }
-          } else {
-            // inline modifiers (?i:...) etc.
-            vmSupported = false;
-            while (pos < len && src[pos] !== ":" && src[pos] !== ")") pos++;
-            if (src[pos] === ":") pos++;
-            kind = "noncapture";
-          }
-        } else {
-          gIdx = ++groupCount;
-        }
-        const body = parseAlt();
-        if (pos < len && src[pos] === ")") pos++;
-        return { type: "group", kind, index: gIdx, name: gName, child: body };
-      }
-      if (ch === "[") return parseCharClass();
-      if (ch === ".") { pos++; return { type: "any" }; }
-      if (ch === "^") { pos++; return { type: "anchor", kind: "^" }; }
-      if (ch === "$") { pos++; return { type: "anchor", kind: "$" }; }
-      if (ch === "\\") { pos++; return parseEscape(false); }
-      pos++;
-      return { type: "char", value: ch };
-    }
-
-    function parseSeq() {
-      const items = [];
-      while (pos < len && src[pos] !== ")" && src[pos] !== "|") {
-        let atom = parseAtom();
-        if (atom.type !== "anchor") {
-          atom = parseQuantifier(atom);
-        }
-        items.push(atom);
-      }
-      if (items.length === 1) return items[0];
-      return { type: "seq", items };
-    }
-
-    function parseAlt() {
-      const branches = [parseSeq()];
-      while (pos < len && src[pos] === "|") {
-        pos++;
-        branches.push(parseSeq());
-      }
-      if (branches.length === 1) return branches[0];
-      return { type: "alt", branches };
-    }
-
-    const root = parseAlt();
-    if (flags.includes("u") && /[\uD800-\uDFFF]/.test(src)) {
-      vmSupported = false;
-    }
-    return {
-      root,
-      groupCount,
-      namedGroups,
-      hasLookaround,
-      hasBackref,
-      vmSupported,
-    };
-  }
-
-  /* ── 必填字面量快筛推导（100% 数学保真：绝不漏匹配） ── */
-
-  function extractRequiredLiterals(ast, ignoreCase) {
-    const fold = (s) => (ignoreCase ? s.toLowerCase() : s);
-
-    function walk(node) {
-      if (!node) return [];
-      switch (node.type) {
-        case "char":
-          return [[fold(node.value)]];
-        case "seq": {
-          const clauses = [];
-          let buf = "";
-          const flush = () => {
-            if (buf.length > 0) {
-              clauses.push([fold(buf)]);
-              buf = "";
-            }
-          };
-          for (let i = 0; i < node.items.length; i++) {
-            const it = node.items[i];
-            if (it.type === "char") {
-              buf += it.value;
-            } else {
-              flush();
-              const sub = walk(it);
-              for (let j = 0; j < sub.length; j++) clauses.push(sub[j]);
-            }
-          }
-          flush();
-          return clauses;
-        }
-        case "group": {
-          if (node.kind === "capture" || node.kind === "noncapture" || node.kind === "named") {
-            return walk(node.child);
-          }
-          return [];
-        }
-        case "quant": {
-          if (node.min >= 1) return walk(node.child);
-          return [];
-        }
-        case "alt": {
-          if (!node.branches.length || node.branches.length > 8) return [];
-          const alts = [];
-          for (let i = 0; i < node.branches.length; i++) {
-            const bClauses = walk(node.branches[i]);
-            // Find strongest single-literal clause in this branch
-            let best = "";
-            for (let j = 0; j < bClauses.length; j++) {
-              if (bClauses[j].length === 1 && bClauses[j][0].length > best.length) {
-                best = bClauses[j][0];
-              }
-            }
-            if (!best) return [];
-            if (!alts.includes(best)) alts.push(best);
-          }
-          return alts.length > 0 ? [alts] : [];
-        }
-        default:
-          return [];
-      }
-    }
-
-    const raw = walk(ast.root);
-    const keep = [];
-    const seen = new Set();
-    for (let i = 0; i < raw.length; i++) {
-      const clause = raw[i].filter(Boolean);
-      if (clause.length === 0) continue;
-      const minLen = clause.reduce((m, s) => Math.min(m, s.length), Infinity);
-      // 保留长度 >= 2 的锚点，或高区分度结构界定符（如 < > ` { } [ ]）
-      const isStrongSingle =
-        minLen === 1 && clause.length === 1 && /^[<>`{}\[\]【】「」《》]$/.test(clause[0]);
-      if (minLen < 2 && !isStrongSingle) continue;
-      const sig = clause.join("\u0001");
-      if (seen.has(sig)) continue;
-      seen.add(sig);
-      keep.push(clause);
-    }
-
-    // 把最稀缺/最长的字面量排最前，同时优先放末尾闭合标签（极适合流式未闭合场景）
-    keep.sort((a, b) => {
-      const aClose = a.some((s) => s.includes("</") || s.startsWith("```")) ? 1 : 0;
-      const bClose = b.some((s) => s.includes("</") || s.startsWith("```")) ? 1 : 0;
-      if (aClose !== bClose) return bClose - aClose;
-      const aMin = a.reduce((m, s) => Math.min(m, s.length), Infinity);
-      const bMin = b.reduce((m, s) => Math.min(m, s.length), Infinity);
-      return bMin - aMin;
-    });
-
-    return keep.slice(0, 8);
-  }
-
-  function passesLiteralPrefilter(clauses, inputStr, ignoreCase) {
-    if (!clauses || clauses.length === 0) return true;
-    const hay = ignoreCase ? inputStr.toLowerCase() : inputStr;
-    for (let i = 0; i < clauses.length; i++) {
-      const alts = clauses[i];
-      if (alts.length === 1) {
-        if (hay.indexOf(alts[0]) === -1) return false;
-      } else {
-        let hit = false;
-        for (let j = 0; j < alts.length; j++) {
-          if (hay.indexOf(alts[j]) !== -1) { hit = true; break; }
-        }
-        if (!hit) return false;
-      }
-    }
-    return true;
-  }
-
-  /* ── 静态 ReDoS 灾难性回溯识别器 ── */
-
-  function isWildcardAtom(node) {
-    if (!node) return false;
-    if (node.type === "any") return true;
-    if (node.type === "class") return Boolean(node.isAll || node.negated || node.parts.length >= 2);
-    if (node.type === "builtin") return true;
-    if (node.type === "group") return isWildcardAtom(node.child);
-    return false;
-  }
-
-  function canMatchEmpty(node) {
-    if (!node) return true;
-    switch (node.type) {
-      case "anchor": return true;
-      case "char":
-      case "any":
-      case "class":
-      case "builtin": return false;
-      case "quant": return node.min === 0 || canMatchEmpty(node.child);
-      case "group":
-        if (node.kind === "posLookahead" || node.kind === "negLookahead" ||
-            node.kind === "posLookbehind" || node.kind === "negLookbehind") return true;
-        return canMatchEmpty(node.child);
-      case "seq": return node.items.every(canMatchEmpty);
-      case "alt": return node.branches.some(canMatchEmpty);
-      default: return true;
-    }
-  }
-
-  function analyzeReDoSHazard(ast, source) {
-    const reasons = [];
-
-    function walk(node, inQuant) {
-      if (!node) return;
-      if (node.type === "quant") {
-        const unbounded = !Number.isFinite(node.max) || (node.max - node.min >= 4);
-        const repeating = !Number.isFinite(node.max) || (node.max - node.min >= 2);
-        if (inQuant && unbounded) {
-          if (!reasons.includes("嵌套量词(指数级回溯风险)")) {
-            reasons.push("嵌套量词(指数级回溯风险)");
-          }
-        }
-        if (unbounded && canMatchEmpty(node.child)) {
-          if (!reasons.includes("可空子表达式被无限重复")) {
-            reasons.push("可空子表达式被无限重复");
-          }
-        }
-        if (repeating && node.child?.type === "group" && node.child.child?.type === "alt") {
-          const branches = node.child.child.branches;
-          const wildCnt = branches.filter((b) => isWildcardAtom(b) || b.type === "quant").length;
-          if (wildCnt >= 1 && branches.length >= 2) {
-            if (!reasons.includes("重复分支含通配/重叠匹配")) {
-              reasons.push("重复分支含通配/重叠匹配");
-            }
-          }
-        }
-        walk(node.child, inQuant || repeating);
-        return;
-      }
-      if (node.type === "seq") {
-        let wildQuants = 0;
-        let adjacentWild = false;
-        let prevWasWildQuant = false;
-        for (let i = 0; i < node.items.length; i++) {
-          const it = node.items[i];
-          const isWQ =
-            it.type === "quant" &&
-            !Number.isFinite(it.max) &&
-            isWildcardAtom(it.child);
-          if (isWQ) {
-            wildQuants += 1;
-            if (prevWasWildQuant) adjacentWild = true;
-          }
-          prevWasWildQuant = isWQ;
-          walk(it, inQuant);
-        }
-        if (adjacentWild && !reasons.includes("相邻无限通配符(多项式爆炸)")) {
-          reasons.push("相邻无限通配符(多项式爆炸)");
-        } else if (wildQuants >= 3 && !reasons.includes(`多段无限通配(${wildQuants}处)`)) {
-          reasons.push(`多段无限通配(${wildQuants}处)`);
-        }
-        return;
-      }
-      if (node.type === "alt") {
-        for (let i = 0; i < node.branches.length; i++) walk(node.branches[i], inQuant);
-        return;
-      }
-      if (node.type === "group") {
-        walk(node.child, inQuant);
-      }
-    }
-
-    walk(ast.root, false);
-    if (source.length > 420 && reasons.length === 0 && /[\*\+]/.test(source)) {
-      reasons.push(`超长复杂正则(${source.length}字符)`);
-    }
-    return {
-      hazardous: reasons.length > 0,
-      reasons,
-    };
   }
 
   /* ══════════════════════════════════════════════════════════════════
@@ -2066,13 +2280,6 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     // 附带一段经典半截/长空白回溯诱导探针
     out.push("<status>\n" + "a".repeat(260) + "  \n" + "测试状态栏内容".repeat(40) + "\n（模拟流式未闭合）");
     return Array.from(new Set(out)).filter(Boolean);
-  }
-
-  function parseRuleRegexParts(findRegexStr) {
-    const raw = String(findRegexStr || "");
-    const m = raw.match(/^\/([\s\S]*)\/([a-z]*)$/);
-    if (m) return { source: m[1], flags: m[2] };
-    return { source: raw, flags: "g" };
   }
 
   async function runDetoxScan(customText, includeDisabled) {

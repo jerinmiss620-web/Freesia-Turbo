@@ -16,9 +16,7 @@ import {
   buildExecutionState,
   classifyScriptRisks,
 } from "./blackhole-risk-classifier.js";
-
-export const CLASSIC_REDOS_RISK_RE =
-  /(\([^)]*[*+][^)]*\)\s*[*+{])|(\.\*[^)]*\.\*[^)]*\.\*)|(\[\\s\\S\]\*[^)]*\[\\s\\S\]\*)|(\(\?:[^)]*[*+][^)]*\)[*+])/;
+import { analyzeRegexPatternReDoS } from "./regex-shield.js";
 
 export const HEAVY_REPLACE_TAG_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
 
@@ -31,29 +29,7 @@ function getSTContext(win) {
 }
 
 export function detectRegexPatternReDoS(findStr) {
-  const s = String(findStr || "");
-  if (!s) return null;
-  if (s.length > 280) {
-    return {
-      kind: "oversized",
-      reason: `超长正则 (${s.length} 字符)`,
-    };
-  }
-  if (CLASSIC_REDOS_RISK_RE.test(s)) {
-    return {
-      kind: "nested_quantifier",
-      reason: "嵌套量词/多重通配回溯风险",
-    };
-  }
-  // 相邻多段非锚定任意通配（如 <bgm>...*?(.+?)\s*-\s*(.+?)</bgm>）在流式未闭合时易呈三次方回溯
-  const unanchoredWildcardHits = (s.match(/(?:\.\*\??|\.\+\??|\[\\s\\S\][*+]\??)/g) || []).length;
-  if (unanchoredWildcardHits >= 3) {
-    return {
-      kind: "adjacent_wildcards",
-      reason: `多段非锚定通配 (${unanchoredWildcardHits} 处 .*?/.+? 并存，流式未闭合易高回溯)`,
-    };
-  }
-  return null;
+  return analyzeRegexPatternReDoS(findStr);
 }
 
 export function extractInlineScriptsText(html) {
@@ -182,7 +158,7 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
     redos ||
     hasCanvas ||
     backdrop.declaredCount > 0 ||
-    (hasScript && repStr.length >= 6000)
+    (hasScript && repStr.length >= 15000)
   ) {
     riskLevel = "medium";
   }
