@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.12)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.13)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -29,7 +29,7 @@ export function tleHealth(live) {
   return "ready";
 }
 
-export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, extCleaner, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -52,7 +52,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.12";
+  const VERSION = "1.4.13";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -5618,6 +5618,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
     if (uiBoost?.isOwnListener?.(real)) return true;
     if (libraryBoost?.isOwnListener?.(real)) return true;
     if (frontendBoosts?.isOwnListener?.(real)) return true;
+    if (extCleaner?.isOwnListener?.(real)) return true;
     if (state.shieldGuardSub && state.shieldGuardSub[1] === real) return true;
     return false;
   }
@@ -13437,6 +13438,103 @@ button.lt-btn.danger {
     }
   }
 
+  function updateExtCleanerUi() {
+    const panel = DOC.getElementById(PANEL_ID);
+    const root = panel?.__tiRoot;
+    if (!root || !extCleaner) return;
+    const snap = extCleaner.getUiSnapshot();
+    const chk = root.querySelector(".lt-extclean-auto-chk");
+    if (chk) chk.checked = Boolean(snap.prefs?.autoCleanOnBoot);
+
+    const scan = snap.lastScan;
+    const clean = snap.lastClean;
+
+    const badge = root.querySelector(".lt-extclean-badge");
+    if (badge) {
+      if (snap.lastError) {
+        badge.textContent = "待重试";
+        badge.classList.remove("on");
+      } else if (scan?.ok && scan.removableCount > 0) {
+        badge.textContent = `发现 ${scan.removableCount} 项残留`;
+        badge.classList.add("on");
+      } else if (scan?.ok && !scan.changed) {
+        badge.textContent = "已干净";
+        badge.classList.toggle("on", Boolean(snap.prefs?.autoCleanOnBoot));
+      } else if (snap.prefs?.autoCleanOnBoot) {
+        badge.textContent = "启动自动清理";
+        badge.classList.add("on");
+      } else {
+        badge.textContent = "待扫描";
+        badge.classList.remove("on");
+      }
+    }
+
+    const status = root.querySelector(".lt-extclean-status");
+    if (status) {
+      if (snap.lastError) {
+        status.textContent = snap.lastError;
+      } else if (clean?.ok && clean.cleaned && clean.cleanedAt >= (scan?.scannedAt || 0)) {
+        status.textContent = clean.message;
+      } else if (scan?.ok) {
+        if (scan.removableCount > 0) {
+          status.textContent =
+            `共检查 disabledExtensions ${scan.totalRaw} 条：有效已安装禁用项 ${scan.kept.length} 条，` +
+            `发现已卸载/无效残留 ${scan.removableCount} 条（已卸载 ${scan.stale.length} · 重复 ${scan.duplicates.length} · 无效 ${scan.invalid.length}）。`;
+        } else {
+          status.textContent =
+            `共检查 disabledExtensions ${scan.totalRaw} 条（已安装扩展池 ${scan.installedCount} 个）：` +
+            `当前已安装禁用项 ${scan.kept.length} 条，0 条历史残留。`;
+        }
+      } else if (typeof snap.currentRawCount === "number") {
+        status.textContent =
+          `当前 settings.json 中共有 ${snap.currentRawCount} 条 disabledExtensions 记录；点击「扫描残留」即可对照已安装扩展清单逐条核验。`;
+      } else {
+        status.textContent = "点击「扫描残留」可安全对比已安装扩展与 settings.json 中的 disabledExtensions。";
+      }
+    }
+
+    const listEl = root.querySelector(".lt-extclean-list");
+    if (listEl) {
+      if (scan?.ok && scan.removableCount > 0) {
+        const itemsHtml = [];
+        for (const it of scan.stale) {
+          itemsHtml.push(
+            `<div class="lt-rec-card" style="padding:5px 8px;gap:2px;">` +
+              `<div style="font-weight:700;word-break:break-all;">🗑️ ${esc(it.name)}</div>` +
+              `<div style="opacity:.82;font-size:11.5px;">${esc(it.reason)}</div>` +
+            `</div>`
+          );
+        }
+        for (const it of scan.duplicates) {
+          itemsHtml.push(
+            `<div class="lt-rec-card" style="padding:5px 8px;gap:2px;">` +
+              `<div style="font-weight:700;word-break:break-all;">♻️ ${esc(it.name)}</div>` +
+              `<div style="opacity:.82;font-size:11.5px;">${esc(it.reason)}</div>` +
+            `</div>`
+          );
+        }
+        for (const it of scan.invalid) {
+          itemsHtml.push(
+            `<div class="lt-rec-card" style="padding:5px 8px;gap:2px;">` +
+              `<div style="font-weight:700;word-break:break-all;">⚠️ ${esc(JSON.stringify(it.raw))}</div>` +
+              `<div style="opacity:.82;font-size:11.5px;">${esc(it.reason)}</div>` +
+            `</div>`
+          );
+        }
+        listEl.style.display = "flex";
+        listEl.style.flexDirection = "column";
+        listEl.style.gap = "4px";
+        listEl.style.marginTop = "4px";
+        listEl.innerHTML =
+          itemsHtml.join("") +
+          `<div style="font-size:11.5px;opacity:.75;margin-top:2px;">安全保护：其余 ${scan.kept.length} 条仍在硬盘上的已关闭扩展将完整保留，绝不误删。</div>`;
+      } else {
+        listEl.style.display = "none";
+        listEl.innerHTML = "";
+      }
+    }
+  }
+
   function renderPanelData() {
     const panel = DOC.getElementById(PANEL_ID);
     const root = panel?.__tiRoot;
@@ -14384,6 +14482,7 @@ button.lt-btn.danger {
       parallelBackgrounds: Boolean(frontendBoosts?.prefs?.parallelBackgrounds),
       mvuPreload: Boolean(frontendBoosts?.prefs?.mvuPreload),
       sortableLeakCleanup: Boolean(frontendBoosts?.prefs?.sortableLeakCleanup),
+      autoCleanDisabledExtensions: Boolean(extCleaner?.prefs?.autoCleanOnBoot),
       records: state.records.length,
     };
   }
@@ -14970,6 +15069,23 @@ button.lt-btn.danger {
               <div class="lt-sub-status lt-fb-status">关闭状态</div>
             </div>
 
+            ${extCleaner ? `
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <label class="lt-switch-label" title="开启后在酒馆启动就绪时自动核对 /api/extensions/discover，清除 settings.json 中已卸载旧扩展留在 disabledExtensions 里的历史残留（默认关闭；绝不触碰当前已安装但关闭的扩展）">
+                  <input type="checkbox" class="lt-extclean-auto-chk">
+                  <span>🧹 已卸载扩展禁用残留清理（disabledExtensions）</span>
+                </label>
+                <span class="lt-badge-pill lt-extclean-badge">待扫描</span>
+              </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn lt-extclean-scan-btn" style="flex:1;" title="只读检查 settings.json 中的 disabledExtensions，找出已卸载或无效的历史残留条目">🔍 扫描残留</button>
+                <button type="button" class="lt-btn primary lt-extclean-clean-btn" style="flex:1;" title="立即对照当前已安装扩展列表清理 disabledExtensions 历史残留并触发 settings.json 保存">🧹 一键清理残留</button>
+              </div>
+              <div class="lt-sub-status lt-extclean-status">等待扫描</div>
+              <div class="lt-extclean-list" style="display:none;"></div>
+            </div>` : ""}
+
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
                 <label class="lt-switch-label" title="纯检测模式：不存任何正文草稿，流式期间仅每 1.5s 写入 ~250B 数值心跳；崩后自动定位异常重启凶手">
@@ -15523,6 +15639,47 @@ button.lt-btn.danger {
       });
     }
 
+    if (extCleaner) {
+      root.querySelector(".lt-extclean-auto-chk")?.addEventListener("change", (e) => {
+        extCleaner.setPref("autoCleanOnBoot", e.target.checked);
+        updateExtCleanerUi();
+      });
+      root.querySelector(".lt-extclean-scan-btn")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        const old = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "扫描中…";
+        try {
+          const r = await extCleaner.scan();
+          updateExtCleanerUi();
+          if (!r.ok) {
+            setStatus(r.message || "扫描 disabledExtensions 失败", "err");
+          } else if (r.removableCount > 0) {
+            setStatus(`发现 ${r.removableCount} 条已卸载/无效 disabledExtensions 残留，可点击「一键清理残留」清理`, "done");
+          } else {
+            setStatus(`disabledExtensions 很干净（有效已关闭扩展 ${r.kept.length} 条，0 条残留）`, "done");
+          }
+        } finally {
+          btn.disabled = false;
+          if (btn.isConnected) btn.textContent = old;
+        }
+      });
+      root.querySelector(".lt-extclean-clean-btn")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        const old = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "清理中…";
+        try {
+          const r = await extCleaner.clean({ source: "manual" });
+          updateExtCleanerUi();
+          setStatus(r.message, r.ok ? "done" : "err");
+        } finally {
+          btn.disabled = false;
+          if (btn.isConnected) btn.textContent = old;
+        }
+      });
+    }
+
     root.querySelector(".lt-shield-bar")?.addEventListener("change", (e) => {
       const chk = e.target.closest?.(".lt-shield-show-core");
       if (chk) {
@@ -15730,6 +15887,7 @@ button.lt-btn.danger {
     updateEditorPerfUi();
     updateLibraryBoostUi();
     updateFrontendBoostsUi();
+    updateExtCleanerUi();
     updateBlackBoxUi();
     updateLiveTleUi();
     setActiveTab(state.activeTab, false);
@@ -15754,6 +15912,7 @@ button.lt-btn.danger {
     updateEditorPerfUi();
     updateLibraryBoostUi();
     updateFrontendBoostsUi();
+    updateExtCleanerUi();
     updateBlackBoxUi();
     updateLiveTleUi();
     setActiveTab(state.activeTab, false);
@@ -15895,6 +16054,12 @@ button.lt-btn.danger {
         updateFrontendBoostsUi();
         updateTabBadges();
         updateMinPill();
+        try { onStateChange?.(); } catch (_) {}
+      });
+    }
+    if (extCleaner) {
+      extCleaner.subscribe(() => {
+        updateExtCleanerUi();
         try { onStateChange?.(); } catch (_) {}
       });
     }

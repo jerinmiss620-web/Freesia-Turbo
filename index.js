@@ -1,13 +1,14 @@
-// Freesia Turbo · 加速侠 (v1.4.12) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.13) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
 import { createLibraryPanelBoost } from "./modules/library-panel-boost.js";
 import { createFrontendBoosts } from "./modules/frontend-boosts.js";
+import { createDisabledExtensionsCleaner } from "./modules/disabled-extensions-cleaner.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
 
 const EXT_KEY = "freesia_turbo";
-const VERSION = "1.4.12";
+const VERSION = "1.4.13";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -73,6 +74,7 @@ let uiBoost = null;
 let editorPerf = null;
 let libraryBoost = null;
 let frontendBoosts = null;
+let extCleaner = null;
 
 // 当前扩展实例的入口生命周期。destroy 后，任何排队中的 UI 初始化任务都必须失效。
 let instanceDestroyed = false;
@@ -120,6 +122,7 @@ function syncSettingsDrawer() {
   setChk(".ft-d-save-queue", st.saveQueue);
   setChk(".ft-d-bg-parallel", st.parallelBackgrounds);
   setChk(".ft-d-mvu-preload", st.mvuPreload);
+  setChk(".ft-d-extclean", st.autoCleanDisabledExtensions);
   setChk(".ft-d-blackbox", st.blackbox);
 
   const onCount = [
@@ -182,6 +185,7 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label"><input type="checkbox" class="ft-d-save-queue"><span>📦 设置保存串行队列（防并发写盘覆盖）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-bg-parallel"><span>🚀 背景与文件夹并发预取</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-mvu-preload"><span>🔥 MVU 框架外链空闲预热（纯缓存不执行）</span></label>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-extclean"><span>🧹 启动时自动清理已卸载扩展残留（disabledExtensions）</span></label>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-blackbox"><span>🛫 流式崩溃监测（极轻量 · 仅抓凶手）</span></label>
         </div>
       </div>
@@ -203,6 +207,7 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-save-queue")?.addEventListener("change", (e) => frontendBoosts?.setPref("saveQueue", e.currentTarget.checked));
   wrap.querySelector(".ft-d-bg-parallel")?.addEventListener("change", (e) => frontendBoosts?.setPref("parallelBackgrounds", e.currentTarget.checked));
   wrap.querySelector(".ft-d-mvu-preload")?.addEventListener("change", (e) => frontendBoosts?.setPref("mvuPreload", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-extclean")?.addEventListener("change", (e) => extCleaner?.setPref("autoCleanOnBoot", e.currentTarget.checked));
   wrap.querySelector(".ft-d-blackbox")?.addEventListener("change", (e) => suite?.setBlackBoxEnabled(e.currentTarget.checked));
 
   syncSettingsDrawer();
@@ -268,6 +273,7 @@ function destroyInstance() {
       console.warn("[Freesia Turbo] 子系统清理异常：", error);
     }
   };
+  cleanup(() => extCleaner?.destroy());
   cleanup(() => frontendBoosts?.destroy());
   cleanup(() => libraryBoost?.destroy());
   cleanup(() => editorPerf?.destroy());
@@ -294,6 +300,7 @@ async function main() {
   editorPerf = createEditorPerformanceController({ settingsStore });
   libraryBoost = createLibraryPanelBoost({ settingsStore });
   frontendBoosts = createFrontendBoosts({ settingsStore });
+  extCleaner = createDisabledExtensionsCleaner({ settingsStore });
 
   suite = createTurboSuite({
     regexShield,
@@ -301,11 +308,13 @@ async function main() {
     editorPerf,
     libraryBoost,
     frontendBoosts,
+    extCleaner,
     settingsStore,
     onStateChange: syncSettingsDrawer,
   });
 
   frontendBoosts.boot();
+  extCleaner.boot();
   uiBoost.boot();
   editorPerf.boot();
   libraryBoost.boot();
@@ -347,6 +356,7 @@ async function main() {
     editorPerf,
     libraryBoost,
     frontendBoosts,
+    extCleaner,
     suite,
     destroy: destroyInstance,
   };
