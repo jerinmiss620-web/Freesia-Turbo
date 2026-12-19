@@ -7,11 +7,11 @@
 
 import { getSharedPanelImageObserver } from "./panel-image-observer.js";
 
-export function createUiLoadBoost({ settingsStore } = {}) {
+export function createUiLoadBoost({ settingsStore, win = window, doc = document } = {}) {
   let forcedLayoutReader = null;
   let virtualizerActiveReader = null;
-  const WIN = window;
-  const DOC = document;
+  const WIN = win;
+  const DOC = doc;
   const panelImageCoord = getSharedPanelImageObserver(WIN, DOC);
   const PANEL_IMG_CONSUMER = "uiLoadBoost";
   const STORAGE_KEY = "freesia-turbo-01-opt-ui-boost";
@@ -87,6 +87,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
     listeners: new Set(),
     personaHooks: [], // [{ obj, key, desc, next, isAccessor }]
     drawerObserver: null,
+    drawerSubObserver: null,
     visibilityObserver: null,
     observedTarget: null,
     bgObserver: null,
@@ -156,7 +157,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
     let steps = 0;
     while (cur && cur.nodeType === 1 && steps++ < 10) {
       const cl = cur.classList;
-      if (cl && (cl.contains("closedDrawer") || cl.contains("displayNone"))) {
+      if (cl && (cl.contains("closedDrawer") || cl.contains("displayNone") || cl.contains("aum-native-hidden"))) {
         return true;
       }
       if (cur.hidden || cur.getAttribute("aria-hidden") === "true") {
@@ -170,23 +171,62 @@ export function createUiLoadBoost({ settingsStore } = {}) {
     return false;
   }
 
-  function isPersonaDrawerOpen() {
+  function isPersonaDrawerOpen(targetEl = null) {
     try {
       const block = DOC.getElementById("user_avatar_block");
+      const nativeBlock = DOC.getElementById("persona-management-block");
       const drawer = DOC.getElementById("PersonaManagement");
+
+      // 指定具体写入目标（innerHTML / setAttribute / img.src / scrollTop）时，按该目标真实可见性判定，
+      // 兼容 Au-User管理器 等扩展将自身面板挂载在 #PersonaManagement 内并隐藏原生 #persona-management-block 的场景
+      if (targetEl && targetEl.nodeType === 1) {
+        if (hasHiddenAncestorZeroReflow(targetEl)) return false;
+        const inNativeBlock =
+          Boolean(block && (targetEl === block || block.contains?.(targetEl))) ||
+          Boolean(nativeBlock && (targetEl === nativeBlock || nativeBlock.contains?.(targetEl)));
+
+        if (!inNativeBlock && drawer && (targetEl === drawer || drawer.contains?.(targetEl))) {
+          if (hasHiddenAncestorZeroReflow(drawer)) return false;
+          if (drawer.classList?.contains("openDrawer")) return true;
+          const cs = WIN.getComputedStyle(targetEl.isConnected ? targetEl : drawer);
+          return cs.display !== "none" && cs.visibility !== "hidden";
+        }
+        if (inNativeBlock && block && hasHiddenAncestorZeroReflow(block)) {
+          return false;
+        }
+      }
+
       const probe = block || drawer;
       if (!probe) return true;
 
-      // 1. 零回流优先判断：任一祖先存在 closedDrawer / displayNone / hidden / style.display=none -> 肯定关闭
+      // 当 #PersonaManagement 展开且存在未被隐藏的自定义人设UI（如 #au-user-manager）时，视为抽屉已开启
+      const aumPanel = DOC.getElementById("au-user-manager");
+      const customUiVisible =
+        Boolean(aumPanel && !hasHiddenAncestorZeroReflow(aumPanel)) &&
+        Boolean(drawer && !hasHiddenAncestorZeroReflow(drawer)) &&
+        (drawer.classList?.contains("openDrawer") ||
+          (() => {
+            const cs = WIN.getComputedStyle(aumPanel);
+            return cs.display !== "none" && cs.visibility !== "hidden";
+          })());
+      if (customUiVisible && (!targetEl || !block?.contains?.(targetEl))) {
+        return true;
+      }
+
+      // 1. 零回流优先判断：任一祖先存在 closedDrawer / displayNone / aum-native-hidden / hidden / style.display=none -> 肯定关闭
       if (hasHiddenAncestorZeroReflow(probe)) return false;
 
-      // 2. 若 IntersectionObserver 已回报过可见性，直接采用（兼容 TLE 移动或自定义折叠抽屉）
+      // 2. 原生抽屉处于 openDrawer 且 probe 仍在 #PersonaManagement 内时，直接判定已打开（避免从 .aum-native-hidden 返回时等待下一帧 IntersectionObserver 滞后）
+      if (drawer?.classList?.contains("openDrawer") && (probe === drawer || drawer.contains?.(probe))) {
+        return true;
+      }
+
+      // 3. 若 IntersectionObserver 已回报过可见性，直接采用（兼容 TLE 移动或自定义折叠抽屉）
       if (state.personaBlockVisible !== null && state.observedTarget === probe) {
         return state.personaBlockVisible;
       }
 
-      // 3. 回退原生 openDrawer / computedStyle.display（仅读 display 不触发布局重排）
-      if (drawer?.classList?.contains("openDrawer")) return true;
+      // 4. 回退 computedStyle.display（仅读 display 不触发布局重排）
       const cs = WIN.getComputedStyle(drawer || probe);
       return cs.display !== "none" && cs.visibility !== "hidden";
     } catch (_) {
@@ -233,7 +273,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
     return rewritten;
   }
 
-  function restoreDeferredPersonaImages(root = DOC) {
+  function restoreDeferredPersonaImages(root = DOC, { forceAll = false } = {}) {
     state.restoring = true;
     try {
       const imgs = root.querySelectorAll("img[data-ft-lazy-src]");
@@ -241,6 +281,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
       let restored = 0;
       for (let i = 0; i < imgs.length; i++) {
         const img = imgs[i];
+        if (!forceAll && hasHiddenAncestorZeroReflow(img)) continue;
         const realSrc = img.getAttribute("data-ft-lazy-src");
         if (realSrc) {
           img.loading = "lazy";
@@ -252,9 +293,9 @@ export function createUiLoadBoost({ settingsStore } = {}) {
       }
       if (state.deferredPersonaScrollTop !== null) {
         const block = DOC.getElementById("user_avatar_block");
-        const targetTop = state.deferredPersonaScrollTop;
-        state.deferredPersonaScrollTop = null;
-        if (block && block.isConnected) {
+        if (block && block.isConnected && (forceAll || !hasHiddenAncestorZeroReflow(block))) {
+          const targetTop = state.deferredPersonaScrollTop;
+          state.deferredPersonaScrollTop = null;
           try { block.scrollTop = targetTop; } catch (_) {}
         }
       }
@@ -298,7 +339,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
                 val.indexOf("avatar_container") !== -1 ||
                 val.indexOf("data-avatar-id") !== -1 ||
                 Boolean(this?.closest?.("#user_avatar_block, #PersonaManagement"))) &&
-              !isPersonaDrawerOpen()
+              !isPersonaDrawerOpen(this)
             ) {
               return origSet.call(this, rewriteHiddenPersonaHtml(val));
             }
@@ -329,7 +370,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
             !value.startsWith("data:") &&
             (value.indexOf("Avatars/") !== -1 || value.indexOf("type=persona") !== -1) &&
             USER_AVATAR_URL_RE.test(value) &&
-            !isPersonaDrawerOpen() &&
+            !isPersonaDrawerOpen(this) &&
             isPersonaWallImg(this)
           ) {
             origSetAttr.call(this, "data-ft-lazy-src", value);
@@ -366,7 +407,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
               !val.startsWith("data:") &&
               (val.indexOf("Avatars/") !== -1 || val.indexOf("type=persona") !== -1) &&
               USER_AVATAR_URL_RE.test(val) &&
-              !isPersonaDrawerOpen() &&
+              !isPersonaDrawerOpen(this) &&
               isPersonaWallImg(this)
             ) {
               this.setAttribute("data-ft-lazy-src", val);
@@ -400,7 +441,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
               !state.restoring &&
               prefs.enabled &&
               prefs.personaLazy &&
-              !isPersonaDrawerOpen()
+              !isPersonaDrawerOpen(this)
             ) {
               state.deferredPersonaScrollTop = Number(val) || 0;
               stats.skippedHiddenPersonaScrolls += 1;
@@ -486,18 +527,52 @@ export function createUiLoadBoost({ settingsStore } = {}) {
 
     ensureVisibilityObserver();
 
+    const syncSubDrawerObservers = () => {
+      if (state.drawerSubObserver) {
+        try { state.drawerSubObserver.disconnect(); } catch (_) {}
+        state.drawerSubObserver = null;
+      }
+      if (typeof WIN.MutationObserver !== "function") return;
+      const nativeBlock = DOC.getElementById("persona-management-block");
+      const aumPanel = DOC.getElementById("au-user-manager");
+      if (!nativeBlock && !aumPanel) return;
+      state.drawerSubObserver = new WIN.MutationObserver(() => {
+        if (isPersonaDrawerOpen()) {
+          restoreDeferredPersonaImages(drawer || DOC);
+        }
+      });
+      if (nativeBlock) {
+        state.drawerSubObserver.observe(nativeBlock, { attributes: true, attributeFilter: ["class", "style", "hidden"] });
+      }
+      if (aumPanel) {
+        state.drawerSubObserver.observe(aumPanel, { attributes: true, attributeFilter: ["class", "style", "hidden"] });
+      }
+    };
+
     const drawer = DOC.getElementById("PersonaManagement");
     if (drawer && typeof WIN.MutationObserver === "function") {
-      state.drawerObserver = new WIN.MutationObserver(() => {
+      state.drawerObserver = new WIN.MutationObserver((mutations) => {
+        if (mutations.some((m) => m.type === "childList")) {
+          syncSubDrawerObservers();
+        }
         if (isPersonaDrawerOpen()) {
           restoreDeferredPersonaImages(drawer);
         }
       });
-      state.drawerObserver.observe(drawer, { attributes: true, attributeFilter: ["class", "style"] });
+      state.drawerObserver.observe(drawer, {
+        attributes: true,
+        attributeFilter: ["class", "style", "hidden"],
+        childList: true,
+      });
+      syncSubDrawerObservers();
     }
   }
 
   function detachPersonaDrawerWatchers() {
+    if (state.drawerSubObserver) {
+      try { state.drawerSubObserver.disconnect(); } catch (_) {}
+      state.drawerSubObserver = null;
+    }
     if (state.drawerObserver) {
       try { state.drawerObserver.disconnect(); } catch (_) {}
       state.drawerObserver = null;
@@ -1427,7 +1502,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
     } else {
       removePersonaLazyHooks();
       detachPersonaDrawerWatchers();
-      restoreDeferredPersonaImages(DOC);
+      restoreDeferredPersonaImages(DOC, { forceAll: true });
     }
     syncBgPanelOpt();
     syncStyleDedupObserver();
@@ -1486,7 +1561,7 @@ export function createUiLoadBoost({ settingsStore } = {}) {
     }
     removePersonaLazyHooks();
     detachPersonaDrawerWatchers();
-    restoreDeferredPersonaImages(DOC);
+    restoreDeferredPersonaImages(DOC, { forceAll: true });
     DOC.documentElement?.classList.remove("ft-ui-panel-opt");
     disconnectPanelImageObservers();
     if (state.styleDedupObserver) {

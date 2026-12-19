@@ -2,6 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createBlackholeRadar } from "../modules/blackhole-radar.js";
 import { analyzeMutationObservers, verifyHotPathEvidence } from "../modules/blackhole-risk-classifier.js";
+import {
+  formatSingleScriptBlackholeMarkdown,
+  formatSingleRegexBlackholeMarkdown,
+  formatSingleTrippedRegexMarkdown,
+} from "../modules/turbo-suite.js";
 
 const hiddenMultiEntryFixture = [
   ";(() => { function render() { checkbox(); } function checkbox() { return true; } })();",
@@ -366,4 +371,51 @@ test("one-shot mount interval waits and adapter subscribe declarations are not o
   assert.equal(item.intervalAnalysis.declaredTotal, 0);
   assert.equal(item.bundleInfo.chatChangedHooks, 1);
   assert.equal(item.performanceRisk.level, "none");
+});
+
+test("single script and single regex Blackhole Radar Markdown formatters export standalone details", async () => {
+  const radar = createBlackholeRadar();
+  const rep = await radar.scanBlackholes({
+    scriptTrees: [
+      {
+        id: "demo-heavy",
+        name: "自定义小手机",
+        enabled: true,
+        content: "const mo = new MutationObserver(() => { document.querySelectorAll('*'); }); mo.observe(document.body, { childList: true, subtree: true });",
+      },
+    ],
+    verifiedAssessmentsOverride: [],
+  });
+  const s = rep.allScriptReports[0];
+  const scriptMd = formatSingleScriptBlackholeMarkdown(s, { version: "1.4.18", radarVersion: rep.radarVersion });
+  assert.match(scriptMd, /Freesia Turbo 单项脚本黑洞报告/);
+  assert.match(scriptMd, /自定义小手机/);
+  assert.match(scriptMd, /Observer=1/);
+
+  const rxMd = formatSingleRegexBlackholeMarkdown(
+    {
+      scope: "全局正则",
+      name: "bgm卡片",
+      riskLevel: "high",
+      findLength: 42,
+      replaceLength: 20480,
+      runOnEdit: true,
+      tags: ["adjacent_wildcards", "backdrop-filter"],
+      reasons: ["多段非锚定通配"],
+      redos: { kind: "adjacent_wildcards", reason: "3处通配" },
+      heavyHtml: { moCount: 1, backdropCount: 4, rafLoopCount: 1, intervalCount: 0, externalFontUrls: [] },
+    },
+    { version: "1.4.18", radarVersion: "2.0.0" }
+  );
+  assert.match(rxMd, /Freesia Turbo 单条正则检测报告/);
+  assert.match(rxMd, /全局正则 → bgm卡片/);
+  assert.match(rxMd, /rAF循环 1/);
+
+  const tripMd = formatSingleTrippedRegexMarkdown(
+    { label: "必开-状态栏", reason: "高危回溯熔断", trips: 3, isMarkedMandatory: true, detail: "Worker timeout 150ms" },
+    { version: "1.4.18" }
+  );
+  assert.match(tripMd, /Freesia Turbo 单条熔断正则报告/);
+  assert.match(tripMd, /必开-状态栏/);
+  assert.match(tripMd, /拦截 3 次/);
 });

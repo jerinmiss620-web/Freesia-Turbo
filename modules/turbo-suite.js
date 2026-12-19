@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.17)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.18)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -30,6 +30,141 @@ export function tleHealth(live) {
   return "ready";
 }
 
+function getBlackholeExecutionText(s) {
+  if (s?.executionState?.statusLabel) return s.executionState.statusLabel;
+  if (s?.isStealthActivated) return "按需待命";
+  return s?.enabled ? "宿主已开启" : "未开启";
+}
+
+export function formatSingleTrippedRegexMarkdown(r, meta = {}) {
+  const ver = meta.version || "未知";
+  const radarVer = meta.radarVersion || "未知";
+  const label = r?.label || (Array.isArray(r?.ruleNames) && r.ruleNames.length
+    ? r.ruleNames.map((x) => `${x.name}${x.disabled ? "(已停用)" : ""}`).join("、")
+    : r?.patternKey || "动态/匿名正则");
+  const lines = [
+    `# Freesia Turbo 单条熔断正则报告 (v${ver} · Radar ${radarVer})`,
+    `扫描/记录时间：${meta.scannedAt || new Date().toISOString()}`,
+    "",
+    `- **${label}**（${r?.reason || "高危回溯熔断"} · 拦截 ${Number(r?.trips) || 1} 次）${r?.isMarkedMandatory ? " [⚠️ 标题含「必开/强制」但已实锤卡死]" : ""}`,
+  ];
+  if (r?.detail) lines.push(`- 触发详情：${r.detail}`);
+  if (r?.source) lines.push(`- 正则片段：\`/${String(r.source).slice(0, 240)}/${r.flags || ""}\``);
+  if (r?.userNotice) lines.push(`- 说明：${r.userNotice}`);
+  return lines.join("\n");
+}
+
+export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
+  const ver = meta.version || "未知";
+  const radarVer = meta.radarVersion || "未知";
+  const scope = rx?.scope || rx?.scopeName || "未知范围";
+  const name = rx?.name || "未命名正则";
+  const level = rx?.timedOut
+    ? "CRITICAL/TIMEOUT"
+    : String(rx?.riskLevel || (rx?.worstMs >= 40 ? "high" : "medium")).toUpperCase();
+  const lines = [
+    `# Freesia Turbo 单条正则检测报告 (v${ver} · Radar ${radarVer})`,
+    `扫描时间：${meta.scannedAt || new Date().toISOString()}`,
+    "",
+    `- **[${level}] ${scope} → ${name}**（findRegex ${Number(rx?.findLength) || String(rx?.source || "").length} 字符 · replaceString ${((Number(rx?.replaceLength) || 0) / 1024).toFixed(1)}KB${rx?.runOnEdit ? " · runOnEdit" : ""}${rx?.disabled ? " · 已停用" : ""}）`,
+  ];
+  if (Array.isArray(rx?.tags) && rx.tags.length) {
+    lines.push(`- 风险特征：${rx.tags.join("、")}`);
+  }
+  if (rx?.worstMs !== undefined) {
+    lines.push(`- 排毒压力测试：最坏耗时 ${rx.worstMs}ms${rx.timedOut ? "（已超时触发熔断）" : ""}`);
+  }
+  if (Array.isArray(rx?.reasons) && rx.reasons.length) {
+    for (const reason of rx.reasons) {
+      lines.push(`- 检测说明：${reason}`);
+    }
+  }
+  if (rx?.redos) {
+    lines.push(`- 回溯判定：[${rx.redos.kind || "redos"}] ${rx.redos.reason || ""}`);
+  }
+  if (rx?.heavyHtml) {
+    const h = rx.heavyHtml;
+    const hParts = [
+      h.moCount ? `MutationObserver ${h.moCount}` : "",
+      h.intervalCount ? `setInterval ${h.intervalCount}` : "",
+      h.rafLoopCount ? `rAF循环 ${h.rafLoopCount}` : "",
+      h.backdropCount ? `backdrop-filter ${h.backdropCount}` : "",
+      h.hasExternalFont ? `外链字体(${(h.externalFontUrls || []).length})` : "",
+    ].filter(Boolean);
+    if (hParts.length) lines.push(`- 渲染炸弹明细：${hParts.join(" · ")}`);
+  }
+  if (rx?.source) {
+    lines.push(`- 正则片段：\`/${String(rx.source).slice(0, 240)}/${rx.flags || ""}\``);
+  }
+  lines.push("", `> 加速侠仅客观提示正则性能线索，是否停用或修改由你决定；可直接把本段发给 AI 协助优化。`);
+  return lines.join("\n");
+}
+
+export function formatSingleScriptBlackholeMarkdown(s, meta = {}) {
+  const ver = meta.version || "未知";
+  const radarVer = meta.radarVersion || "未知";
+  const execLabel = getBlackholeExecutionText(s);
+  const perfLevel = String(s?.performanceRisk?.level || s?.severity || "none").toUpperCase();
+  const perfTags = s?.performanceRisk?.tags?.length ? s.performanceRisk.tags : s?.riskTags || [];
+  const perfFacts = s?.performanceRisk?.facts?.length ? s.performanceRisk.facts : s?.facts || [];
+  const compatTags = s?.compatibilityRisk?.tags || [];
+  const secTags = s?.securityRisk?.tags || [];
+  const apparentKB = ((Number(s?.apparentChars) || 0) / 1024).toFixed(1);
+  const unpackedKB = ((Number(s?.unpackedChars) || 0) / 1024).toFixed(1);
+
+  const lines = [
+    `# Freesia Turbo 单项脚本黑洞报告 (v${ver} · Radar ${radarVer})`,
+    `扫描时间：${meta.scannedAt || new Date().toISOString()}`,
+    "",
+    `- **${s?.folder || "(未分组)"} → ${s?.name || "未命名脚本"}**（状态：${execLabel} · 来源：${s?.origin || "未知"} · 体积：${apparentKB}KB → 解包 ${unpackedKB}KB）`,
+    `- 静态指标：性能评级=${perfLevel} · Observer=${s?.moCount || 0} · 事件订阅=${s?.eventSubscriptionCount || 0} · setInterval=${s?.intervalCount || 0} · 独立 IIFE=${s?.bundleInfo?.iifeCount || 0}`,
+  ];
+  if (perfTags.length) lines.push(`- 性能标签：${perfTags.join("、")}`);
+  for (const fact of perfFacts) lines.push(`- 静态性能线索：${fact}`);
+  for (const ev of s?.performanceRisk?.evidenceChains || []) {
+    lines.push(
+      `- 证据链[${ev.confidence}]：事件=${ev.event} | 触发=${ev.triggerCondition} | 回调=${ev.callbackName} | 操作=${(ev.callbackOperations || []).join("；")} | 启用路径=${ev.inActivePath} | 按需条件=${ev.onDemandCondition} | 调用链=${ev.callChainVerified ? "已验证" : "未验证"} | 结论=${ev.conclusion}`
+    );
+  }
+  if (compatTags.length || secTags.length) {
+    lines.push(`- 兼容/安全标签：${[...compatTags, ...secTags].join("、")}`);
+  }
+  const printedExtra = new Set();
+  for (const fact of [...(s?.compatibilityRisk?.facts || []), ...(s?.securityRisk?.facts || [])]) {
+    if (printedExtra.has(fact)) continue;
+    printedExtra.add(fact);
+    lines.push(`- 兼容与行为说明：${fact}`);
+  }
+  for (const rf of s?.resourceDependencies?.facts || []) {
+    lines.push(`- 资源与外部依赖：${rf}`);
+  }
+  if (Array.isArray(s?.eventSubscriptions) && s.eventSubscriptions.length) {
+    const chains = s.eventSubscriptions.map((x) =>
+      x.events.join("/") + "：" + [x.callbackName, ...(x.calledNames || []).filter((n) => n !== x.callbackName)].filter(Boolean).join(" → ")
+    ).join("；");
+    if (chains) lines.push(`- 事件调用链：${chains}`);
+  }
+  if (Array.isArray(s?.staticRiskScenes) && s.staticRiskScenes.length) {
+    lines.push(`- 可能涉及场景：${s.staticRiskScenes.join("、")}（静态归类）`);
+  }
+  if (s?.executionState?.canBeInvokedOnDemandByParent && s?.executionState?.statusDetail) {
+    lines.push(`- 按需运行边界：${s.executionState.statusDetail}`);
+  }
+  for (const ur of s?.unknownReasons || []) {
+    lines.push(`- 静态边界说明：${ur}`);
+  }
+  if (s?.dynamicSourceClues) {
+    lines.push(`- 动态加载提示：含动态代码加载线索，后续远程/生成源码不在本次静态扫描覆盖内`);
+  }
+  if (s?.verification?.record) {
+    const rec = s.verification.record;
+    lines.push(`- 源码核验记录：${rec.status || "已核验"} · 版本=${rec.version || "未知"} · SHA-256=\`${String(s?.sourceSha256 || "").slice(0, 16)}…\`${rec.basis ? ` · 依据：${rec.basis}` : ""}`);
+  }
+  if (s?.benchmarkNote) lines.push(`- 实测交叉校验：${s.benchmarkNote}`);
+  lines.push("", `> ${meta.disclaimer || "加速侠仅客观提示性能与行为线索，不会自动禁用任何脚本；可直接把本段发给 AI 分析。"}`);
+  return lines.join("\n");
+}
+
 export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
@@ -53,7 +188,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.17";
+  const VERSION = "1.4.18";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -4056,8 +4191,10 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
     const tripEl = root.querySelector(".lt-rx-tripped-list");
     if (tripEl) {
       if (snap.trippedList.length === 0) {
+        tripEl.__rxCopyPayloads = [];
         tripEl.innerHTML = `<div style="opacity:.74;">当前暂无触发熔断的毒正则。</div>`;
       } else {
+        const tripPayloads = [];
         tripEl.innerHTML = snap.trippedList
           .map((tr) => {
             const names = tr.ruleNames.length
@@ -4069,19 +4206,23 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
                 (x) => `<button type="button" class="lt-btn danger lt-rx-disable-rule" data-type="${x.type}" data-id="${esc(x.id)}" style="padding:2px 8px;font-size:12px;">永久停用「${esc(x.name)}」</button>`
               )
               .join(" ");
+            const copyIdx = tripPayloads.length;
+            tripPayloads.push(formatSingleTrippedRegexMarkdown(tr, { version: VERSION }));
             return `<div class="lt-rec-card" style="border:1px solid rgba(248,113,113,.55);background:rgba(185,75,75,.14);">
               <div class="lt-row"><b>${esc(names)}</b><span class="lt-badge-pill warn">拦截×${tr.trips}</span></div>
               <div style="color:color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 45%, #d97706);">${esc(tr.reason)}：${esc(tr.detail)}</div>
               <div class="lt-code-snip">/${esc(tr.source.slice(0, 120))}/${esc(tr.flags)}</div>
-              <div class="lt-row">${disBtns}<button type="button" class="lt-btn lt-rx-untrip-one" data-key="${esc(tr.patternKey)}" style="padding:2px 8px;font-size:12px;">放行</button></div>
+              <div class="lt-row">${disBtns}<button type="button" class="lt-btn lt-rx-untrip-one" data-key="${esc(tr.patternKey)}" style="padding:2px 8px;font-size:12px;">放行</button><button type="button" class="lt-btn lt-rx-copy-one" data-rx-copy-scope="tripped" data-rx-copy-idx="${copyIdx}" style="padding:2px 8px;font-size:12px;margin-left:auto;">复制</button></div>
             </div>`;
           })
           .join("");
+        tripEl.__rxCopyPayloads = tripPayloads;
       }
     }
 
     const resEl = root.querySelector(".lt-rx-scan-results");
     if (resEl) {
+      const resPayloads = [];
       resEl.innerHTML = snap.scanResults.length
         ? snap.scanResults
             .slice(0, 25)
@@ -4091,15 +4232,18 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
                 : it.worstMs >= 40
                   ? `<span class="lt-badge-pill warn">🐢偏慢 ${it.worstMs}ms</span>`
                   : `<span class="lt-badge-pill">⚠️静态高危</span>`;
+              const copyIdx = resPayloads.length;
+              resPayloads.push(formatSingleRegexBlackholeMarkdown(it, { version: VERSION }));
               return `<div class="lt-rec-card" style="${it.timedOut ? "border:1px solid rgba(248,113,113,.55);background:rgba(185,75,75,.14);" : ""}">
                 <div class="lt-row"><b>[${esc(it.scopeName)}] ${esc(it.name)}</b>${tag}</div>
                 ${it.reasons.length ? `<div style="color:color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 45%, #d97706);">${esc(it.reasons.join(" · "))}</div>` : ""}
                 <div class="lt-code-snip">/${esc(it.source.slice(0, 120))}/${esc(it.flags)}</div>
-                <div class="lt-row">${it.disabled ? `<span style="color:color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 42%, #16a34a);">已停用</span>` : `<button type="button" class="lt-btn danger lt-rx-disable-rule" data-type="${it.type}" data-id="${esc(it.id)}" style="padding:2px 8px;font-size:12px;">一键停用</button>`}</div>
+                <div class="lt-row">${it.disabled ? `<span style="color:color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 42%, #16a34a);">已停用</span>` : `<button type="button" class="lt-btn danger lt-rx-disable-rule" data-type="${it.type}" data-id="${esc(it.id)}" style="padding:2px 8px;font-size:12px;">一键停用</button>`}<button type="button" class="lt-btn lt-rx-copy-one" data-rx-copy-scope="scan" data-rx-copy-idx="${copyIdx}" style="padding:2px 8px;font-size:12px;margin-left:auto;">复制</button></div>
               </div>`;
             })
             .join("")
         : "";
+      resEl.__rxCopyPayloads = resPayloads;
     }
   }
 
@@ -13169,6 +13313,18 @@ button.lt-btn.danger {
 
     const rxAlerts = blackholeRadar.getRegexTrippedAlerts();
     const rep = state.blackholeReport;
+    const bhMeta = {
+      version: VERSION,
+      radarVersion: rep?.radarVersion,
+      scannedAt: rep?.scannedAt || nowTimeStr(),
+      disclaimer: rep?.disclaimer,
+    };
+    const copyPayloads = [];
+    const makeBhCopyBtn = (mdText, label = "复制") => {
+      const idx = copyPayloads.length;
+      copyPayloads.push(mdText);
+      return `<button type="button" class="lt-btn lt-bh-copy-one" data-bh-copy-idx="${idx}" style="padding:1px 7px;font-size:11px;flex:0 0 auto;white-space:nowrap;align-self:flex-start;" title="复制此条检测报告">${esc(label)}</button>`;
+    };
     const blocks = [];
 
     if (rxAlerts.length > 0) {
@@ -13178,7 +13334,7 @@ button.lt-btn.danger {
           ${rxAlerts
             .map(
               (r) =>
-                `<div style="margin-top:2px;">• <b>${esc(r.label)}</b>（${esc(r.reason)} · 拦截 ${r.trips} 次）${r.isMarkedMandatory ? ' <span class="lt-dup-pill">含「必开」字样仍实锤卡死</span>' : ""}</div>`
+                `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-top:4px;"><span>• <b>${esc(r.label)}</b>（${esc(r.reason)} · 拦截 ${r.trips} 次）${r.isMarkedMandatory ? ' <span class="lt-dup-pill">含「必开」字样仍实锤卡死</span>' : ""}</span>${makeBhCopyBtn(formatSingleTrippedRegexMarkdown(r, bhMeta))}</div>`
             )
             .join("")}
           <div style="opacity:.82;margin-top:3px;">加速侠已保护酒馆不被冻死；是否停用对应美化/预设正则由你决定。</div>
@@ -13188,16 +13344,16 @@ button.lt-btn.danger {
 
     const rxHtmlRisks = Array.isArray(rep?.regexHtmlRisks) ? rep.regexHtmlRisks : [];
     if (rxHtmlRisks.length > 0) {
+      const renderRxRiskRow = (rx) =>
+        `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-top:4px;"><span>• ${rx.riskLevel === "high" ? "🔴" : "🟡"} <b>${esc(rx.scope)} → ${esc(rx.name)}</b>（${(rx.replaceLength / 1024).toFixed(1)}KB）<br><span style="opacity:.84;">${esc((rx.tags || []).join(" · "))}${rx.reasons?.length ? " — " + esc(rx.reasons[0]) : ""}</span></span>${makeBhCopyBtn(formatSingleRegexBlackholeMarkdown(rx, bhMeta))}</div>`;
+      const extraRxHtml = rxHtmlRisks.length > 6
+        ? `<details style="margin-top:5px;"><summary style="cursor:pointer;opacity:.88;">展开其余 ${rxHtmlRisks.length - 6} 条正则检测报告</summary>${rxHtmlRisks.slice(6).map(renderRxRiskRow).join("")}</details>`
+        : "";
       blocks.push(
         `<div style="padding:6px 8px;border-radius:6px;background:rgba(245,158,11,.13);border:1px solid rgba(245,158,11,.42);font-size:12px;margin-top:4px;">
           <b>🧨 检测到 ${rxHtmlRisks.length} 条重型正则渲染炸弹/回溯线索（全局/预设/当前角色卡）：</b>
-          ${rxHtmlRisks
-            .slice(0, 6)
-            .map(
-              (rx) =>
-                `<div style="margin-top:3px;">• ${rx.riskLevel === "high" ? "🔴" : "🟡"} <b>${esc(rx.scope)} → ${esc(rx.name)}</b>（${(rx.replaceLength / 1024).toFixed(1)}KB）<br><span style="opacity:.84;">${esc((rx.tags || []).join(" · "))}${rx.reasons?.length ? " — " + esc(rx.reasons[0]) : ""}</span></div>`
-            )
-            .join("")}
+          ${rxHtmlRisks.slice(0, 6).map(renderRxRiskRow).join("")}
+          ${extraRxHtml}
         </div>`
       );
     }
@@ -13315,6 +13471,7 @@ button.lt-btn.danger {
         return `<div class="lt-diag-item" style="${boxStyle}">
           <span><b>${icon} [${esc(stateTag)}] ${esc(s.folder)} → ${esc(s.name)}</b> ${pills.length ? `<span class="${pillClass}">${esc(pills.slice(0, 3).join(" · "))}</span>` : ""}<br>
           <span style="opacity:.86;">${esc(summaryFact)}</span>${benchLine}</span>
+          ${makeBhCopyBtn(formatSingleScriptBlackholeMarkdown(s, bhMeta))}
         </div>`;
       };
 
@@ -13357,16 +13514,18 @@ button.lt-btn.danger {
         const eventChains = (s.eventSubscriptions || []).map((x) =>
           x.events.join("/") + "：" + [x.callbackName, ...(x.calledNames || []).filter((name) => name !== x.callbackName)].filter(Boolean).join(" → ")
         ).join("；");
-        return `<div style="padding:4px 6px;border-top:1px solid var(--SmartThemeBorderColor,rgba(127,127,127,.25));">
-          <b>${esc(s.folder)} → ${esc(s.name)}</b> <span style="opacity:.82;">[${esc(s.enabled ? "已启用" : "未启用")} · 性能 ${esc(level)}]</span><br>
-          <span style="opacity:.78;">来源：${esc(s.origin || "未知")} · Observer ${s.moCount || 0} · 事件 ${s.eventSubscriptionCount || 0} · setInterval ${s.intervalCount || 0} · IIFE ${s.bundleInfo?.iifeCount || 0}${tags.length ? " · " + esc(tags.join(" / ")) : " · 未命中当前风险规则"}${eventChains ? "<br>事件调用链：" + esc(eventChains) : ""}${s.staticRiskScenes?.length ? "<br>静态场景：" + esc(s.staticRiskScenes.join("、")) : ""}${s.dynamicSourceClues ? "<br>动态代码加载线索；后续源码未扫描" : ""}</span>
+        return `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:4px 6px;border-top:1px solid var(--SmartThemeBorderColor,rgba(127,127,127,.25));">
+          <span><b>${esc(s.folder)} → ${esc(s.name)}</b> <span style="opacity:.82;">[${esc(s.enabled ? "已启用" : "未启用")} · 性能 ${esc(level)}]</span><br>
+          <span style="opacity:.78;">来源：${esc(s.origin || "未知")} · Observer ${s.moCount || 0} · 事件 ${s.eventSubscriptionCount || 0} · setInterval ${s.intervalCount || 0} · IIFE ${s.bundleInfo?.iifeCount || 0}${tags.length ? " · " + esc(tags.join(" / ")) : " · 未命中当前风险规则"}${eventChains ? "<br>事件调用链：" + esc(eventChains) : ""}${s.staticRiskScenes?.length ? "<br>静态场景：" + esc(s.staticRiskScenes.join("、")) : ""}${s.dynamicSourceClues ? "<br>动态代码加载线索；后续源码未扫描" : ""}</span></span>
+          ${makeBhCopyBtn(formatSingleScriptBlackholeMarkdown(s, bhMeta))}
         </div>`;
       }).join("");
-      blocks.push(`<details class="lt-diag-item" style="font-size:12px;margin-top:5px;"><summary>📋 完整扫描清单（${allScripts.length} 个脚本，包含未命中风险项）</summary>${inventoryRows}</details>`);
+      blocks.push(`<details class="lt-diag-item" style="display:block;font-size:12px;margin-top:5px;"><summary>📋 完整扫描清单（${allScripts.length} 个脚本，包含未命中风险项）</summary>${inventoryRows}</details>`);
     } else if (statusEl && rxAlerts.length > 0) {
       statusEl.textContent = `已捕获 ${rxAlerts.length} 条正则卡死熔断实锤；点击「扫描当前脚本包」可进一步透视酒馆助手打包脚本与黑盒载荷。`;
     }
 
+    alertsEl.__bhCopyPayloads = copyPayloads;
     alertsEl.innerHTML = blocks.join("");
   }
 
@@ -15565,6 +15724,24 @@ button.lt-btn.danger {
         if (utBtn) {
           const key = utBtn.getAttribute("data-key");
           if (key) regexShield.untrip(key);
+          return;
+        }
+        const rxCopyBtn = e.target.closest?.(".lt-rx-copy-one");
+        if (rxCopyBtn) {
+          const scope = rxCopyBtn.getAttribute("data-rx-copy-scope");
+          const idx = Number(rxCopyBtn.getAttribute("data-rx-copy-idx"));
+          const hostBox = scope === "tripped"
+            ? root.querySelector(".lt-rx-tripped-list")
+            : root.querySelector(".lt-rx-scan-results");
+          const payloads = hostBox?.__rxCopyPayloads;
+          const md = Number.isInteger(idx) && Array.isArray(payloads) ? payloads[idx] : "";
+          if (md) {
+            copyTextSafe(md).then(() => {
+              const old = rxCopyBtn.textContent;
+              rxCopyBtn.textContent = "已复制 ✔";
+              WIN.setTimeout(() => { if (rxCopyBtn.isConnected) rxCopyBtn.textContent = old; }, 1400);
+            });
+          }
         }
       });
     }
@@ -15819,6 +15996,20 @@ button.lt-btn.danger {
     root.querySelector(".lt-bh-copy-btn")?.addEventListener("click", (e) => {
       const btn = e.currentTarget;
       copyTextSafe(buildBlackholeMarkdown()).then(() => {
+        const old = btn.textContent;
+        btn.textContent = "已复制 ✔";
+        WIN.setTimeout(() => { if (btn.isConnected) btn.textContent = old; }, 1400);
+      });
+    });
+
+    root.querySelector(".lt-bh-alerts")?.addEventListener("click", (e) => {
+      const btn = e.target.closest?.(".lt-bh-copy-one");
+      if (!btn) return;
+      const idx = Number(btn.getAttribute("data-bh-copy-idx"));
+      const payloads = e.currentTarget.__bhCopyPayloads;
+      const md = Number.isInteger(idx) && Array.isArray(payloads) ? payloads[idx] : "";
+      if (!md) return;
+      copyTextSafe(md).then(() => {
         const old = btn.textContent;
         btn.textContent = "已复制 ✔";
         WIN.setTimeout(() => { if (btn.isConnected) btn.textContent = old; }, 1400);
