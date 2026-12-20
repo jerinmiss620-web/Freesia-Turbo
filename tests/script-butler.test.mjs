@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  BUTLER_CATEGORIES,
   classifySingleScript,
   analyzeScriptRelations,
   applyMoveMapToTrees,
@@ -238,6 +239,28 @@ test("applyMoveMapToTrees preserves script fields, reuses enabled folders, and a
   assert.equal(newPresetFolder.enabled, true);
   assert.equal(newPresetFolder.scripts[0].id, "s-pre");
   assert.equal(newPresetFolder.scripts[0].enabled, true);
+});
+
+test("BUTLER_CATEGORIES use clean icon-free names and reuse legacy emoji folders", () => {
+  for (const cat of BUTLER_CATEGORIES) {
+    assert.ok(/^fa-/.test(cat.icon), `expected FA icon for ${cat.id}`);
+    assert.equal(
+      /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(cat.name),
+      false,
+      `folder name should not duplicate emoji icon: ${cat.name}`
+    );
+  }
+
+  const legacyUi = makeFolder("legacy-1", "🎨 界面美化与主题", [makeScript("old-ui", "旧主题", "/* keep */")], true);
+  const newUi = makeScript("new-ui", "新主题", "/* theme */");
+  const moveMap = new Map([
+    ["id:new-ui", { name: "界面美化与主题", icon: "fa-solid fa-palette", color: "#c084fc" }],
+  ]);
+  const res = applyMoveMapToTrees([legacyUi, newUi], moveMap, { onlyTopLevel: true });
+  assert.equal(res.createdFolders.length, 0);
+  assert.equal(res.trees.length, 1);
+  assert.equal(res.trees[0].id, "legacy-1");
+  assert.equal(res.trees[0].scripts.length, 2);
 });
 
 test("createScriptButler end-to-end analyze, applyPlan with live-tree safety, and undoLastApply", async () => {

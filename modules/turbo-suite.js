@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.21)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.22)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -189,7 +189,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.21";
+  const VERSION = "1.4.22";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -381,6 +381,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     wiCacheTotalBytes: 0,
     wiHitCount: 0,
     blackholeReport: null,
+    blackholeRadarVisible: false,
     bhResolveRemote: true,
     butlerPlan: null,
     butlerTreeError: "",
@@ -13323,6 +13324,7 @@ button.lt-btn.danger {
 
     const rxAlerts = blackholeRadar.getRegexTrippedAlerts();
     const rep = state.blackholeReport;
+    const showFullRadar = Boolean(rep && state.blackholeRadarVisible);
     const bhMeta = {
       version: VERSION,
       radarVersion: rep?.radarVersion,
@@ -13352,7 +13354,7 @@ button.lt-btn.danger {
       );
     }
 
-    const rxHtmlRisks = Array.isArray(rep?.regexHtmlRisks) ? rep.regexHtmlRisks : [];
+    const rxHtmlRisks = showFullRadar && Array.isArray(rep?.regexHtmlRisks) ? rep.regexHtmlRisks : [];
     if (rxHtmlRisks.length > 0) {
       const renderRxRiskRow = (rx) =>
         `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-top:4px;"><span>• ${rx.riskLevel === "high" ? "🔴" : "🟡"} <b>${esc(rx.scope)} → ${esc(rx.name)}</b>（${(rx.replaceLength / 1024).toFixed(1)}KB）<br><span style="opacity:.84;">${esc((rx.tags || []).join(" · "))}${rx.reasons?.length ? " — " + esc(rx.reasons[0]) : ""}</span></span>${makeBhCopyBtn(formatSingleRegexBlackholeMarkdown(rx, bhMeta))}</div>`;
@@ -13368,7 +13370,7 @@ button.lt-btn.danger {
       );
     }
 
-    if (rep) {
+    if (showFullRadar) {
       const activeHighPerf = rep.activeHighPerfIssues || rep.activeBlackholes || [];
       const compatSecList = rep.compatibilityAndSecurityRisks || [];
       const activeLightNotices = rep.activeLightNotices || [];
@@ -13531,6 +13533,9 @@ button.lt-btn.danger {
         </div>`;
       }).join("");
       blocks.push(`<details class="lt-diag-item" style="display:block;font-size:12px;margin-top:5px;"><summary>📋 完整扫描清单（${allScripts.length} 个脚本，包含未命中风险项）</summary>${inventoryRows}</details>`);
+    } else if (statusEl && rep && !state.blackholeRadarVisible) {
+      const highPerfCount = (rep.activeHighPerfIssues || rep.activeBlackholes || []).length;
+      statusEl.textContent = `后台已同步扫描 ${rep.totalScriptsScanned} 个脚本（未展开完整雷达报告，避免挤占下方脚本执事视图${highPerfCount ? ` · 含 🔴 高危 ${highPerfCount}` : ""}）；点「扫描当前脚本包」可展开查看完整性能报告。`;
     } else if (statusEl && rxAlerts.length > 0) {
       statusEl.textContent = `已捕获 ${rxAlerts.length} 条正则卡死熔断实锤；点击「扫描当前脚本包」可进一步透视酒馆助手打包脚本与黑盒载荷。`;
     }
@@ -16193,6 +16198,7 @@ button.lt-btn.danger {
           recentRecords: state.records,
           resolveRemoteScripts: Boolean(state.bhResolveRemote),
         });
+        state.blackholeRadarVisible = true;
         renderBlackholeRadarUi();
         const scanCoverageLabel = state.blackholeReport.sourceCoverageMode === "explicit"
           ? "显式脚本树"
@@ -16261,9 +16267,12 @@ button.lt-btn.danger {
         state.butlerTreeError = res.treeReadError || "";
         state.butlerCanWrite = Boolean(res.canWrite);
         renderScriptButlerUi();
+        const highRiskHint = res.plan?.summary?.highPerfCount
+          ? ` · 含高危 ${res.plan.summary.highPerfCount}（点上方「扫描当前脚本包」可展开详情）`
+          : "";
         const sm = res.plan?.summary || {};
         setStatus(
-          `脚本执事分析完成：共 ${sm.totalAnalyzed || 0} 个脚本 · 可移动 ${sm.moveCount || 0} 个 · 重复 ${sm.exactDupGroups || 0} 组 · 相似 ${sm.similarPairCount || 0} 对 · 冲突 ${sm.conflictGroupCount || 0} 组`,
+          `脚本执事分析完成：共 ${sm.totalAnalyzed || 0} 个脚本 · 可移动 ${sm.moveCount || 0} 个 · 重复 ${sm.exactDupGroups || 0} 组 · 相似 ${sm.similarPairCount || 0} 对 · 冲突 ${sm.conflictGroupCount || 0} 组${highRiskHint}`,
           "done"
         );
       } catch (err) {
@@ -16991,7 +17000,7 @@ button.lt-btn.danger {
       analyzeScriptsWithButler: (opts) => scriptButler.analyze(opts),
       buildShieldLiveScanMarkdown,
       getRegexTrippedAlerts: () => blackholeRadar.getRegexTrippedAlerts(),
-      setBlackholeReportForTest: (rep) => { state.blackholeReport = rep; },
+      setBlackholeReportForTest: (rep) => { state.blackholeReport = rep; state.blackholeRadarVisible = Boolean(rep); },
       getRecoveredCrash: () => state.recoveredCrash,
       getLastGenHealth: () => state.lastGenHealth,
       getShieldRules: () => state.shieldRules.slice(),

@@ -8,56 +8,64 @@
 export const BUTLER_CATEGORIES = [
   {
     id: "ui_theme",
-    name: "🎨 界面美化与主题",
+    name: "界面美化与主题",
+    legacyName: "🎨 界面美化与主题",
     icon: "fa-solid fa-palette",
     color: "#c084fc",
     description: "CSS 样式、主题配色、毛玻璃、字体与动画美化",
   },
   {
     id: "panel_frontend",
-    name: "📱 面板与前端组件",
+    name: "面板与前端组件",
+    legacyName: "📱 面板与前端组件",
     icon: "fa-solid fa-window-maximize",
     color: "#38bdf8",
     description: "小手机、状态栏、悬浮窗、菜单按钮或交互前端",
   },
   {
     id: "preset_prompt",
-    name: "🧩 预设与提示词",
+    name: "预设与提示词",
+    legacyName: "🧩 预设与提示词",
     icon: "fa-solid fa-sliders",
     color: "#fbbf24",
     description: "预设/词条联动、正则处理、记忆摘要、世界书与推理设置",
   },
   {
     id: "chat_media_data",
-    name: "💬 聊天交互与数据",
+    name: "聊天交互与数据",
+    legacyName: "💬 聊天交互与数据",
     icon: "fa-solid fa-comments",
     color: "#34d399",
     description: "消息/楼层事件监听、变量(MVU)、语音绘图或导出备份",
   },
   {
     id: "utility_tool",
-    name: "🛠️ 按需实用工具",
+    name: "按需实用工具",
+    legacyName: "🛠️ 按需实用工具",
     icon: "fa-solid fa-wrench",
     color: "#60a5fa",
     description: "编辑器、管理器、调试器等手动触发型工具",
   },
   {
     id: "remote_blackbox",
-    name: "🚀 启动器与远程加载器",
+    name: "启动器与远程加载器",
+    legacyName: "🚀 启动器与远程加载器",
     icon: "fa-solid fa-rocket",
     color: "#f472b6",
     description: "Bootstrap / Remote Loader 启动器、远程加载壳或未解包黑盒",
   },
   {
     id: "disabled_archive",
-    name: "🗄️ 已停用归档",
+    name: "已停用归档",
+    legacyName: "🗄️ 已停用归档",
     icon: "fa-solid fa-box",
     color: "#94a3b8",
     description: "当前处于关闭状态的普通散落脚本（文件夹本身保持开启，便于单点复开）",
   },
   {
     id: "uncategorized",
-    name: "📌 待人工确认",
+    name: "待人工确认",
+    legacyName: "📌 待人工确认",
     icon: "fa-solid fa-inbox",
     color: "#a1a1aa",
     description: "静态线索不足，建议人工核对用途后再归类",
@@ -67,6 +75,18 @@ export const BUTLER_CATEGORIES = [
 const CATEGORY_MAP = new Map(BUTLER_CATEGORIES.map((c) => [c.id, c]));
 
 const CATEGORY_BY_NAME = new Map(BUTLER_CATEGORIES.map((c) => [c.name, c]));
+const LEGACY_TO_CANONICAL_NAME = new Map(
+  BUTLER_CATEGORIES.filter((c) => c.legacyName).map((c) => [c.legacyName, c.name])
+);
+
+function resolveReusableFolderName(folderName, folderByName) {
+  if (folderByName.has(folderName)) return folderName;
+  const cat = CATEGORY_BY_NAME.get(folderName);
+  if (cat?.legacyName && folderByName.has(cat.legacyName)) return cat.legacyName;
+  const canonical = LEGACY_TO_CANONICAL_NAME.get(folderName);
+  if (canonical && folderByName.has(canonical)) return canonical;
+  return null;
+}
 
 const CONFLICT_RULES = [
   {
@@ -790,8 +810,9 @@ export function applyMoveMapToTrees(currentTrees, moveMap, { onlyTopLevel = true
 
   for (const [folderName, bucket] of orderedBucketEntries) {
     if (bucket.scripts.length === 0) continue;
-    if (folderByName.has(folderName)) {
-      const existing = folderByName.get(folderName);
+    const reusableName = resolveReusableFolderName(folderName, folderByName);
+    if (reusableName) {
+      const existing = folderByName.get(reusableName);
       if (!Array.isArray(existing.scripts)) existing.scripts = [];
       existing.scripts.push(...bucket.scripts);
     } else {
@@ -978,10 +999,9 @@ export function buildOrganizationPlan({
         scriptCount: countScriptsInTrees(f.scripts || []),
       }))
     : [];
-  const existingFolderNames = new Set(
-    existingFolders.filter((f) => f.enabled).map((f) => f.name)
+  const existingEnabledFolderMap = new Map(
+    existingFolders.filter((f) => f.enabled).map((f) => [f.name, true])
   );
-
   const folderPreviewMap = new Map();
   for (const it of planItems) {
     if (it.action !== "move") continue;
@@ -991,7 +1011,7 @@ export function buildOrganizationPlan({
         icon: it.icon,
         color: it.color,
         categoryId: it.categoryId,
-        isExisting: existingFolderNames.has(it.targetFolder),
+        isExisting: Boolean(resolveReusableFolderName(it.targetFolder, existingEnabledFolderMap)),
         scripts: [],
         highRiskCount: 0,
       });
