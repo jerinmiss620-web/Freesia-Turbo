@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.23) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.24) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -10,7 +10,7 @@ import { createExtensionUpdater } from "./modules/extension-updater.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
 
 const EXT_KEY = "freesia_turbo";
-const VERSION = "1.4.23";
+const VERSION = "1.4.24";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -311,22 +311,22 @@ function mountExtensionsSettingsDrawer() {
             <div class="ft-d-update-msg"></div>
             <div class="ft-d-update-actions" style="display:none;gap:6px;flex-wrap:wrap;margin-top:5px;"></div>
           </div>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-avatar"><span>⚡ 人设头像微任务缓存</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-wi"><span>📚 世界书微任务缓存</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-vlist"><span>🧬 聊天 DOM 虚拟化</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-preset"><span>🎛️ 大预设 Sortable 合批与渲染隔离</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死与加速盾（含开关合并）</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊加速（人设懒加载 · 近聊缓存 · 背景延迟）</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-editor"><span>📝 大文本与底栏粘贴防卡顿（4千字保换行 · ≥32KB极速防冻）</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-lib-char"><span>🃏 角色卡管理面板加速（大型资源库懒加载 · 渲染隔离）</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-lib-wi"><span>📖 世界书管理面板加速（折叠隔离）</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-tpl-hints"><span>🏷️ 头像模板预标记（克隆前即懒加载）</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-save-queue"><span>📦 设置保存串行队列（防并发写盘覆盖）</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-bg-parallel"><span>🚀 背景与文件夹并发预取</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-mvu-preload"><span>🔥 MVU 框架外链空闲预热（纯缓存不执行）</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-extclean"><span>🧹 启动时自动清理已卸载扩展残留（disabledExtensions）</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-charpf"><span>🚨 切角色卡自动预检高危黑洞并弹窗提醒</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-blackbox"><span>🛫 流式崩溃监测（极轻量 · 仅抓凶手）</span></label>
+          <label class="checkbox_label" title="微任务直出缓存人设头像接口，减少切聊与打开面板卡顿"><input type="checkbox" class="ft-d-avatar"><span>⚡ 人设头像加载加速</span></label>
+          <label class="checkbox_label" title="微任务直出缓存世界书读取接口，切换聊天/查看世界书更快"><input type="checkbox" class="ft-d-wi"><span>📚 世界书读取加速</span></label>
+          <label class="checkbox_label" title="聊天 DOM 虚拟化：长聊天时只渲染当前屏幕附近的楼层，滑动不掉帧"><input type="checkbox" class="ft-d-vlist"><span>🧬 长聊天滑动提速</span></label>
+          <label class="checkbox_label" title="大预设 Sortable 合批与渲染隔离：几百条预设切换、拖动不卡顿"><input type="checkbox" class="ft-d-preset"><span>🎛️ 大预设切换与拖动加速</span></label>
+          <label class="checkbox_label" title="正则防卡死与加速盾：拦截高危回溯正则并合并频繁开关"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死保护</span></label>
+          <label class="checkbox_label" title="人设抽屉懒加载、最近聊天缓存与背景墙渲染隔离"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊流畅优化</span></label>
+          <label class="checkbox_label" title="4千字输入框保换行防回流，≥32KB 代码框极速防冻"><input type="checkbox" class="ft-d-editor"><span>📝 大文本与粘贴防卡顿</span></label>
+          <label class="checkbox_label" title="大型角色卡管理面板懒加载与渲染隔离"><input type="checkbox" class="ft-d-lib-char"><span>🃏 角色卡列表加速</span></label>
+          <label class="checkbox_label" title="世界书管理面板折叠条目渲染隔离"><input type="checkbox" class="ft-d-lib-wi"><span>📖 世界书列表加速</span></label>
+          <label class="checkbox_label" title="头像模板预标记：克隆前即启用浏览器原生懒加载"><input type="checkbox" class="ft-d-tpl-hints"><span>🏷️ 角色头像懒加载优化</span></label>
+          <label class="checkbox_label" title="设置保存串行队列：多扩展同时保存时防止互相覆盖丢配置"><input type="checkbox" class="ft-d-save-queue"><span>📦 设置保存防丢队列</span></label>
+          <label class="checkbox_label" title="打开背景面板时并发预取文件夹列表"><input type="checkbox" class="ft-d-bg-parallel"><span>🚀 背景图库预加载</span></label>
+          <label class="checkbox_label" title="空闲时只读预热 MVU 外链进 HTTP 缓存，不执行代码"><input type="checkbox" class="ft-d-mvu-preload"><span>🔥 MVU 框架提前预热</span></label>
+          <label class="checkbox_label" title="自动清理已卸载旧扩展遗留在 disabledExtensions 的残留记录"><input type="checkbox" class="ft-d-extclean"><span>🧹 自动清理已卸载旧扩展残留</span></label>
+          <label class="checkbox_label" title="切换角色卡时自动静默预检高危正则或高危脚本"><input type="checkbox" class="ft-d-charpf"><span>🚨 切角色卡自动防雷预检</span></label>
+          <label class="checkbox_label" title="流式崩溃监测：极轻量记录异常前最后一个卡顿来源"><input type="checkbox" class="ft-d-blackbox"><span>🛫 崩溃记录监测（极轻量）</span></label>
         </div>
       </div>
     </div>

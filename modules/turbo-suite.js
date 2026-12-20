@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.23)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.24)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -189,7 +189,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.23";
+  const VERSION = "1.4.24";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -15461,7 +15461,7 @@ button.lt-btn.danger {
               <div class="lt-row">
                 <label class="lt-switch-label" title="微任务直出缓存 POST /api/avatars/get，绕过 Response 流排队，将解析耗时压至 1ms 以内">
                   <input type="checkbox" class="lt-avatar-chk" ${state.avatarCacheEnabled ? "checked" : ""}>
-                  <span>⚡ 人设头像缓存（微任务直出）</span>
+                  <span>⚡ 人设头像加载加速 · 微任务直出缓存</span>
                 </label>
                 <span class="lt-badge-pill lt-avatar-badge ${state.avatarCacheEnabled ? "on" : ""}">${state.avatarCacheEnabled ? "已开启" : "未开启"}</span>
               </div>
@@ -15480,7 +15480,7 @@ button.lt-btn.danger {
               <div class="lt-row">
                 <label class="lt-switch-label" title="按书名微任务直出缓存 POST /api/worldinfo/get；编辑/删除/导入世界书时自动失效防旧数据">
                   <input type="checkbox" class="lt-wi-chk" ${state.wiCacheEnabled ? "checked" : ""}>
-                  <span>📚 世界书缓存（微任务直出）</span>
+                  <span>📚 世界书读取加速 · 微任务直出缓存</span>
                 </label>
                 <span class="lt-badge-pill lt-wi-badge ${state.wiCacheEnabled ? "on" : ""}">${state.wiCacheEnabled ? "已开启" : "未开启"}</span>
               </div>
@@ -15499,7 +15499,7 @@ button.lt-btn.danger {
               <div class="lt-row">
                 <label class="lt-switch-label" title="参考 TauriTavern 有界投影：展开大量历史楼层时仅挂载视口附近楼层与末楼，离屏楼层休眠在内存中">
                   <input type="checkbox" class="lt-vlist-chk" ${state.vListEnabled ? "checked" : ""}>
-                  <span>🧬 聊天 DOM 虚拟化（长聊天防掉帧）</span>
+                  <span>🧬 长聊天滑动提速 · DOM 虚拟化</span>
                 </label>
                 <span class="lt-badge-pill lt-vlist-badge ${state.vListEnabled ? "on" : ""}">${state.vListEnabled ? "运行中" : "未开启"}</span>
               </div>
@@ -15518,7 +15518,7 @@ button.lt-btn.danger {
               <div class="lt-row">
                 <label class="lt-switch-label" title="针对 300~600+ 条目大预设：jQuery UI Sortable 句柄 O(N²)→O(N) 批量优化 + content-visibility:auto 渲染隔离 + Tokenizer 分词微任务缓存">
                   <input type="checkbox" class="lt-preset-chk" ${state.presetBoostEnabled ? "checked" : ""}>
-                  <span>🎛️ 预设提示词加速（大预设防卡顿）</span>
+                  <span>🎛️ 大预设拖动加速 · Sortable 合批与渲染隔离</span>
                 </label>
                 <span class="lt-badge-pill lt-preset-badge ${state.presetBoostEnabled ? "on" : ""}">${state.presetBoostEnabled ? "运行中" : "未开启"}</span>
               </div>
@@ -15534,7 +15534,7 @@ button.lt-btn.danger {
               <div class="lt-row">
                 <label class="lt-switch-label" title="AST 字面量快筛 + 跨度 LRU 缓存 + 内置 PikeVM 线性引擎 + Rust WASM 热插拔 + 批量合并开关防烧心">
                   <input type="checkbox" class="lt-regex-chk">
-                  <span>🛡️ 正则防卡死与加速盾（防回溯 · 开关防烧心）</span>
+                  <span>🛡️ 正则防卡死与加速盾 · 防回溯熔断与开关合并</span>
                 </label>
                 <span class="lt-badge-pill lt-regex-badge">未开启</span>
               </div>
@@ -15582,7 +15582,7 @@ button.lt-btn.danger {
               <div class="lt-row">
                 <label class="lt-switch-label" title="针对深度归因揪出的三大隐藏瓶颈：人设抽屉隐藏高清图懒加载(省20MB+) + 最近聊天微任务缓存(省700ms关聊) + 背景墙渲染隔离">
                   <input type="checkbox" class="lt-uiboost-chk">
-                  <span>🖼️ 界面与切聊加速（人设懒加载 · 近聊缓存 · 背景隔离）</span>
+                  <span>🖼️ 界面与切聊流畅优化 · 懒加载/近聊缓存/背景隔离</span>
                 </label>
                 <span class="lt-badge-pill lt-uiboost-badge">未开启</span>
               </div>
@@ -15605,7 +15605,7 @@ button.lt-btn.danger {
               <div class="lt-row">
                 <label class="lt-switch-label" title="1) 聊天底栏(#send_textarea)与楼层编辑框(.edit_textarea) ≥4,000字：保留自动换行，关闭拼检并锁死高度防回流，发完即还原；2) 正则/脚本/大弹窗代码框 ≥16KB：禁折行/拼检/自动伸缩">
                   <input type="checkbox" class="lt-editor-chk">
-                  <span>📝 大文本与底栏粘贴防卡顿（4千字保换行 · ≥32KB极速防冻）</span>
+                  <span>📝 大文本与粘贴防卡顿 · 4千字保换行/≥32KB极速防冻</span>
                 </label>
                 <span class="lt-badge-pill lt-editor-badge">未开启</span>
               </div>
@@ -15624,11 +15624,11 @@ button.lt-btn.danger {
               <div class="lt-row" style="gap:10px;">
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="覆盖 #rm_print_characters_block：新增头像增量懒加载与异步解码 + 自适应行高 content-visibility 渲染隔离（保护拖拽/多选/焦点）">
                   <input type="checkbox" class="lt-lib-char-chk">
-                  <span>角色卡管理面板加速</span>
+                  <span>角色卡列表加速 · 懒加载与渲染隔离</span>
                 </label>
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="覆盖 #WorldInfo / #world_popup_entries_list：折叠条目渲染隔离（展开/Select2 全豁免）+ 复用世界书缓存">
                   <input type="checkbox" class="lt-lib-wi-chk">
-                  <span>世界书管理面板加速</span>
+                  <span>世界书列表加速 · 折叠条目隔离</span>
                 </label>
               </div>
               <div class="lt-sub-status lt-lib-status">关闭状态（不改动原生分页、搜索、排序与编辑行为）</div>
@@ -15642,23 +15642,23 @@ button.lt-btn.danger {
               <div class="lt-row" style="gap:8px;">
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="启动时直接给 #character_template / #user_avatar_template / #inline_avatar_template 里的 img 打上 loading=lazy 与 decoding=async，克隆天生带懒加载、零观察器开销">
                   <input type="checkbox" class="lt-fb-tpl-chk">
-                  <span>🏷️ 头像模板预标记</span>
+                  <span>🏷️ 头像懒加载优化 · 模板预标记</span>
                 </label>
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="将并发的 POST /api/settings/save 严格按顺序串行排队，防止多扩展同时写盘互相覆盖">
                   <input type="checkbox" class="lt-fb-saveq-chk">
-                  <span>📦 设置保存串行队列</span>
+                  <span>📦 设置保存防丢队列 · 串行排队写盘</span>
                 </label>
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="请求背景列表时同步并发预取背景文件夹列表，缩短首次打开背景面板的等待时间">
                   <input type="checkbox" class="lt-fb-bgpar-chk">
-                  <span>🚀 背景与文件夹并发预取</span>
+                  <span>🚀 背景图库预加载 · 并发预取</span>
                 </label>
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="仅从已启用助手脚本中提取官方白名单 MVU 框架 URL，在酒馆空闲时预热进浏览器 HTTP 缓存（绝不执行代码、绝不修改角色卡）">
                   <input type="checkbox" class="lt-fb-mvu-chk">
-                  <span>🔥 MVU 外链空闲预热</span>
+                  <span>🔥 MVU 框架提前预热 · 空闲只读缓存</span>
                 </label>
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="仅在同时使用柏宝箱(ST-BaiBai-Tools)管理大预设时按需开启：自动回收切预设后脱离 DOM 的旧 Sortable 实例，不影响正在进行的拖拽">
                   <input type="checkbox" class="lt-fb-sortable-chk">
-                  <span>🧹 柏宝箱离屏 Sortable 回收</span>
+                  <span>🧹 柏宝箱防内存泄漏 · 离屏 Sortable 回收</span>
                 </label>
               </div>
               <div class="lt-row">
