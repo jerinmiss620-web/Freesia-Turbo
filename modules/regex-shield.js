@@ -438,10 +438,29 @@ function passesLiteralPrefilter(clauses, inputStr, ignoreCase) {
 /* ── 静态 ReDoS 灾难性回溯识别器 ── */
 
 function isWhitespaceOnlyClass(node) {
-  if (!node || node.type !== "class" || node.negated || node.isAll || node.parts.length === 0) return false;
+  if (!node) return false;
+  if (node.type === "builtin" && node.kind === "s") return true;
+  if (node.type !== "class" || node.negated || node.isAll || node.parts.length === 0) return false;
   return node.parts.every(
-    (p) => p.type === "char" && (p.value === " " || p.value === "\t" || p.value === "\r" || p.value === "\n")
+    (p) =>
+      (p.type === "char" &&
+        (p.value === " " ||
+          p.value === "\t" ||
+          p.value === "\r" ||
+          p.value === "\n" ||
+          p.value === "\u3000" ||
+          p.value === "\xa0" ||
+          p.value === "\f" ||
+          p.value === "\v")) ||
+      (p.type === "builtin" && p.kind === "s")
   );
+}
+
+function isSimpleDelimitedNegatedClass(node) {
+  // 例如 [^§]*、[^<\r\n]*、[^\r\n]*、[^》§]+ 等小排除集的定界扫描，不属于无界通配
+  if (!node || node.type !== "class" || !node.negated || node.isAll) return false;
+  if (node.parts.length === 0 || node.parts.length > 4) return false;
+  return node.parts.every((p) => p.type === "char");
 }
 
 function isWildcardAtom(node) {
@@ -449,11 +468,50 @@ function isWildcardAtom(node) {
   if (node.type === "any") return true;
   if (node.type === "class") {
     if (isWhitespaceOnlyClass(node)) return false;
+    if (isSimpleDelimitedNegatedClass(node)) return false;
     return Boolean(node.isAll || node.negated || node.parts.length >= 2);
   }
   if (node.type === "builtin") return node.kind !== "s";
   if (node.type === "group") return isWildcardAtom(node.child);
   return false;
+}
+
+function isTemperedGreedyQuant(quantNode) {
+  // 识别 (?:(?!...)[\s\S])*? / (?:(?!...).)*? 等 Tempered Greedy 定界扫描
+  if (!quantNode || quantNode.type !== "quant" || quantNode.child?.type !== "group") return false;
+  const inner = quantNode.child.child;
+  if (!inner || inner.type !== "seq" || inner.items.length !== 2) return false;
+  const [first, second] = inner.items;
+  if (!first || first.type !== "group" || first.kind !== "negLookahead") return false;
+  return Boolean(
+    second &&
+      (second.type === "any" ||
+        second.type === "char" ||
+        second.type === "class" ||
+        second.type === "builtin")
+  );
+}
+
+function hasMandatoryDelimiterLiteral(node) {
+  if (!node) return false;
+  if (node.type === "char") return true;
+  if (node.type === "group") {
+    if (node.kind === "posLookahead" || node.kind === "negLookahead" ||
+        node.kind === "posLookbehind" || node.kind === "negLookbehind") return false;
+    return hasMandatoryDelimiterLiteral(node.child);
+  }
+  if (node.type === "seq") return node.items.some(hasMandatoryDelimiterLiteral);
+  if (node.type === "alt") return node.branches.length > 0 && node.branches.every(hasMandatoryDelimiterLiteral);
+  return false;
+}
+
+function hasStrongLiteralAnchor(source) {
+  const s = String(source || "").trim();
+  // 如 ^?§\w+§ 或 ^?<tag> 等强字面量锚点开头
+  return (
+    /^(?:\^(?:\([^)]+\)|\[[^\]]+\]\*)?)?§[A-Za-z0-9_-]{1,24}§/.test(s) ||
+    /^(?:\^(?:\([^)]+\)|\[[^\]]+\]\*)?)?<[A-Za-z][A-Za-z0-9_-]{1,24}[>\s]/.test(s)
+  );
 }
 
 function collectLeadingDisjointTriggerChars(node) {
@@ -520,8 +578,23 @@ function isSafeUnrolledLoopGroup(quantNode) {
   const inner = quantNode.child.child;
   if (!inner || inner.type !== "seq" || inner.items.length < 2) return false;
 
-  const triggers = collectLeadingDisjointTriggerChars(inner.items[0]);
+  // 允许循环前导存在可选水平空白 [ \t\u3000\xa0]*，只要后面紧跟互斥的非空白触发字面量（如 「...」\n）
+  let startIdx = 0;
+  let hasLeadingWs = false;
+  if (
+    inner.items[0]?.type === "quant" &&
+    isWhitespaceOnlyClass(inner.items[0].child) &&
+    inner.items.length >= 3
+  ) {
+    hasLeadingWs = true;
+    startIdx = 1;
+  }
+
+  const triggers = collectLeadingDisjointTriggerChars(inner.items[startIdx]);
   if (!triggers || triggers.length === 0) return false;
+  if (hasLeadingWs && triggers.some((t) => t === " " || t === "\t" || t === "\r" || t === "\n" || t === "\u3000" || t === "\xa0")) {
+    return false;
+  }
   const triggerSet = new Set(triggers);
 
   // 校验触发首字符与循环尾段互斥，且内部无其他复杂嵌套量词或万能通配
@@ -591,7 +664,7 @@ function isSafeUnrolledLoopGroup(quantNode) {
     }
   }
 
-  for (let i = 1; i < inner.items.length; i++) {
+  for (let i = startIdx + 1; i < inner.items.length; i++) {
     checkTail(inner.items[i]);
     if (hasDisallowed) return false;
   }
@@ -623,8 +696,9 @@ function canMatchEmpty(node) {
 
 function analyzeReDoSHazard(ast, source) {
   const reasons = [];
+  const strongAnchor = hasStrongLiteralAnchor(source);
 
-  function walk(node, inQuant) {
+  function walk(node, inQuant, outerHasDelimiter, inLookaround = false) {
     if (!node) return;
     if (node.type === "quant") {
       const unbounded = !Number.isFinite(node.max) || (node.max - node.min >= 4);
@@ -632,9 +706,24 @@ function analyzeReDoSHazard(ast, source) {
       if (!inQuant && unbounded && isSafeUnrolledLoopGroup(node)) {
         return;
       }
+      if (!inQuant && unbounded && isTemperedGreedyQuant(node)) {
+        // Tempered Greedy 若已有限定上限 {0,N}、处于前瞻/后顾断言内、或有强字面量锚点，不作高回溯告警；仅无界无锚点时提示平方级长文偏慢
+        if (
+          !Number.isFinite(node.max) &&
+          !inLookaround &&
+          !strongAnchor &&
+          !reasons.includes("高回溯风险(平方级/长文偏慢)")
+        ) {
+          reasons.push("高回溯风险(平方级/长文偏慢)");
+        }
+        return;
+      }
       if (inQuant && unbounded) {
-        if (!reasons.includes("嵌套量词(指数级回溯风险)")) {
-          reasons.push("嵌套量词(指数级回溯风险)");
+        const label = outerHasDelimiter
+          ? "高回溯风险(平方级/长文偏慢)"
+          : "嵌套量词(指数级回溯风险)";
+        if (!reasons.includes(label)) {
+          reasons.push(label);
         }
       }
       if (unbounded && canMatchEmpty(node.child)) {
@@ -645,13 +734,19 @@ function analyzeReDoSHazard(ast, source) {
       if (repeating && node.child?.type === "group" && node.child.child?.type === "alt") {
         const branches = node.child.child.branches;
         const wildCnt = branches.filter((b) => isWildcardAtom(b) || b.type === "quant").length;
-        if (wildCnt >= 1 && branches.length >= 2) {
+        // 互斥分支（如 \s | <\/tag>）不算重叠通配
+        const leading = branches.map(collectLeadingDisjointTriggerChars);
+        const allDisjointAlts =
+          leading.every((x) => Array.isArray(x) && x.length > 0) &&
+          new Set(leading.flat()).size === leading.flat().length;
+        if (!allDisjointAlts && wildCnt >= 1 && branches.length >= 2) {
           if (!reasons.includes("重复分支含通配/重叠匹配")) {
             reasons.push("重复分支含通配/重叠匹配");
           }
         }
       }
-      walk(node.child, inQuant || repeating);
+      const nextDelimiter = outerHasDelimiter || hasMandatoryDelimiterLiteral(node.child);
+      walk(node.child, inQuant || repeating, nextDelimiter, inLookaround);
       return;
     }
     if (node.type === "seq") {
@@ -669,28 +764,35 @@ function analyzeReDoSHazard(ast, source) {
           if (prevWasWildQuant) adjacentWild = true;
         }
         prevWasWildQuant = isWQ;
-        walk(it, inQuant);
+        walk(it, inQuant, outerHasDelimiter, inLookaround);
       }
       if (adjacentWild && !reasons.includes("相邻无限通配符(多项式爆炸)")) {
         reasons.push("相邻无限通配符(多项式爆炸)");
-      } else if (wildQuants >= 3 && !reasons.includes(`多段无限通配(${wildQuants}处)`)) {
+      } else if (wildQuants >= (strongAnchor ? 5 : 3) && !reasons.includes(`多段无限通配(${wildQuants}处)`)) {
         reasons.push(`多段无限通配(${wildQuants}处)`);
       }
       return;
     }
     if (node.type === "alt") {
-      for (let i = 0; i < node.branches.length; i++) walk(node.branches[i], inQuant);
+      for (let i = 0; i < node.branches.length; i++) walk(node.branches[i], inQuant, outerHasDelimiter, inLookaround);
       return;
     }
     if (node.type === "group") {
-      walk(node.child, inQuant);
+      const nextLookaround =
+        inLookaround ||
+        node.kind === "posLookahead" ||
+        node.kind === "negLookahead" ||
+        node.kind === "posLookbehind" ||
+        node.kind === "negLookbehind";
+      walk(node.child, inQuant, outerHasDelimiter, nextLookaround);
     }
   }
 
-  walk(ast.root, false);
+  walk(ast.root, false, false);
   if (
     source.length > 420 &&
     reasons.length === 0 &&
+    !strongAnchor &&
     /(?:\.\*|\.\+|\[\\s\\S\][*+]|\[\\S\\s\][*+]|\[\\w\\W\][*+]|\[\\W\\w\][*+])/.test(source)
   ) {
     reasons.push(`超长复杂正则(${source.length}字符)`);
@@ -1459,9 +1561,16 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
       return;
     }
 
+    const effectiveBudgetMs =
+      job.input && job.input.length >= 50000
+        ? Math.max(Number(job.budgetMs) || 150, 280)
+        : Number(job.budgetMs) || 150;
+
+    let bootTimer = null;
     const done = (res) => {
       if (settled) return;
       settled = true;
+      if (bootTimer !== null) WIN.clearTimeout(bootTimer);
       if (timer !== null) WIN.clearTimeout(timer);
       if (w) {
         w.onmessage = null;
@@ -1472,8 +1581,24 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
       drainWorkerQueue();
     };
 
+    const startExecBudgetTimer = () => {
+      if (settled || timer !== null) return;
+      if (bootTimer !== null) {
+        WIN.clearTimeout(bootTimer);
+        bootTimer = null;
+      }
+      timer = WIN.setTimeout(() => {
+        killWorker();
+        done({ ok: false, timeout: true, budgetMs: effectiveBudgetMs });
+      }, effectiveBudgetMs);
+    };
+
     w.onmessage = (ev) => {
       if (ev.data?.id !== jobId) return;
+      if (ev.data?.type === "started") {
+        startExecBudgetTimer();
+        return;
+      }
       done(ev.data);
     };
     w.onerror = (ev) => {
@@ -1481,10 +1606,11 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
       done({ ok: false, error: String(ev?.message || "worker error") });
     };
 
-    timer = WIN.setTimeout(() => {
+    // 冷启动/调度保护：等待 Worker 回执 started 后再启动 150ms（>50KB 为 280ms）执行熔断计时；若 1500ms 仍未启动则兜底强杀
+    bootTimer = WIN.setTimeout(() => {
       killWorker();
-      done({ ok: false, timeout: true, budgetMs: job.budgetMs });
-    }, job.budgetMs);
+      done({ ok: false, timeout: true, budgetMs: effectiveBudgetMs, coldStartTimeout: true });
+    }, 1500);
 
     try {
       w.postMessage({

@@ -303,3 +303,23 @@ test("detectRegexPatternReDoS and inspectRegexEntryRisk do not false-positive on
     "adjacent_wildcards"
   );
 });
+
+test("detectRegexPatternReDoS denoises whitespace/delimited classes, anchored stubs, and tempered greedy loops", () => {
+  // 1) [ \t\u3000\xa0]* + [^§]* + §hs§ anchor must NOT trigger 多段无限通配
+  const anchoredStub = "/§hs§([^§]*?)[ \\t\\u3000\\xa0]*(\\d{1,2}[:：]\\d{2})§hw§[ \\t\\u3000\\xa0]*《[^》§]+》[ \\t\\u3000\\xa0]*§\\/hs§/g";
+  assert.equal(detectRegexPatternReDoS(anchoredStub), null);
+
+  // 2) Bounded tempered greedy inside lookahead must NOT trigger hazard
+  const boundedLookahead = "/^[ \\t\\u3000\\xa0]*([^\\r\\n]*?)$(?=(?:(?!§pub§)[\\s\\S]){0,20000}?§\\/pub§)/gm";
+  assert.equal(detectRegexPatternReDoS(boundedLookahead), null);
+
+  // 3) Delimited quote loop & tempered greedy must NOT be mislabeled as exponential nested quantifiers
+  const quoteLoop = detectRegexPatternReDoS("/((?:[ \\t\\u3000\\xa0]*「[^\\r\\n]*」[ \\t\\u3000\\xa0]*\\r?\\n(?:[ \\t\\u3000\\xa0]*\\r?\\n)*)+)/g");
+  if (quoteLoop) {
+    assert.ok(!quoteLoop.reasons.some((r) => /指数级/.test(r)));
+  }
+  const tempered = detectRegexPatternReDoS("/`{3}((?:(?!`{3}|~{3})[\\s\\S])*?)`{3}/g");
+  if (tempered) {
+    assert.ok(!tempered.reasons.some((r) => /指数级/.test(r)));
+  }
+});
