@@ -7,6 +7,11 @@
 export const FREESIA_REPO_URL = "https://github.com/jerinmiss620-web/Freesia-Turbo";
 export const FREESIA_ZIP_URL = "https://github.com/jerinmiss620-web/Freesia-Turbo/archive/refs/heads/main.zip";
 export const FREESIA_RELEASE_API_URL = "https://api.github.com/repos/jerinmiss620-web/Freesia-Turbo/releases/latest";
+export const FREESIA_CHANGELOG_URLS = Object.freeze([
+  "https://raw.githubusercontent.com/jerinmiss620-web/Freesia-Turbo/main/CHANGELOG.md",
+  "https://cdn.jsdelivr.net/gh/jerinmiss620-web/Freesia-Turbo@main/CHANGELOG.md",
+]);
+export const FREESIA_CHANGELOG_HTML_URL = `${FREESIA_REPO_URL}/blob/main/CHANGELOG.md`;
 export const FREESIA_MANIFEST_URLS = Object.freeze([
   "https://raw.githubusercontent.com/jerinmiss620-web/Freesia-Turbo/main/manifest.json",
   "https://cdn.jsdelivr.net/gh/jerinmiss620-web/Freesia-Turbo@main/manifest.json",
@@ -84,6 +89,40 @@ async function fetchWithTimeout(fetchFn, url, options = {}, timeoutMs = 8000) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function extractChangelogSection(markdown, targetVersion = "") {
+  const text = String(markdown || "").replace(/\r\n/g, "\n");
+  if (!text.trim()) return null;
+  const headingRe = /^##\s+v?(\d+(?:\.\d+)+)\b([^\n]*)$/gm;
+  const sections = [];
+  let match;
+  while ((match = headingRe.exec(text)) !== null) {
+    sections.push({
+      version: match[1].trim(),
+      title: `v${match[1].trim()}${match[2] || ""}`.trim(),
+      bodyStart: match.index + match[0].length,
+      headingStart: match.index,
+    });
+  }
+  if (sections.length === 0) return null;
+  const normalizedTarget = String(targetVersion || "").trim().replace(/^v/i, "");
+  let chosenIdx = -1;
+  if (normalizedTarget) {
+    chosenIdx = sections.findIndex((s) => compareSemver(s.version, normalizedTarget) === 0);
+  } else {
+    chosenIdx = 0;
+  }
+  if (chosenIdx === -1) return null;
+  const current = sections[chosenIdx];
+  const next = sections[chosenIdx + 1];
+  const body = text.slice(current.bodyStart, next ? next.headingStart : text.length).trim();
+  return {
+    version: current.version,
+    title: current.title,
+    body,
+    htmlUrl: FREESIA_CHANGELOG_HTML_URL,
+  };
 }
 
 export function createExtensionUpdater({
@@ -348,7 +387,31 @@ export function createExtensionUpdater({
     return inFlight;
   }
 
-  async function fetchLatestReleaseNotes() {
+  async function fetchChangelogFromRepo(targetVersion = "") {
+    const fetchFn = getFetch();
+    const ts = Date.now();
+    const results = await Promise.all(
+      FREESIA_CHANGELOG_URLS.map(async (baseUrl) => {
+        const sep = baseUrl.includes("?") ? "&" : "?";
+        const url = `${baseUrl}${sep}_ft=${ts}`;
+        try {
+          const resp = await fetchWithTimeout(fetchFn, url, { method: "GET", cache: "no-store" }, 6000);
+          if (!resp || !resp.ok) return null;
+          const md = await resp.text();
+          return extractChangelogSection(md, targetVersion);
+        } catch (_) {
+          return null;
+        }
+      })
+    );
+    return results.find(Boolean) || null;
+  }
+
+  async function fetchLatestReleaseNotes(targetVersion = "") {
+    // 优先读取仓库内置 CHANGELOG.md（零 API 限流、随 git push 自动同步）
+    const fromChangelog = await fetchChangelogFromRepo(targetVersion);
+    if (fromChangelog) return fromChangelog;
+
     const fetchFn = getFetch();
     try {
       const resp = await fetchWithTimeout(
@@ -380,7 +443,7 @@ export function createExtensionUpdater({
   async function checkForUpdate() {
     const res = await checkAndUpdate({ autoUpdate: false });
     if (res && (res.status === "update_available" || res.status === "not_git_repo")) {
-      const releaseNotes = await fetchLatestReleaseNotes();
+      const releaseNotes = await fetchLatestReleaseNotes(res.remoteVersion || "");
       return { ...res, releaseNotes };
     }
     return { ...res, releaseNotes: null };

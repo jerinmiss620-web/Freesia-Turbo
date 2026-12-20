@@ -4,6 +4,7 @@ import {
   compareSemver,
   inferExtensionNameFromUrl,
   matchInstalledExtension,
+  extractChangelogSection,
   createExtensionUpdater,
 } from "../modules/extension-updater.js";
 
@@ -40,7 +41,7 @@ test("createExtensionUpdater handles up_to_date, Git update, and ZIP non-git-rep
     fetch: async (url, init = {}) => {
       const handler = routes[url] || Object.entries(routes).find(([k]) => String(url).startsWith(k))?.[1];
       if (!handler) {
-        if (String(url).startsWith("https://raw.githubusercontent.com")) {
+        if (String(url).startsWith("https://raw.githubusercontent.com") || String(url).includes("CHANGELOG.md")) {
           return new Response("Not Found", { status: 404 });
         }
         throw new Error("unexpected url " + url);
@@ -172,4 +173,31 @@ test("createExtensionUpdater handles up_to_date, Git update, and ZIP non-git-rep
   // Generic 403 error should report the actual git error instead of falsely blaming missing .git
   assert.match(staleRes.message, /fatal: unable to access repo/);
   assert.doesNotMatch(staleRes.message, /缺少 \.git 记录/);
+
+  // 8. extractChangelogSection & checkForUpdate prefers CHANGELOG.md over GitHub Releases API
+  const sampleMd = "# Changelog\n\n## v1.4.21 (2026-12-20)\n\n### ✨ 改进\n- 脚本执事 v2\n\n## v1.4.20\n\n- 旧说明\n";
+  const sec21 = extractChangelogSection(sampleMd, "1.4.21");
+  assert.equal(sec21?.version, "1.4.21");
+  assert.match(sec21?.body || "", /脚本执事 v2/);
+  assert.doesNotMatch(sec21?.body || "", /旧说明/);
+  assert.equal(extractChangelogSection(sampleMd, "9.9.9"), null);
+
+  let ghApiCalled = false;
+  const changelogUpdater = createExtensionUpdater({
+    currentVersion: "1.4.20",
+    moduleUrl: "http://127.0.0.1:8000/scripts/extensions/third-party/Freesia-Turbo/modules/extension-updater.js",
+    win: makeWin({
+      "/api/extensions/discover": async () => new Response(JSON.stringify([{ name: "third-party/Freesia-Turbo", type: "global" }]), { status: 200 }),
+      "https://raw.githubusercontent.com/jerinmiss620-web/Freesia-Turbo/main/manifest.json": async () => new Response(JSON.stringify({ version: "1.4.21" }), { status: 200 }),
+      "https://cdn.jsdelivr.net/gh/jerinmiss620-web/Freesia-Turbo@main/manifest.json": async () => new Response(JSON.stringify({ version: "1.4.21" }), { status: 200 }),
+      "https://raw.githubusercontent.com/jerinmiss620-web/Freesia-Turbo/main/CHANGELOG.md": async () => new Response(sampleMd, { status: 200 }),
+      "https://api.github.com/repos/jerinmiss620-web/Freesia-Turbo/releases/latest": async () => { ghApiCalled = true; return new Response("Not Found", { status: 404 }); },
+      "/api/extensions/version": async () => new Response(JSON.stringify({ isUpToDate: false, currentBranchName: "main", remoteUrl: "https://github.com/jerinmiss620-web/Freesia-Turbo" }), { status: 200 }),
+    }),
+  });
+  const clRes = await changelogUpdater.checkForUpdate();
+  assert.equal(clRes.status, "update_available");
+  assert.equal(clRes.releaseNotes?.version, "1.4.21");
+  assert.match(clRes.releaseNotes?.body || "", /脚本执事 v2/);
+  assert.equal(ghApiCalled, false);
 });
