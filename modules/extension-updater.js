@@ -6,6 +6,7 @@
 
 export const FREESIA_REPO_URL = "https://github.com/jerinmiss620-web/Freesia-Turbo";
 export const FREESIA_ZIP_URL = "https://github.com/jerinmiss620-web/Freesia-Turbo/archive/refs/heads/main.zip";
+export const FREESIA_RELEASE_API_URL = "https://api.github.com/repos/jerinmiss620-web/Freesia-Turbo/releases/latest";
 export const FREESIA_MANIFEST_URLS = Object.freeze([
   "https://cdn.jsdelivr.net/gh/jerinmiss620-web/Freesia-Turbo@main/manifest.json",
   "https://raw.githubusercontent.com/jerinmiss620-web/Freesia-Turbo/main/manifest.json",
@@ -263,14 +264,15 @@ export function createExtensionUpdater({
 
       if (!remoteNewer && !gitOutdated) {
         const nonGitTip = gitVer.isNotGit
-          ? "（提示：检测到本地不是 Git 仓库，酒馆「扩展管理」不会显示更新按钮；如需日后自动更新，建议通过 Git 链接重装）"
+          ? "（当前目录非 Git 仓库，酒馆后端无法原地 git pull；如需一键更新，请用 Git 链接重装一次）"
           : "";
         return {
           status: "up_to_date",
           currentVersion,
           remoteVersion: remoteVer || currentVersion,
           extInfo,
-          actions: gitVer.isNotGit ? ["copy_git"] : [],
+          isNotGit: Boolean(gitVer.isNotGit),
+          actions: [],
           message: `✅ 当前已是最新版本 v${currentVersion}${nonGitTip}`,
         };
       }
@@ -328,8 +330,73 @@ export function createExtensionUpdater({
     return inFlight;
   }
 
+  async function fetchLatestReleaseNotes() {
+    const fetchFn = getFetch();
+    try {
+      const resp = await fetchWithTimeout(
+        fetchFn,
+        FREESIA_RELEASE_API_URL,
+        {
+          method: "GET",
+          cache: "no-store",
+          headers: { Accept: "application/vnd.github+json" },
+        },
+        5000
+      );
+      if (!resp || !resp.ok) return null;
+      const data = await resp.json();
+      if (!data || typeof data !== "object") return null;
+      const tag = String(data.tag_name || data.name || "").trim();
+      const body = String(data.body || "").trim();
+      return {
+        version: tag.replace(/^v/i, ""),
+        title: String(data.name || tag || "更新日志").trim(),
+        body,
+        htmlUrl: String(data.html_url || FREESIA_REPO_URL).trim(),
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function checkForUpdate() {
+    const res = await checkAndUpdate({ autoUpdate: false });
+    if (res && (res.status === "update_available" || res.status === "not_git_repo")) {
+      const releaseNotes = await fetchLatestReleaseNotes();
+      return { ...res, releaseNotes };
+    }
+    return { ...res, releaseNotes: null };
+  }
+
+  async function performUpdate(extInfoOverride = null) {
+    const extInfo = extInfoOverride && extInfoOverride.extensionName
+      ? extInfoOverride
+      : await discoverLocalExtension();
+    const upd = await runServerExtensionUpdate(extInfo);
+    if (!upd.ok) {
+      return {
+        status: "update_failed",
+        currentVersion,
+        extInfo,
+        error: upd.error,
+        actions: ["copy_git", "download_zip"],
+        message: `⚠️ 调用酒馆原地更新失败：${upd.error}。可检查代理网络，或下载最新 ZIP 覆盖解压。`,
+      };
+    }
+    return {
+      status: "updated",
+      currentVersion,
+      extInfo,
+      actions: ["reload"],
+      message: "✅ 已通过酒馆 Git 接口原地更新完成！刷新酒馆页面即可生效。",
+    };
+  }
+
   return {
     checkAndUpdate,
+    checkForUpdate,
+    performUpdate,
+    fetchLatestReleaseNotes,
     discoverLocalExtension,
     fetchRemoteManifest,
     repoUrl: FREESIA_REPO_URL,

@@ -1,9 +1,10 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.19)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.20)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar } from "./blackhole-radar.js";
+import { createScriptButler, buildButlerMarkdown } from "./script-butler.js";
 import { inspectRegexEntryRisk } from "./character-card-preflight.js";
 
 export function selectLiveTleLoader(win) {
@@ -188,7 +189,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.19";
+  const VERSION = "1.4.20";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -381,6 +382,11 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
     wiHitCount: 0,
     blackholeReport: null,
     bhResolveRemote: true,
+    butlerPlan: null,
+    butlerTreeError: "",
+    butlerCanWrite: false,
+    butlerOnlyTopLevel: true,
+    butlerGroupDisabled: true,
 
     // 可选加速 3：聊天 DOM 虚拟化
     vListEnabled: Boolean(initVListPref.enabled),
@@ -1411,6 +1417,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   };
 
   const blackholeRadar = createBlackholeRadar({ regexShield });
+  const scriptButler = createScriptButler({ win: WIN, blackholeRadar });
 
   const analyzers = createInternalAnalyzers({
     win: WIN,
@@ -7633,6 +7640,9 @@ button.lt-btn {
   cursor: pointer;
   background: rgb(from var(--SmartThemeQuoteColor, #8b91bd) r g b / .25);
   color: var(--SmartThemeBodyColor, #f4f4f5);
+  white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 100%;
   transition: background .15s;
 }
 
@@ -13529,6 +13539,169 @@ button.lt-btn.danger {
     alertsEl.innerHTML = blocks.join("");
   }
 
+  function renderScriptButlerUi() {
+    const panel = DOC.getElementById(PANEL_ID);
+    const root = panel?.__tiRoot;
+    if (!root) return;
+    const statusEl = root.querySelector(".lt-butler-status");
+    const resultsEl = root.querySelector(".lt-butler-results");
+    const applyBtn = root.querySelector(".lt-butler-apply-btn");
+    const undoBtn = root.querySelector(".lt-butler-undo-btn");
+    if (!resultsEl) return;
+
+    const snapInfo = scriptButler.getSnapshotInfo();
+    if (undoBtn) {
+      undoBtn.disabled = !snapInfo.hasSnapshot || !scriptButler.canWrite();
+      undoBtn.title = snapInfo.hasSnapshot
+        ? `还原至 ${snapInfo.savedAt} 的整理前全局脚本快照（共 ${snapInfo.scriptCount} 个脚本）`
+        : "尚未执行过一键整理，暂无撤销快照";
+    }
+
+    const plan = state.butlerPlan;
+    if (!plan) {
+      if (applyBtn) applyBtn.disabled = true;
+      resultsEl.innerHTML = "";
+      return;
+    }
+
+    const sm = plan.summary || {};
+    const canApply = Boolean(state.butlerCanWrite && plan.hasWritableTree && sm.moveCount > 0);
+    if (applyBtn) {
+      applyBtn.disabled = !canApply;
+      applyBtn.classList.toggle("primary", canApply);
+      applyBtn.textContent = sm.moveCount > 0
+        ? `✨ 一键整理全局脚本 (${sm.moveCount})`
+        : "✨ 无需移动";
+    }
+
+    if (statusEl) {
+      const writeHint = state.butlerTreeError
+        ? ` · ⚠️ 读取可写全局树失败（仅建议）：${state.butlerTreeError}`
+        : !state.butlerCanWrite
+          ? " · ⚠️ 未检测到酒馆助手写入 API（仅只读建议）"
+          : "";
+      statusEl.textContent =
+        `分析 ${sm.totalAnalyzed || 0} 个脚本（全局 ${sm.globalCount || 0} · 预设/角色只读 ${sm.nonGlobalAdviceCount || 0}）· 可整理 ${sm.moveCount || 0} 个（新建 ${sm.newFolderCount || 0} / 复用 ${sm.reusedFolderCount || 0} / 保护 ${sm.protectedCount || 0}）· 重复 ${sm.exactDupGroups || 0} · 相似 ${sm.similarPairCount || 0} · 冲突 ${sm.conflictGroupCount || 0}${writeHint}`;
+    }
+
+    const badgeHtml = (badges = []) =>
+      badges
+        .map((b) => {
+          const cls =
+            b.kind === "critical" || b.kind === "high"
+              ? "lt-dup-pill"
+              : b.kind === "compat" || b.kind === "security"
+                ? "lt-pill-purple"
+                : b.kind === "verified"
+                  ? "lt-pill-info"
+                  : "lt-pill-warn";
+          return ` <span class="${cls}">${esc(b.label)}</span>`;
+        })
+        .join("");
+
+    const blocks = [];
+    const rel = plan.relations || {};
+
+    if (rel.exactDuplicates?.length) {
+      blocks.push(
+        `<div style="padding:6px 8px;border-radius:6px;background:rgba(245,158,11,.13);border:1px solid rgba(245,158,11,.42);font-size:12px;margin-top:4px;">
+          <b>👯 检测到 ${rel.exactDuplicates.length} 组完全重复 / 同源改名脚本：</b>
+          ${rel.exactDuplicates
+            .slice(0, 8)
+            .map(
+              (d) =>
+                `<div style="margin-top:3px;">• <code>${esc(d.sha256)}…</code>${d.crossScope ? ` <span class="lt-pill-warn">跨来源</span>` : ""}：${esc(d.scripts.map((x) => `${x.name}${x.enabled ? "" : "(关)"}`).join("、"))}</div>`
+            )
+            .join("")}
+        </div>`
+      );
+    }
+
+    if (rel.nameVersionPairs?.length) {
+      blocks.push(
+        `<div style="padding:6px 8px;border-radius:6px;background:rgba(59,130,246,.11);border:1px solid rgba(59,130,246,.35);font-size:12px;margin-top:4px;">
+          <b>🏷️ 疑似同名新旧版本共存（${rel.nameVersionPairs.length} 组）：</b>
+          ${rel.nameVersionPairs
+            .slice(0, 8)
+            .map((d) => `<div style="margin-top:3px;">• ${esc(d.scripts.map((x) => `${x.name}${x.enabled ? "" : "(关)"}`).join("、"))}</div>`)
+            .join("")}
+        </div>`
+      );
+    }
+
+    if (rel.similarPairs?.length) {
+      blocks.push(
+        `<div style="padding:6px 8px;border-radius:6px;background:rgba(59,130,246,.10);border:1px solid rgba(59,130,246,.30);font-size:12px;margin-top:4px;">
+          <b>🔍 代码高度相似脚本（${rel.similarPairs.length} 对）：</b>
+          ${rel.similarPairs
+            .slice(0, 6)
+            .map((p) => `<div style="margin-top:3px;">• ${p.percent}% 相似：${esc(p.scripts.map((x) => `${x.name}${x.enabled ? "" : "(关)"}`).join(" ↔ "))}</div>`)
+            .join("")}
+        </div>`
+      );
+    }
+
+    if (rel.conflictGroups?.length) {
+      blocks.push(
+        `<div style="padding:6px 8px;border-radius:6px;background:rgba(139,92,246,.12);border:1px solid rgba(139,92,246,.36);font-size:12px;margin-top:4px;">
+          <b>⚠️ 功能重叠 / 兼容冲突提醒（${rel.conflictGroups.length} 组）：</b>
+          ${rel.conflictGroups
+            .slice(0, 6)
+            .map(
+              (c) =>
+                `<div style="margin-top:3px;">• <b>${esc(c.label)}</b>：${esc(c.hint)}<br><span style="opacity:.82;">涉及：${esc(c.scripts.map((x) => x.name).join("、"))}</span></div>`
+            )
+            .join("")}
+        </div>`
+      );
+    }
+
+    if (plan.folderSuggestions?.length) {
+      blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">📁 整理预览（点击「一键整理全局脚本」后自动新建/复用并归类）</div>`);
+      for (const f of plan.folderSuggestions) {
+        const rows = f.scripts
+          .map(
+            (sc) =>
+              `<div style="padding:2px 0;border-top:1px dashed var(--SmartThemeBorderColor,rgba(127,127,127,.22));">• <b>${esc(sc.name)}</b>${sc.enabled ? "" : "（关闭）"}${badgeHtml(sc.riskBadges)}<br><span style="opacity:.78;">来源：${esc(sc.from)} · 依据：${esc((sc.reasons || []).join("；"))}</span></div>`
+          )
+          .join("");
+        blocks.push(
+          `<details class="lt-diag-item" open style="display:block;font-size:12px;margin-top:4px;">
+            <summary><b>${esc(f.name)}</b>（${f.scripts.length} 个 · ${f.isExisting ? "复用现有" : "新建"}${f.highRiskCount ? ` · 高危 ${f.highRiskCount}` : ""}）</summary>
+            ${rows}
+          </details>`
+        );
+      }
+    } else if (plan.hasWritableTree) {
+      blocks.push(`<div class="lt-info-tip" style="margin-top:4px;">✅ 当前全局脚本已经很整洁，没有需要移动的顶层散落脚本。</div>`);
+    }
+
+    if (plan.protectedItems?.length) {
+      blocks.push(
+        `<details class="lt-diag-item" style="display:block;font-size:12px;margin-top:4px;">
+          <summary>🔒 受保护 · 保持原位不移动（${plan.protectedItems.length} 个）</summary>
+          ${plan.protectedItems.map((it) => `<div style="padding:2px 0;">• <b>${esc(it.name)}</b>：${esc(it.skipReason)}</div>`).join("")}
+        </details>`
+      );
+    }
+
+    if (plan.nonGlobalAdvice?.length) {
+      blocks.push(
+        `<details class="lt-diag-item" style="display:block;font-size:12px;margin-top:4px;">
+          <summary>📋 预设 / 角色卡脚本分类建议（只读不自动改动 · ${plan.nonGlobalAdvice.length} 个）</summary>
+          ${plan.nonGlobalAdvice
+            .map(
+              (it) =>
+                `<div style="padding:2px 0;border-top:1px dashed var(--SmartThemeBorderColor,rgba(127,127,127,.22));">• [${esc(it.scope)}] <b>${esc(it.name)}</b> → 建议归入 <b>${esc(it.categoryName)}</b>${badgeHtml(it.riskBadges)}</div>`
+            )
+            .join("")}
+        </details>`
+      );
+    }
+
+    resultsEl.innerHTML = blocks.join("");
+  }
+
   function updateLibraryBoostUi() {
     const panel = DOC.getElementById(PANEL_ID);
     const root = panel?.__tiRoot;
@@ -14000,6 +14173,7 @@ button.lt-btn.danger {
     }
 
     renderBlackholeRadarUi();
+    renderScriptButlerUi();
     renderSummaryBox(summaryEl);
     renderDiffBox(root.querySelector(".lt-diff-box"));
     renderAuditBox();
@@ -15216,6 +15390,31 @@ button.lt-btn.danger {
               <div class="lt-bh-alerts"></div>
             </div>
 
+            <div class="lt-box lt-butler-box">
+              <div class="lt-row">
+                <span class="lt-section-label">🧹 酒馆助手脚本执事（自动分类与收纳）</span>
+                <button type="button" class="lt-btn primary lt-butler-scan-btn" style="padding:2px 8px;font-size:12px;">生成整理建议</button>
+                <button type="button" class="lt-btn lt-butler-copy-btn" style="padding:2px 8px;font-size:12px;" title="复制完整整理建议报告">复制建议</button>
+              </div>
+              <div class="lt-row" style="gap:10px;">
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="不拆散你在酒馆助手里已经建好的文件夹">
+                  <input type="checkbox" class="lt-butler-top-chk" ${state.butlerOnlyTopLevel ? "checked" : ""}>
+                  <span>仅整理顶层散落脚本</span>
+                </label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="将关闭态普通脚本归入「已停用归档」；文件夹本身保持开启，方便日后单点启用">
+                  <input type="checkbox" class="lt-butler-disabled-chk" ${state.butlerGroupDisabled ? "checked" : ""}>
+                  <span>已停用脚本单独归档</span>
+                </label>
+              </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn lt-butler-apply-btn" style="padding:2px 8px;font-size:12px;" disabled title="仅在酒馆助手全局脚本中新建文件夹并移动脚本；绝不删改或切换任何脚本开关">✨ 一键整理全局脚本</button>
+                <button type="button" class="lt-btn lt-butler-undo-btn" style="padding:2px 8px;font-size:12px;" disabled title="还原上次一键整理前的文件夹结构">↩ 撤销上次整理</button>
+                <button type="button" class="lt-btn lt-butler-export-btn" style="padding:2px 8px;font-size:12px;" title="导出全局脚本树 JSON 备份文件">💾 导出备份</button>
+              </div>
+              <div class="lt-sub-status lt-butler-status">复用黑洞雷达识别脚本类别、重复/旧版共存、功能撞车与性能高危；默认只整理全局散落脚本，预设/角色卡仅出建议，写入前自动保留撤销快照。</div>
+              <div class="lt-butler-results"></div>
+            </div>
+
             <div class="lt-shield-bar lt-box"></div>
             <div class="lt-summary-box" style="display:none;"></div>
 
@@ -16016,6 +16215,162 @@ button.lt-btn.danger {
       });
     });
 
+    root.querySelector(".lt-butler-top-chk")?.addEventListener("change", (e) => {
+      state.butlerOnlyTopLevel = Boolean(e.currentTarget.checked);
+    });
+
+    root.querySelector(".lt-butler-disabled-chk")?.addEventListener("change", (e) => {
+      state.butlerGroupDisabled = Boolean(e.currentTarget.checked);
+    });
+
+    root.querySelector(".lt-butler-scan-btn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const old = btn.textContent;
+      btn.textContent = "分析中…";
+      btn.disabled = true;
+      try {
+        const res = await scriptButler.analyze({
+          onlyTopLevel: Boolean(state.butlerOnlyTopLevel),
+          groupDisabledSeparately: Boolean(state.butlerGroupDisabled),
+          resolveRemoteScripts: Boolean(state.bhResolveRemote),
+          recentRecords: state.records,
+        });
+        if (res.radarReport) {
+          state.blackholeReport = res.radarReport;
+          renderBlackholeRadarUi();
+        }
+        state.butlerPlan = res.plan;
+        state.butlerTreeError = res.treeReadError || "";
+        state.butlerCanWrite = Boolean(res.canWrite);
+        renderScriptButlerUi();
+        const sm = res.plan?.summary || {};
+        setStatus(
+          `脚本执事分析完成：共 ${sm.totalAnalyzed || 0} 个脚本 · 可移动 ${sm.moveCount || 0} 个 · 重复 ${sm.exactDupGroups || 0} 组 · 相似 ${sm.similarPairCount || 0} 对 · 冲突 ${sm.conflictGroupCount || 0} 组`,
+          "done"
+        );
+      } catch (err) {
+        setStatus(`脚本执事分析失败：${String(err?.message || err)}`, "err");
+      } finally {
+        btn.disabled = false;
+        if (btn.isConnected) btn.textContent = old;
+      }
+    });
+
+    root.querySelector(".lt-butler-copy-btn")?.addEventListener("click", (e) => {
+      const btn = e.currentTarget;
+      copyTextSafe(buildButlerMarkdown(state.butlerPlan)).then(() => {
+        const old = btn.textContent;
+        btn.textContent = "已复制 ✔";
+        WIN.setTimeout(() => { if (btn.isConnected) btn.textContent = old; }, 1400);
+      });
+    });
+
+    root.querySelector(".lt-butler-apply-btn")?.addEventListener("click", async (e) => {
+      const plan = state.butlerPlan;
+      if (!plan || !(plan.summary?.moveCount > 0)) return;
+      const sm = plan.summary;
+      const okConfirm = typeof WIN.confirm === "function"
+        ? WIN.confirm(
+            `即将按预览整理酒馆助手「全局脚本」：\n` +
+            `- 移动脚本：${sm.moveCount} 个\n` +
+            `- 新建文件夹：${sm.newFolderCount} 个（复用现有启用文件夹 ${sm.reusedFolderCount} 个）\n` +
+            `- 保护跳过：${sm.protectedCount} 个\n\n` +
+            `执事绝不删改或切换任何脚本开关，并在写入前自动保存撤销快照。是否继续？`
+          )
+        : true;
+      if (!okConfirm) return;
+      const btn = e.currentTarget;
+      const old = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "整理中…";
+      try {
+        const res = await scriptButler.applyPlan(plan);
+        if (res.ok) {
+          WIN.toastr?.success?.(res.message, "脚本执事");
+          setStatus(res.message + (res.storageWarning ? `（注意：${res.storageWarning}）` : ""), "done");
+          const refreshed = await scriptButler.analyze({
+            onlyTopLevel: Boolean(state.butlerOnlyTopLevel),
+            groupDisabledSeparately: Boolean(state.butlerGroupDisabled),
+            resolveRemoteScripts: Boolean(state.bhResolveRemote),
+            recentRecords: state.records,
+          });
+          if (refreshed.radarReport) {
+            state.blackholeReport = refreshed.radarReport;
+            renderBlackholeRadarUi();
+          }
+          state.butlerPlan = refreshed.plan;
+          state.butlerTreeError = refreshed.treeReadError || "";
+          state.butlerCanWrite = Boolean(refreshed.canWrite);
+        } else {
+          setStatus(res.message || "一键整理未能执行", "err");
+        }
+        renderScriptButlerUi();
+      } catch (err) {
+        setStatus(`一键整理中止：${String(err?.message || err)}`, "err");
+      } finally {
+        if (btn.isConnected) btn.textContent = old;
+        renderScriptButlerUi();
+      }
+    });
+
+    root.querySelector(".lt-butler-undo-btn")?.addEventListener("click", async (e) => {
+      const snap = scriptButler.getSnapshotInfo();
+      if (!snap.hasSnapshot) return;
+      const okConfirm = typeof WIN.confirm === "function"
+        ? WIN.confirm(`确认还原至 ${snap.savedAt} 的整理前全局脚本目录快照（共 ${snap.scriptCount} 个脚本）吗？`)
+        : true;
+      if (!okConfirm) return;
+      const btn = e.currentTarget;
+      const old = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "还原中…";
+      try {
+        const res = await scriptButler.undoLastApply();
+        if (res.ok) {
+          WIN.toastr?.success?.(res.message, "脚本执事");
+          setStatus(res.message, "done");
+          const refreshed = await scriptButler.analyze({
+            onlyTopLevel: Boolean(state.butlerOnlyTopLevel),
+            groupDisabledSeparately: Boolean(state.butlerGroupDisabled),
+            resolveRemoteScripts: Boolean(state.bhResolveRemote),
+            recentRecords: state.records,
+          });
+          if (refreshed.radarReport) {
+            state.blackholeReport = refreshed.radarReport;
+            renderBlackholeRadarUi();
+          }
+          state.butlerPlan = refreshed.plan;
+          state.butlerTreeError = refreshed.treeReadError || "";
+          state.butlerCanWrite = Boolean(refreshed.canWrite);
+        } else {
+          setStatus(res.message || "撤销失败", "err");
+        }
+      } catch (err) {
+        setStatus(`撤销失败：${String(err?.message || err)}`, "err");
+      } finally {
+        if (btn.isConnected) btn.textContent = old;
+        renderScriptButlerUi();
+      }
+    });
+
+    root.querySelector(".lt-butler-export-btn")?.addEventListener("click", async () => {
+      try {
+        const json = await scriptButler.exportSnapshotJson();
+        const blob = new WIN.Blob([json], { type: "application/json;charset=utf-8" });
+        const url = WIN.URL.createObjectURL(blob);
+        const a = DOC.createElement("a");
+        a.href = url;
+        a.download = `tavern-helper-global-scripts-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+        DOC.body.appendChild(a);
+        a.click();
+        a.remove();
+        WIN.setTimeout(() => { try { WIN.URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+        setStatus("已导出酒馆助手全局脚本备份 JSON", "done");
+      } catch (err) {
+        setStatus(`导出备份失败：${String(err?.message || err)}`, "err");
+      }
+    });
+
     root.querySelector(".lt-lib-char-chk")?.addEventListener("change", (e) => {
       libraryBoost?.setPref("charPanelBoost", e.target.checked);
       updateLibraryBoostUi();
@@ -16614,6 +16969,8 @@ button.lt-btn.danger {
       }),
       scanBlackholes: (opts) => blackholeRadar.scanBlackholes(opts),
       buildBlackholeMarkdown,
+      buildButlerMarkdown,
+      analyzeScriptsWithButler: (opts) => scriptButler.analyze(opts),
       buildShieldLiveScanMarkdown,
       getRegexTrippedAlerts: () => blackholeRadar.getRegexTrippedAlerts(),
       setBlackholeReportForTest: (rep) => { state.blackholeReport = rep; },

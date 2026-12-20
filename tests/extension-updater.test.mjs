@@ -91,4 +91,62 @@ test("createExtensionUpdater handles up_to_date, Git update, and ZIP non-git-rep
   assert.equal(r3.status, "not_git_repo");
   assert.deepEqual(r3.actions, ["copy_git", "download_zip"]);
   assert.match(r3.message, /Git/);
+
+  // 4. Up to date on non-git repo should NOT force copy_git action button
+  const upToDateNonGit = createExtensionUpdater({
+    currentVersion: "1.4.19",
+    moduleUrl: "http://127.0.0.1:8000/scripts/extensions/third-party/Freesia-Turbo/modules/extension-updater.js",
+    win: makeWin({
+      "/api/extensions/discover": async () => new Response(JSON.stringify([{ name: "third-party/Freesia-Turbo", type: "local" }]), { status: 200 }),
+      "https://cdn.jsdelivr.net": async () => new Response(JSON.stringify({ version: "1.4.19" }), { status: 200 }),
+      "/api/extensions/version": async () => new Response(JSON.stringify({ error: "not a git repository" }), { status: 400 }),
+    }),
+  });
+  const r4 = await upToDateNonGit.checkAndUpdate();
+  assert.equal(r4.status, "up_to_date");
+  assert.deepEqual(r4.actions, []);
+  assert.equal(r4.isNotGit, true);
+
+  // 5. Two-step Tavern-Helper style flow: checkForUpdate (with release notes) -> performUpdate
+  let twoStepUpdateBody = null;
+  const twoStepUpdater = createExtensionUpdater({
+    currentVersion: "1.4.18",
+    moduleUrl: "http://127.0.0.1:8000/scripts/extensions/third-party/Freesia-Turbo/modules/extension-updater.js",
+    win: makeWin({
+      "/api/extensions/discover": async () => new Response(JSON.stringify([{ name: "third-party/Freesia-Turbo", type: "global" }]), { status: 200 }),
+      "https://cdn.jsdelivr.net": async () => new Response(JSON.stringify({ version: "1.4.20" }), { status: 200 }),
+      "/api/extensions/version": async () => new Response(JSON.stringify({ isUpToDate: false, currentBranchName: "main", remoteUrl: "https://github.com/jerinmiss620-web/Freesia-Turbo" }), { status: 200 }),
+      "https://api.github.com/repos/jerinmiss620-web/Freesia-Turbo/releases/latest": async () =>
+        new Response(JSON.stringify({ tag_name: "v1.4.20", name: "v1.4.20", body: "### 修复\n- 按钮防竖排换行" }), { status: 200 }),
+      "/api/extensions/update": async (_url, init) => {
+        twoStepUpdateBody = JSON.parse(init.body);
+        return new Response(JSON.stringify({ isUpToDate: true }), { status: 200 });
+      },
+    }),
+  });
+  const checkRes = await twoStepUpdater.checkForUpdate();
+  assert.equal(checkRes.status, "update_available");
+  assert.equal(checkRes.remoteVersion, "1.4.20");
+  assert.equal(checkRes.releaseNotes?.version, "1.4.20");
+  assert.match(checkRes.releaseNotes?.body || "", /按钮防竖排换行/);
+
+  const applyRes = await twoStepUpdater.performUpdate(checkRes.extInfo);
+  assert.equal(applyRes.status, "updated");
+  assert.deepEqual(twoStepUpdateBody, { extensionName: "third-party/Freesia-Turbo", global: true });
+  assert.deepEqual(applyRes.actions, ["reload"]);
+
+  // 6. checkForUpdate degrades cleanly when GitHub Releases API returns 404
+  const noReleaseUpdater = createExtensionUpdater({
+    currentVersion: "1.4.18",
+    moduleUrl: "http://127.0.0.1:8000/scripts/extensions/third-party/Freesia-Turbo/modules/extension-updater.js",
+    win: makeWin({
+      "/api/extensions/discover": async () => new Response(JSON.stringify([{ name: "third-party/Freesia-Turbo", type: "local" }]), { status: 200 }),
+      "https://cdn.jsdelivr.net": async () => new Response(JSON.stringify({ version: "1.4.20" }), { status: 200 }),
+      "/api/extensions/version": async () => new Response(JSON.stringify({ isUpToDate: false, currentBranchName: "main", remoteUrl: "https://github.com/jerinmiss620-web/Freesia-Turbo" }), { status: 200 }),
+      "https://api.github.com/repos/jerinmiss620-web/Freesia-Turbo/releases/latest": async () => new Response("Not Found", { status: 404 }),
+    }),
+  });
+  const noRelRes = await noReleaseUpdater.checkForUpdate();
+  assert.equal(noRelRes.status, "update_available");
+  assert.equal(noRelRes.releaseNotes, null);
 });

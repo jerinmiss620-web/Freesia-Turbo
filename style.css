@@ -28,6 +28,8 @@
   background: rgba(127, 127, 127, .25);
   color: inherit;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 #freesia-turbo-batch-bar .ft-batch-btn.primary {
@@ -95,6 +97,137 @@ html.ft-chat-switch-burst #chat .mes_buttons * {
   font-size: 12px;
   opacity: .84;
   line-height: 1.45;
+}
+
+/* 仅作用于加速侠专属折叠面板内的按钮/链接，防止酒馆未设 white-space:nowrap 导致竖排换行 */
+#freesia_turbo_drawer .menu_button,
+#freesia_turbo_drawer button {
+  white-space: nowrap;
+  flex-shrink: 0;
+  width: auto;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 类似酒馆助手的新版本提醒横幅 */
+#freesia_turbo_drawer .ft-d-update-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--SmartThemeQuoteColor, #4a76a8);
+  background: rgba(127, 127, 127, .12);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+#freesia_turbo_drawer .ft-d-update-banner-text {
+  font-weight: 600;
+  min-width: 0;
+}
+
+#freesia_turbo_drawer .ft-d-update-banner-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+#freesia_turbo_drawer .ft-d-banner-dismiss {
+  padding: 2px 7px;
+  min-width: 0;
+  opacity: .8;
+}
+
+/* 原地更新确认与更新日志弹窗（实色主题融合 · 零毛玻璃） */
+#ft-update-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10080;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, .48);
+}
+
+#ft-update-modal-card {
+  width: min(460px, 100%);
+  max-height: min(76vh, 560px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(127, 127, 127, .35));
+  background: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
+  color: var(--SmartThemeBodyColor, #f4f4f5);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .42);
+  font-family: var(--mainFontFamily, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif);
+}
+
+@supports not (color: rgb(from red r g b)) {
+  #ft-update-modal-card {
+    background: var(--SmartThemeBlurTintColor, #25252b);
+  }
+}
+
+#ft-update-modal-card .ft-um-title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+#ft-update-modal-card .ft-um-body {
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, .09);
+  word-break: break-word;
+}
+
+#ft-update-modal-card .ft-um-body h4 {
+  margin: 8px 0 4px;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+#ft-update-modal-card .ft-um-body h4:first-child {
+  margin-top: 0;
+}
+
+#ft-update-modal-card .ft-um-body ul {
+  margin: 2px 0 6px;
+  padding-left: 18px;
+}
+
+#ft-update-modal-card .ft-um-body p {
+  margin: 4px 0;
+}
+
+#ft-update-modal-card .ft-um-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#ft-update-modal-card .ft-um-actions button {
+  white-space: nowrap;
+  flex-shrink: 0;
+  width: auto;
 }
 
 /* 界面与切聊加速：背景墙与人设抽屉渲染隔离（零毛玻璃） */

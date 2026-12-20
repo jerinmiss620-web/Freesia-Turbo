@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.19) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.20) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -10,7 +10,7 @@ import { createExtensionUpdater } from "./modules/extension-updater.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
 
 const EXT_KEY = "freesia_turbo";
-const VERSION = "1.4.19";
+const VERSION = "1.4.20";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -175,6 +175,104 @@ async function copyDrawerTextSafe(text) {
   }
 }
 
+function appendChangelogContent(container, releaseNotes, targetLabel) {
+  container.textContent = "";
+  const rawBody = String(releaseNotes?.body || "").trim();
+  if (!rawBody) {
+    const p = document.createElement("p");
+    p.textContent = `发现新版本 ${targetLabel}。点击下方「更新」将直接调用酒馆扩展更新接口原地拉取最新版本，完成后刷新页面即可生效。`;
+    container.appendChild(p);
+    return;
+  }
+  const lines = rawBody.split(/\r?\n/);
+  let currentList = null;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      currentList = null;
+      continue;
+    }
+    if (/^#{1,4}\s+/.test(line)) {
+      currentList = null;
+      const h = document.createElement("h4");
+      h.textContent = line.replace(/^#{1,4}\s+/, "");
+      container.appendChild(h);
+      continue;
+    }
+    if (/^[-*•]\s+/.test(line)) {
+      if (!currentList) {
+        currentList = document.createElement("ul");
+        container.appendChild(currentList);
+      }
+      const li = document.createElement("li");
+      li.textContent = line.replace(/^[-*•]\s+/, "");
+      currentList.appendChild(li);
+      continue;
+    }
+    currentList = null;
+    const p = document.createElement("p");
+    p.textContent = line;
+    container.appendChild(p);
+  }
+}
+
+function showUpdateConfirmModal({ targetLabel, releaseNotes, onConfirm }) {
+  document.getElementById("ft-update-modal-backdrop")?.remove();
+  const backdrop = document.createElement("div");
+  backdrop.id = "ft-update-modal-backdrop";
+
+  const card = document.createElement("div");
+  card.id = "ft-update-modal-card";
+
+  const title = document.createElement("div");
+  title.className = "ft-um-title";
+  title.textContent = releaseNotes?.version ? `${releaseNotes.version}` : `${targetLabel}`;
+
+  const body = document.createElement("div");
+  body.className = "ft-um-body";
+  appendChangelogContent(body, releaseNotes, targetLabel);
+
+  const actions = document.createElement("div");
+  actions.className = "ft-um-actions";
+
+  const confirmBtn = document.createElement("button");
+  confirmBtn.type = "button";
+  confirmBtn.className = "menu_button";
+  confirmBtn.textContent = "更新";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "menu_button";
+  cancelBtn.textContent = "取消";
+
+  const close = () => backdrop.remove();
+  cancelBtn.addEventListener("click", close);
+  backdrop.addEventListener("click", (ev) => {
+    if (ev.target === backdrop) close();
+  });
+  confirmBtn.addEventListener("click", async () => {
+    confirmBtn.disabled = true;
+    cancelBtn.disabled = true;
+    confirmBtn.textContent = "更新中…";
+    try {
+      await onConfirm();
+      close();
+    } catch (_) {
+      confirmBtn.disabled = false;
+      cancelBtn.disabled = false;
+      confirmBtn.textContent = "重试更新";
+    }
+  });
+
+  actions.appendChild(confirmBtn);
+  actions.appendChild(cancelBtn);
+  card.appendChild(title);
+  card.appendChild(body);
+  card.appendChild(actions);
+  backdrop.appendChild(card);
+  document.body.appendChild(backdrop);
+}
+
 function mountExtensionsSettingsDrawer() {
   if (instanceDestroyed) return false;
   if (document.getElementById(DRAWER_ID)) {
@@ -198,9 +296,16 @@ function mountExtensionsSettingsDrawer() {
       <div class="inline-drawer-content">
         <div class="ft-drawer-body">
           <div class="ft-drawer-status">加载中…</div>
+          <div class="ft-d-update-banner">
+            <span class="ft-d-update-banner-text">发现新版本</span>
+            <div class="ft-d-update-banner-btns">
+              <button type="button" class="menu_button ft-d-banner-update">更新</button>
+              <button type="button" class="menu_button ft-d-banner-dismiss" title="关闭本次提示">✕</button>
+            </div>
+          </div>
           <div class="ft-drawer-row">
-            <button type="button" class="menu_button ft-d-open-panel" style="flex:1;min-width:140px;">打开悬浮控制面板（测速 / 加速 / 排毒）</button>
-            <button type="button" class="menu_button ft-d-check-update" style="flex:0 0 auto;white-space:nowrap;" title="检查 GitHub 最新版本并尝试通过酒馆 Git 接口更新">🔄 检查/更新</button>
+            <button type="button" class="menu_button ft-d-open-panel" style="flex:1 1 auto;">打开悬浮控制面板（测速 / 加速 / 排毒）</button>
+            <button type="button" class="menu_button ft-d-check-update" style="flex:0 0 auto;white-space:nowrap;" title="检查 GitHub 最新版本并在支持 Git 时一键原地更新">🔄 检查更新</button>
           </div>
           <div class="ft-d-update-box" style="display:none;font-size:12px;line-height:1.45;padding:6px 8px;border-radius:8px;border:1px solid var(--SmartThemeBorderColor,rgba(127,127,127,.28));background:rgba(127,127,127,.08);">
             <div class="ft-d-update-msg"></div>
@@ -233,61 +338,150 @@ function mountExtensionsSettingsDrawer() {
   const updateBox = wrap.querySelector(".ft-d-update-box");
   const updateMsg = wrap.querySelector(".ft-d-update-msg");
   const updateActions = wrap.querySelector(".ft-d-update-actions");
+  const updateBanner = wrap.querySelector(".ft-d-update-banner");
+  const updateBannerText = wrap.querySelector(".ft-d-update-banner-text");
+  const bannerUpdateBtn = wrap.querySelector(".ft-d-banner-update");
+  const bannerDismissBtn = wrap.querySelector(".ft-d-banner-dismiss");
+  let pendingUpdate = null;
+  let bannerDismissed = false;
+  let lazyCheckedOnce = false;
+
+  const renderUpdateActions = (acts = []) => {
+    if (!updateActions) return;
+    updateActions.innerHTML = "";
+    if (!acts.length) {
+      updateActions.style.display = "none";
+      return;
+    }
+    updateActions.style.display = "flex";
+    if (acts.includes("update_now") && pendingUpdate) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "menu_button";
+      btn.textContent = "立即更新";
+      btn.addEventListener("click", () => openPendingUpdateModal());
+      updateActions.appendChild(btn);
+    }
+    if (acts.includes("reload")) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "menu_button";
+      btn.textContent = "🔄 刷新酒馆页面";
+      btn.addEventListener("click", () => window.location.reload());
+      updateActions.appendChild(btn);
+    }
+    if (acts.includes("copy_git")) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "menu_button";
+      btn.textContent = "📋 复制 Git 安装链接";
+      btn.addEventListener("click", async () => {
+        const ok = await copyDrawerTextSafe(extUpdater.repoUrl);
+        if (ok) {
+          const prev = btn.textContent;
+          btn.textContent = "已复制链接 ✔";
+          window.setTimeout(() => { if (btn.isConnected) btn.textContent = prev; }, 1500);
+        }
+      });
+      updateActions.appendChild(btn);
+    }
+    if (acts.includes("download_zip")) {
+      const a = document.createElement("a");
+      a.href = extUpdater.zipUrl;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.className = "menu_button";
+      a.style.textDecoration = "none";
+      a.textContent = "⬇️ 下载最新 ZIP";
+      updateActions.appendChild(a);
+    }
+  };
+
+  const applyCheckResult = (res, { showBox = true } = {}) => {
+    if (!res) return;
+    if (res.status === "update_available") {
+      pendingUpdate = res;
+      const targetLabel = res.remoteVersion ? `v${res.remoteVersion}` : "新版本";
+      if (updateBanner && updateBannerText && !bannerDismissed) {
+        updateBannerText.textContent = `发现新版本：${targetLabel}`;
+        updateBanner.style.display = "flex";
+      }
+      if (showBox && updateBox && updateMsg) {
+        updateBox.style.display = "block";
+        updateMsg.textContent = res.message || `发现新版本 ${targetLabel}`;
+        renderUpdateActions(["update_now"]);
+      }
+      return;
+    }
+    pendingUpdate = null;
+    if (updateBanner) updateBanner.style.display = "none";
+    if (!showBox || !updateBox || !updateMsg) return;
+    updateBox.style.display = "block";
+    updateMsg.textContent = res.message || "检查完成";
+    renderUpdateActions(Array.isArray(res.actions) ? res.actions : []);
+  };
+
+  const openPendingUpdateModal = () => {
+    if (!pendingUpdate || !extUpdater) return;
+    const targetLabel = pendingUpdate.remoteVersion ? `v${pendingUpdate.remoteVersion}` : "新版本";
+    showUpdateConfirmModal({
+      targetLabel,
+      releaseNotes: pendingUpdate.releaseNotes,
+      onConfirm: async () => {
+        const res = await extUpdater.performUpdate(pendingUpdate.extInfo);
+        if (updateBox && updateMsg) {
+          updateBox.style.display = "block";
+          updateMsg.textContent = res.message || (res.ok ? "更新完成" : "更新失败");
+          renderUpdateActions(Array.isArray(res.actions) ? res.actions : []);
+        }
+        if (res.status === "updated") {
+          pendingUpdate = null;
+          if (updateBanner) updateBanner.style.display = "none";
+          window.toastr?.success?.("Freesia Turbo 已原地更新，刷新酒馆即可生效", "Freesia 加速侠");
+        } else {
+          window.toastr?.warning?.(res.error || "原地更新失败，请查看扩展面板提示", "Freesia 加速侠");
+        }
+      },
+    });
+  };
+
+  bannerUpdateBtn?.addEventListener("click", () => openPendingUpdateModal());
+  bannerDismissBtn?.addEventListener("click", () => {
+    bannerDismissed = true;
+    if (updateBanner) updateBanner.style.display = "none";
+  });
+
+  // 零启动请求：仅在用户首次展开折叠面板时静默检查一次是否有新版本
+  wrap.querySelector(".inline-drawer-toggle")?.addEventListener("click", () => {
+    if (lazyCheckedOnce || !extUpdater) return;
+    lazyCheckedOnce = true;
+    extUpdater.checkForUpdate()
+      .then((res) => {
+        if (res?.status === "update_available") {
+          applyCheckResult(res, { showBox: false });
+        }
+      })
+      .catch(() => {});
+  });
+
   updateBtn?.addEventListener("click", async () => {
     if (!extUpdater || !updateBox || !updateMsg || !updateActions) return;
+    bannerDismissed = false;
     const oldText = updateBtn.textContent;
     updateBtn.disabled = true;
     updateBtn.textContent = "检查中…";
     updateBox.style.display = "block";
-    updateMsg.textContent = "正在查询远端最新版本与本地扩展仓库状态…";
-    updateActions.innerHTML = "";
-    updateActions.style.display = "none";
+    updateMsg.textContent = "正在查询最新版本与本地扩展仓库状态…";
+    renderUpdateActions([]);
     try {
-      const res = await extUpdater.checkAndUpdate({ autoUpdate: true });
-      updateMsg.textContent = res.message || "检查完成";
-      const acts = Array.isArray(res.actions) ? res.actions : [];
-      if (acts.length > 0) {
-        updateActions.style.display = "flex";
-        if (acts.includes("reload")) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "menu_button";
-          btn.textContent = "🔄 刷新酒馆页面";
-          btn.addEventListener("click", () => window.location.reload());
-          updateActions.appendChild(btn);
-        }
-        if (acts.includes("copy_git")) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "menu_button";
-          btn.textContent = "📋 复制 Git 安装链接";
-          btn.addEventListener("click", async () => {
-            const ok = await copyDrawerTextSafe(extUpdater.repoUrl);
-            if (ok) {
-              const prev = btn.textContent;
-              btn.textContent = "已复制链接 ✔";
-              window.setTimeout(() => { if (btn.isConnected) btn.textContent = prev; }, 1500);
-            }
-          });
-          updateActions.appendChild(btn);
-        }
-        if (acts.includes("download_zip")) {
-          const a = document.createElement("a");
-          a.href = extUpdater.zipUrl;
-          a.target = "_blank";
-          a.rel = "noopener noreferrer";
-          a.className = "menu_button";
-          a.style.textDecoration = "none";
-          a.textContent = "⬇️ 下载最新 ZIP";
-          updateActions.appendChild(a);
-        }
-      }
-      if (res.status === "updated") {
-        window.toastr?.success?.("Freesia Turbo 已更新，刷新酒馆即可生效", "Freesia 加速侠");
+      const res = await extUpdater.checkForUpdate();
+      applyCheckResult(res, { showBox: true });
+      if (res.status === "update_available") {
+        openPendingUpdateModal();
       } else if (res.status === "up_to_date") {
         window.toastr?.info?.(`当前已是最新版 v${VERSION}`, "Freesia 加速侠");
       } else if (res.status === "not_git_repo") {
-        window.toastr?.warning?.("当前目录非 Git 仓库，请查看扩展面板中的更新指引", "Freesia 加速侠");
+        window.toastr?.warning?.("当前目录非 Git 仓库，无法原地 git 更新", "Freesia 加速侠");
       }
     } catch (err) {
       updateMsg.textContent = `检查更新异常：${String(err?.message || err)}`;
@@ -387,6 +581,7 @@ function destroyInstance() {
   cleanup(() => document.getElementById(LEGACY_FAB_ID)?.remove());
   cleanup(() => document.getElementById(MENU_ITEM_ID)?.remove());
   cleanup(() => document.getElementById(DRAWER_ID)?.remove());
+  cleanup(() => document.getElementById("ft-update-modal-backdrop")?.remove());
 }
 
 async function main() {
