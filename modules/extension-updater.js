@@ -8,8 +8,8 @@ export const FREESIA_REPO_URL = "https://github.com/jerinmiss620-web/Freesia-Tur
 export const FREESIA_ZIP_URL = "https://github.com/jerinmiss620-web/Freesia-Turbo/archive/refs/heads/main.zip";
 export const FREESIA_RELEASE_API_URL = "https://api.github.com/repos/jerinmiss620-web/Freesia-Turbo/releases/latest";
 export const FREESIA_MANIFEST_URLS = Object.freeze([
-  "https://cdn.jsdelivr.net/gh/jerinmiss620-web/Freesia-Turbo@main/manifest.json",
   "https://raw.githubusercontent.com/jerinmiss620-web/Freesia-Turbo/main/manifest.json",
+  "https://cdn.jsdelivr.net/gh/jerinmiss620-web/Freesia-Turbo@main/manifest.json",
 ]);
 
 function getSTContext(win) {
@@ -114,22 +114,36 @@ export function createExtensionUpdater({
   async function fetchRemoteManifest() {
     const fetchFn = getFetch();
     const errors = [];
-    for (const url of FREESIA_MANIFEST_URLS) {
-      try {
-        const resp = await fetchWithTimeout(fetchFn, url, { method: "GET", cache: "no-store" }, 8000);
-        if (!resp || !resp.ok) {
-          errors.push(`${url} -> HTTP ${resp ? resp.status : "unknown"}`);
-          continue;
+    const ts = Date.now();
+    const settled = await Promise.all(
+      FREESIA_MANIFEST_URLS.map(async (baseUrl) => {
+        const sep = baseUrl.includes("?") ? "&" : "?";
+        const url = `${baseUrl}${sep}_ft=${ts}`;
+        try {
+          const resp = await fetchWithTimeout(fetchFn, url, { method: "GET", cache: "no-store" }, 8000);
+          if (!resp || !resp.ok) {
+            return { ok: false, error: `${baseUrl} -> HTTP ${resp ? resp.status : "unknown"}` };
+          }
+          const data = await resp.json();
+          if (data && typeof data.version === "string" && data.version.trim()) {
+            return { ok: true, version: data.version.trim(), source: baseUrl, manifest: data };
+          }
+          return { ok: false, error: `${baseUrl} -> 缺少 version 字段` };
+        } catch (err) {
+          return { ok: false, error: `${baseUrl} -> ${String(err?.message || err)}` };
         }
-        const data = await resp.json();
-        if (data && typeof data.version === "string" && data.version.trim()) {
-          return { ok: true, version: data.version.trim(), source: url, manifest: data };
-        }
-        errors.push(`${url} -> 缺少 version 字段`);
-      } catch (err) {
-        errors.push(`${url} -> ${String(err?.message || err)}`);
+      })
+    );
+
+    let best = null;
+    for (const r of settled) {
+      if (r.ok) {
+        if (!best || compareSemver(r.version, best.version) > 0) best = r;
+      } else {
+        errors.push(r.error);
       }
     }
+    if (best) return best;
     return { ok: false, version: null, errors };
   }
 
@@ -177,7 +191,7 @@ export function createExtensionUpdater({
       } catch (_) {}
 
       const errMsg = String(payload?.error || payload?.message || (!resp.ok ? rawText || `HTTP ${resp.status}` : "")).trim();
-      const isNotGit = /not a git repository|no remote|enoent|\.git/i.test(errMsg) || (resp.status >= 400 && resp.status < 500 && !errMsg.includes("resolve"));
+      const isNotGit = /not a git repository|does not appear to be a git|no remote|enoent|\.git|missing.*git/i.test(errMsg);
       if (!resp.ok || errMsg) {
         return {
           ok: false,
@@ -263,9 +277,11 @@ export function createExtensionUpdater({
       }
 
       if (!remoteNewer && !gitOutdated) {
-        const nonGitTip = gitVer.isNotGit
+        const extraTip = gitVer.isNotGit
           ? "（当前目录非 Git 仓库，酒馆后端无法原地 git pull；如需一键更新，请用 Git 链接重装一次）"
-          : "";
+          : (!gitVer.ok && gitVer.error
+            ? `（本地 Git 检查异常：${gitVer.error}）`
+            : "");
         return {
           status: "up_to_date",
           currentVersion,
@@ -273,7 +289,7 @@ export function createExtensionUpdater({
           extInfo,
           isNotGit: Boolean(gitVer.isNotGit),
           actions: [],
-          message: `✅ 当前已是最新版本 v${currentVersion}${nonGitTip}`,
+          message: `✅ 当前已是最新版本 v${currentVersion}${extraTip}`,
         };
       }
 
@@ -281,7 +297,9 @@ export function createExtensionUpdater({
       if (!gitVer.gitSupported || gitVer.isNotGit) {
         const dirNote = isGlobalNonThirdParty
           ? `且目录位于「${extInfo.extensionName}」（非 third-party/ 目录）`
-          : `（目录「${extInfo.extensionName}」内缺少 .git 记录，常见于下载 ZIP 压缩包直接解压安装）`;
+          : gitVer.isNotGit
+            ? `（目录「${extInfo.extensionName}」内缺少 .git 记录，常见于下载 ZIP 压缩包直接解压安装）`
+            : `（本地 Git 状态检查失败：${gitVer.error || "未知原因"}）`;
         return {
           status: "not_git_repo",
           currentVersion,

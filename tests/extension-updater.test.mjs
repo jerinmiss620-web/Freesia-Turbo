@@ -39,7 +39,12 @@ test("createExtensionUpdater handles up_to_date, Git update, and ZIP non-git-rep
     },
     fetch: async (url, init = {}) => {
       const handler = routes[url] || Object.entries(routes).find(([k]) => String(url).startsWith(k))?.[1];
-      if (!handler) throw new Error("unexpected url " + url);
+      if (!handler) {
+        if (String(url).startsWith("https://raw.githubusercontent.com")) {
+          return new Response("Not Found", { status: 404 });
+        }
+        throw new Error("unexpected url " + url);
+      }
       return handler(url, init);
     },
   });
@@ -149,4 +154,22 @@ test("createExtensionUpdater handles up_to_date, Git update, and ZIP non-git-rep
   const noRelRes = await noReleaseUpdater.checkForUpdate();
   assert.equal(noRelRes.status, "update_available");
   assert.equal(noRelRes.releaseNotes, null);
+
+  // 7. Picks highest semver when jsDelivr CDN is stale (1.4.19) and raw.githubusercontent.com is fresh (1.4.20)
+  const staleCdnUpdater = createExtensionUpdater({
+    currentVersion: "1.4.19",
+    moduleUrl: "http://127.0.0.1:8000/scripts/extensions/third-party/Freesia-Turbo/modules/extension-updater.js",
+    win: makeWin({
+      "/api/extensions/discover": async () => new Response(JSON.stringify([{ name: "third-party/Freesia-Turbo", type: "local" }]), { status: 200 }),
+      "https://cdn.jsdelivr.net": async () => new Response(JSON.stringify({ version: "1.4.19" }), { status: 200 }),
+      "https://raw.githubusercontent.com": async () => new Response(JSON.stringify({ version: "1.4.20" }), { status: 200 }),
+      "/api/extensions/version": async () => new Response(JSON.stringify({ error: "fatal: unable to access repo" }), { status: 403 }),
+    }),
+  });
+  const staleRes = await staleCdnUpdater.checkAndUpdate({ autoUpdate: false });
+  assert.equal(staleRes.remoteVersion, "1.4.20");
+  assert.equal(staleRes.status, "not_git_repo");
+  // Generic 403 error should report the actual git error instead of falsely blaming missing .git
+  assert.match(staleRes.message, /fatal: unable to access repo/);
+  assert.doesNotMatch(staleRes.message, /缺少 \.git 记录/);
 });
