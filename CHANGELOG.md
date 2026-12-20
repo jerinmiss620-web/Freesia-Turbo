@@ -2,6 +2,15 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.4.23 (2026-12-20)
+
+### 🐛 修复
+- **修复内置更新接口路径参数错误**：调用酒馆 `POST /api/extensions/version` 与 `POST /api/extensions/update` 时自动剥离 `third-party/` 前缀（仅传纯目录名 `Freesia-Turbo`），避免酒馆后端 `sanitize()` 过滤斜杠后拼接为不存在的 `third-partyFreesia-Turbo`。
+- **细分本地 Git 检查失败状态**：准确区分 `path_error`（404）、`permission_error`（403）、`not_git_repo` 与 `update_check_failed`，不再误导有完整 Git 仓库的用户重装；远端未见新版但本地 Git 检查失败时不再显示绿色「已是最新版本」。
+
+### ✨ 优化
+- 为「扫描当前脚本包」「生成整理建议」「一键整理全局脚本」「撤销上次整理」四项耗时操作增加 `⏳` 即时进度提示与 `16ms` 渲染让出，避免执行期间用户误以为酒馆卡死。
+
 ## v1.4.22 (2026-12-20)
 
 ### ✨ 优化

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   compareSemver,
   inferExtensionNameFromUrl,
+  toApiExtensionName,
   matchInstalledExtension,
   extractChangelogSection,
   createExtensionUpdater,
@@ -23,8 +24,10 @@ test("compareSemver, inferExtensionNameFromUrl, and matchInstalledExtension reso
     [{ name: "third-party/Freesia-Turbo", type: "global" }],
     "http://127.0.0.1:8000/scripts/extensions/third-party/Freesia-Turbo/modules/extension-updater.js"
   );
+  assert.equal(toApiExtensionName("third-party/Freesia-Turbo"), "Freesia-Turbo");
   assert.deepEqual(matched, {
     extensionName: "third-party/Freesia-Turbo",
+    apiExtensionName: "Freesia-Turbo",
     type: "global",
     global: true,
     foundInDiscover: true,
@@ -80,7 +83,7 @@ test("createExtensionUpdater handles up_to_date, Git update, and ZIP non-git-rep
   });
   const r2 = await gitOutdatedUpdater.checkAndUpdate();
   assert.equal(r2.status, "updated");
-  assert.deepEqual(updateBody, { extensionName: "third-party/Freesia-Turbo", global: true });
+  assert.deepEqual(updateBody, { extensionName: "Freesia-Turbo", global: true });
   assert.deepEqual(r2.actions, ["reload"]);
 
   // 3. Installed via ZIP (not a git repo) -> clear diagnosis + copy_git / download_zip
@@ -110,6 +113,8 @@ test("createExtensionUpdater handles up_to_date, Git update, and ZIP non-git-rep
   });
   const r4 = await upToDateNonGit.checkAndUpdate();
   assert.equal(r4.status, "up_to_date");
+  assert.equal(r4.gitCheckFailed, true);
+  assert.doesNotMatch(r4.message, /^✅/);
   assert.deepEqual(r4.actions, []);
   assert.equal(r4.isNotGit, true);
 
@@ -138,7 +143,7 @@ test("createExtensionUpdater handles up_to_date, Git update, and ZIP non-git-rep
 
   const applyRes = await twoStepUpdater.performUpdate(checkRes.extInfo);
   assert.equal(applyRes.status, "updated");
-  assert.deepEqual(twoStepUpdateBody, { extensionName: "third-party/Freesia-Turbo", global: true });
+  assert.deepEqual(twoStepUpdateBody, { extensionName: "Freesia-Turbo", global: true });
   assert.deepEqual(applyRes.actions, ["reload"]);
 
   // 6. checkForUpdate degrades cleanly when GitHub Releases API returns 404
@@ -169,10 +174,28 @@ test("createExtensionUpdater handles up_to_date, Git update, and ZIP non-git-rep
   });
   const staleRes = await staleCdnUpdater.checkAndUpdate({ autoUpdate: false });
   assert.equal(staleRes.remoteVersion, "1.4.20");
-  assert.equal(staleRes.status, "not_git_repo");
-  // Generic 403 error should report the actual git error instead of falsely blaming missing .git
+  assert.equal(staleRes.status, "permission_error");
   assert.match(staleRes.message, /fatal: unable to access repo/);
   assert.doesNotMatch(staleRes.message, /缺少 \.git 记录/);
+
+  // 7b. Verify /api/extensions/version receives stripped folder name (no slash) and 404 maps to path_error
+  let capturedVersionBody = null;
+  const pathErrUpdater = createExtensionUpdater({
+    currentVersion: "1.4.20",
+    moduleUrl: "http://127.0.0.1:8000/scripts/extensions/third-party/Freesia-Turbo/modules/extension-updater.js",
+    win: makeWin({
+      "/api/extensions/discover": async () => new Response(JSON.stringify([{ name: "third-party/Freesia-Turbo", type: "local" }]), { status: 200 }),
+      "https://raw.githubusercontent.com/jerinmiss620-web/Freesia-Turbo/main/manifest.json": async () => new Response(JSON.stringify({ version: "1.4.22" }), { status: 200 }),
+      "/api/extensions/version": async (_url, init) => {
+        capturedVersionBody = JSON.parse(init.body);
+        return new Response("Directory does not exist at /x/Freesia-Turbo", { status: 404 });
+      },
+    }),
+  });
+  const pathErrRes = await pathErrUpdater.checkAndUpdate({ autoUpdate: false });
+  assert.deepEqual(capturedVersionBody, { extensionName: "Freesia-Turbo", global: false });
+  assert.equal(pathErrRes.status, "path_error");
+  assert.doesNotMatch(pathErrRes.message, /缺少 \.git 记录/);
 
   // 8. extractChangelogSection & checkForUpdate prefers CHANGELOG.md over GitHub Releases API
   const sampleMd = "# Changelog\n\n## v1.4.21 (2026-12-20)\n\n### ✨ 改进\n- 脚本执事 v2\n\n## v1.4.20\n\n- 旧说明\n";

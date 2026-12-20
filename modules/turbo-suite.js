@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.22)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.23)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -189,7 +189,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.22";
+  const VERSION = "1.4.23";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -16191,8 +16191,14 @@ button.lt-btn.danger {
     root.querySelector(".lt-bh-scan-btn")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       const old = btn.textContent;
+      const bhStatusEl = root.querySelector(".lt-bh-status");
       btn.textContent = "扫描中…";
       btn.disabled = true;
+      if (bhStatusEl) {
+        bhStatusEl.textContent = "⏳ 正在读取并静态分析所有脚本与正则（约需 2–6 秒，期间页面短暂变慢属正常现象，请稍候）…";
+      }
+      setStatus("⏳ 性能黑洞雷达正在扫描脚本与正则，请稍等几秒…", "measuring");
+      await new Promise((r) => WIN.setTimeout(r, 16));
       try {
         state.blackholeReport = await blackholeRadar.scanBlackholes({
           recentRecords: state.records,
@@ -16250,8 +16256,14 @@ button.lt-btn.danger {
     root.querySelector(".lt-butler-scan-btn")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       const old = btn.textContent;
+      const butlerStatusEl = root.querySelector(".lt-butler-status");
       btn.textContent = "分析中…";
       btn.disabled = true;
+      if (butlerStatusEl) {
+        butlerStatusEl.textContent = "⏳ 正在读取全局/预设/角色脚本并生成分类与查重建议（约需 2–6 秒，页面短暂变慢属正常现象，请稍候）…";
+      }
+      setStatus("⏳ 脚本执事正在分析脚本并生成整理建议，请稍等几秒…", "measuring");
+      await new Promise((r) => WIN.setTimeout(r, 16));
       try {
         const res = await scriptButler.analyze({
           onlyTopLevel: Boolean(state.butlerOnlyTopLevel),
@@ -16308,8 +16320,14 @@ button.lt-btn.danger {
       if (!okConfirm) return;
       const btn = e.currentTarget;
       const old = btn.textContent;
+      const butlerStatusEl = root.querySelector(".lt-butler-status");
       btn.disabled = true;
       btn.textContent = "整理中…";
+      if (butlerStatusEl) {
+        butlerStatusEl.textContent = "⏳ 正在保存撤销快照并写入酒馆助手目录（请勿刷新页面，约需 1–4 秒，请稍候）…";
+      }
+      setStatus("⏳ 正在一键整理全局脚本并保存快照，请勿刷新页面…", "measuring");
+      await new Promise((r) => WIN.setTimeout(r, 16));
       try {
         const res = await scriptButler.applyPlan(plan);
         if (res.ok) {
@@ -16349,8 +16367,14 @@ button.lt-btn.danger {
       if (!okConfirm) return;
       const btn = e.currentTarget;
       const old = btn.textContent;
+      const butlerStatusEl = root.querySelector(".lt-butler-status");
       btn.disabled = true;
       btn.textContent = "还原中…";
+      if (butlerStatusEl) {
+        butlerStatusEl.textContent = "⏳ 正在恢复整理前的目录快照（请勿刷新页面，约需 1–4 秒，请稍候）…";
+      }
+      setStatus("⏳ 正在撤销上次整理并恢复快照，请勿刷新页面…", "measuring");
+      await new Promise((r) => WIN.setTimeout(r, 16));
       try {
         const res = await scriptButler.undoLastApply();
         if (res.ok) {

@@ -52,16 +52,30 @@ export function inferExtensionNameFromUrl(moduleUrl) {
   return "third-party/Freesia-Turbo";
 }
 
+export function toApiExtensionName(extensionName) {
+  const raw = String(extensionName || "").trim().replace(/^\/+|\/+$/g, "");
+  if (!raw) return "Freesia-Turbo";
+  const withoutPrefix = raw.replace(/^third-party\//i, "");
+  const parts = withoutPrefix.split("/").filter(Boolean);
+  return parts[parts.length - 1] || "Freesia-Turbo";
+}
+
 export function matchInstalledExtension(discoveredList, moduleUrl) {
   const inferred = inferExtensionNameFromUrl(moduleUrl);
-  const baseFolder = inferred.split("/").pop() || "Freesia-Turbo";
+  const baseFolder = toApiExtensionName(inferred);
   const rows = Array.isArray(discoveredList) ? discoveredList : [];
 
   for (const item of rows) {
     const name = typeof item === "string" ? item : item?.name;
     const type = typeof item === "object" && item?.type ? String(item.type) : "";
     if (name === inferred) {
-      return { extensionName: name, type, global: type === "global", foundInDiscover: true };
+      return {
+        extensionName: name,
+        apiExtensionName: toApiExtensionName(name),
+        type,
+        global: type === "global",
+        foundInDiscover: true,
+      };
     }
   }
 
@@ -69,11 +83,23 @@ export function matchInstalledExtension(discoveredList, moduleUrl) {
     const name = typeof item === "string" ? item : item?.name;
     const type = typeof item === "object" && item?.type ? String(item.type) : "";
     if (typeof name === "string" && name.split("/").pop()?.toLowerCase() === baseFolder.toLowerCase()) {
-      return { extensionName: name, type, global: type === "global", foundInDiscover: true };
+      return {
+        extensionName: name,
+        apiExtensionName: toApiExtensionName(name),
+        type,
+        global: type === "global",
+        foundInDiscover: true,
+      };
     }
   }
 
-  return { extensionName: inferred, type: "", global: false, foundInDiscover: false };
+  return {
+    extensionName: inferred,
+    apiExtensionName: baseFolder,
+    type: "",
+    global: false,
+    foundInDiscover: false,
+  };
 }
 
 async function fetchWithTimeout(fetchFn, url, options = {}, timeoutMs = 8000) {
@@ -207,6 +233,7 @@ export function createExtensionUpdater({
 
   async function checkLocalGitVersion(extInfo) {
     const fetchFn = getFetch();
+    const apiName = extInfo?.apiExtensionName || toApiExtensionName(extInfo?.extensionName);
     try {
       const resp = await fetchWithTimeout(
         fetchFn,
@@ -216,7 +243,7 @@ export function createExtensionUpdater({
           headers: buildPostHeaders(),
           credentials: "same-origin",
           body: JSON.stringify({
-            extensionName: extInfo.extensionName,
+            extensionName: apiName,
             global: Boolean(extInfo.global),
           }),
         },
@@ -230,12 +257,16 @@ export function createExtensionUpdater({
       } catch (_) {}
 
       const errMsg = String(payload?.error || payload?.message || (!resp.ok ? rawText || `HTTP ${resp.status}` : "")).trim();
-      const isNotGit = /not a git repository|does not appear to be a git|no remote|enoent|\.git|missing.*git/i.test(errMsg);
+      const isPathError = resp.status === 404 || /directory does not exist/i.test(errMsg);
+      const isPermissionError = resp.status === 403 || /forbidden|no permission/i.test(errMsg);
+      const isNotGit = !isPathError && !isPermissionError && /not a git repository|does not appear to be a git|no remote|missing.*git|directory is not a git/i.test(errMsg);
       if (!resp.ok || errMsg) {
         return {
           ok: false,
-          gitSupported: !isNotGit && Boolean(payload?.remoteUrl),
+          gitSupported: !isNotGit && !isPathError && !isPermissionError && Boolean(payload?.remoteUrl),
           isNotGit,
+          isPathError,
+          isPermissionError,
           status: resp.status,
           error: errMsg || `HTTP ${resp.status}`,
           payload,
@@ -246,6 +277,8 @@ export function createExtensionUpdater({
         ok: true,
         gitSupported: hasRepoMeta,
         isNotGit: !hasRepoMeta,
+        isPathError: false,
+        isPermissionError: false,
         isUpToDate: payload?.isUpToDate,
         remoteUrl: payload?.remoteUrl || "",
         currentBranchName: payload?.currentBranchName || "",
@@ -256,6 +289,8 @@ export function createExtensionUpdater({
         ok: false,
         gitSupported: false,
         isNotGit: false,
+        isPathError: false,
+        isPermissionError: false,
         error: String(err?.message || err),
       };
     }
@@ -263,6 +298,7 @@ export function createExtensionUpdater({
 
   async function runServerExtensionUpdate(extInfo) {
     const fetchFn = getFetch();
+    const apiName = extInfo?.apiExtensionName || toApiExtensionName(extInfo?.extensionName);
     const resp = await fetchWithTimeout(
       fetchFn,
       "/api/extensions/update",
@@ -271,7 +307,7 @@ export function createExtensionUpdater({
         headers: buildPostHeaders(),
         credentials: "same-origin",
         body: JSON.stringify({
-          extensionName: extInfo.extensionName,
+          extensionName: apiName,
           global: Boolean(extInfo.global),
         }),
       },
@@ -316,23 +352,58 @@ export function createExtensionUpdater({
       }
 
       if (!remoteNewer && !gitOutdated) {
-        const extraTip = gitVer.isNotGit
-          ? "（当前目录非 Git 仓库，酒馆后端无法原地 git pull；如需一键更新，请用 Git 链接重装一次）"
-          : (!gitVer.ok && gitVer.error
-            ? `（本地 Git 检查异常：${gitVer.error}）`
-            : "");
+        if (!gitVer.ok) {
+          const reasonLabel = gitVer.isPathError
+            ? `酒馆未找到扩展目录（${gitVer.error}）`
+            : gitVer.isPermissionError
+              ? `没有更新全局扩展的权限（${gitVer.error}）`
+              : gitVer.isNotGit
+                ? "当前目录缺少 .git 仓库记录（无法原地 git pull）"
+                : `本地 Git 检查失败：${gitVer.error || "未知原因"}`;
+          return {
+            status: gitVer.isPathError ? "path_error" : gitVer.isPermissionError ? "permission_error" : "up_to_date",
+            currentVersion,
+            remoteVersion: remoteVer || currentVersion,
+            extInfo,
+            isNotGit: Boolean(gitVer.isNotGit),
+            gitCheckFailed: true,
+            actions: [],
+            message: `ℹ️ 远端最新版本为 v${remoteVer || currentVersion}（本地 v${currentVersion}），但${reasonLabel}。`,
+          };
+        }
         return {
           status: "up_to_date",
           currentVersion,
           remoteVersion: remoteVer || currentVersion,
           extInfo,
-          isNotGit: Boolean(gitVer.isNotGit),
+          isNotGit: false,
+          gitCheckFailed: false,
           actions: [],
-          message: `✅ 当前已是最新版本 v${currentVersion}${extraTip}`,
+          message: `✅ 当前已是最新版本 v${currentVersion}`,
         };
       }
 
       const targetLabel = remoteVer ? `v${remoteVer}` : "新版本";
+      if (gitVer.isPathError) {
+        return {
+          status: "path_error",
+          currentVersion,
+          remoteVersion: remoteVer,
+          extInfo,
+          actions: ["download_zip"],
+          message: `🆕 发现新版 ${targetLabel}（当前 v${currentVersion}），但酒馆后端未找到扩展目录「${extInfo.apiExtensionName || toApiExtensionName(extInfo.extensionName)}」（${gitVer.error}）。请确认扩展安装路径与 global 设置。`,
+        };
+      }
+      if (gitVer.isPermissionError) {
+        return {
+          status: "permission_error",
+          currentVersion,
+          remoteVersion: remoteVer,
+          extInfo,
+          actions: [],
+          message: `🆕 发现新版 ${targetLabel}（当前 v${currentVersion}），但当前账号无权更新全局扩展（${gitVer.error}）。请使用管理员账号更新。`,
+        };
+      }
       if (!gitVer.gitSupported || gitVer.isNotGit) {
         const dirNote = isGlobalNonThirdParty
           ? `且目录位于「${extInfo.extensionName}」（非 third-party/ 目录）`
@@ -340,12 +411,14 @@ export function createExtensionUpdater({
             ? `（目录「${extInfo.extensionName}」内缺少 .git 记录，常见于下载 ZIP 压缩包直接解压安装）`
             : `（本地 Git 状态检查失败：${gitVer.error || "未知原因"}）`;
         return {
-          status: "not_git_repo",
+          status: gitVer.isNotGit ? "not_git_repo" : "update_check_failed",
           currentVersion,
           remoteVersion: remoteVer,
           extInfo,
           actions: ["copy_git", "download_zip"],
-          message: `🆕 发现新版 ${targetLabel}（当前 v${currentVersion}），但酒馆无法原地 git 更新${dirNote}——这也是「扩展管理」里不显示更新按钮的原因。请点下方「📋 复制 Git 安装链接」到「扩展管理 → 安装扩展」重装，或下载最新 ZIP 覆盖解压后刷新。`,
+          message: gitVer.isNotGit
+            ? `🆕 发现新版 ${targetLabel}（当前 v${currentVersion}），但酒馆无法原地 git 更新${dirNote}——这也是「扩展管理」里不显示更新按钮的原因。请点下方「📋 复制 Git 安装链接」到「扩展管理 → 安装扩展」重装，或下载最新 ZIP 覆盖解压后刷新。`
+            : `🆕 发现新版 ${targetLabel}（当前 v${currentVersion}），但本地 Git 状态检查失败${dirNote}。请勿急着重装，可先确认终端/Git 代理或查看酒馆后台日志。`,
         };
       }
 

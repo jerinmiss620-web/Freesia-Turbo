@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.22) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.23) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -10,7 +10,7 @@ import { createExtensionUpdater } from "./modules/extension-updater.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
 
 const EXT_KEY = "freesia_turbo";
-const VERSION = "1.4.22";
+const VERSION = "1.4.23";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -478,10 +478,14 @@ function mountExtensionsSettingsDrawer() {
       applyCheckResult(res, { showBox: true });
       if (res.status === "update_available") {
         openPendingUpdateModal();
-      } else if (res.status === "up_to_date") {
+      } else if (res.status === "up_to_date" && !res.gitCheckFailed) {
         window.toastr?.info?.(`当前已是最新版 v${VERSION}`, "Freesia 加速侠");
+      } else if (res.status === "up_to_date" && res.gitCheckFailed) {
+        window.toastr?.warning?.("远端未见新版，但本地 Git 检查失败，请查看面板说明", "Freesia 加速侠");
       } else if (res.status === "not_git_repo") {
         window.toastr?.warning?.("当前目录非 Git 仓库，无法原地 git 更新", "Freesia 加速侠");
+      } else if (res.status === "path_error" || res.status === "permission_error" || res.status === "update_check_failed") {
+        window.toastr?.warning?.("本地更新状态检查异常，请查看扩展面板中的具体原因", "Freesia 加速侠");
       }
     } catch (err) {
       updateMsg.textContent = `检查更新异常：${String(err?.message || err)}`;
