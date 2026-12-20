@@ -199,7 +199,7 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
     };
 
     readDirect("当前预设配套脚本", "preset", (c) => c?.chatCompletionSettings?.extensions?.tavern_helper?.scripts);
-    readDirect("酒馆助手全局脚本", "global", (c) => c?.extensionSettings?.tavern_helper?.scripts);
+    readDirect("酒馆助手全局脚本", "global", (c) => c?.extensionSettings?.tavern_helper?.script?.scripts || c?.extensionSettings?.tavern_helper?.scripts);
 
     let getTrees = null;
     try {

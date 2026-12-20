@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.20)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.21)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -189,7 +189,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.20";
+  const VERSION = "1.4.21";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -13581,7 +13581,7 @@ button.lt-btn.danger {
           ? " · ⚠️ 未检测到酒馆助手写入 API（仅只读建议）"
           : "";
       statusEl.textContent =
-        `分析 ${sm.totalAnalyzed || 0} 个脚本（全局 ${sm.globalCount || 0} · 预设/角色只读 ${sm.nonGlobalAdviceCount || 0}）· 可整理 ${sm.moveCount || 0} 个（新建 ${sm.newFolderCount || 0} / 复用 ${sm.reusedFolderCount || 0} / 保护 ${sm.protectedCount || 0}）· 重复 ${sm.exactDupGroups || 0} · 相似 ${sm.similarPairCount || 0} · 冲突 ${sm.conflictGroupCount || 0}${writeHint}`;
+        `分析 ${sm.totalAnalyzed || 0} 个脚本（全局 ${sm.globalCount || 0} · 预设/角色只读 ${sm.nonGlobalAdviceCount || 0}）· 可整理 ${sm.moveCount || 0} 个（新建 ${sm.newFolderCount || 0} / 复用 ${sm.reusedFolderCount || 0} / 保护 ${sm.protectedCount || 0}）· 重复 ${sm.exactDupGroups || 0} · 同名版本 ${sm.nameVersionGroups || 0} · 同仓库启动器 ${sm.repoDupGroups || 0} · 相似 ${sm.similarPairCount || 0} · 冲突 ${sm.conflictGroupCount || 0}${writeHint}`;
     }
 
     const badgeHtml = (badges = []) =>
@@ -13601,6 +13601,12 @@ button.lt-btn.danger {
 
     const blocks = [];
     const rel = plan.relations || {};
+
+    if (plan.existingFolders?.length) {
+      blocks.push(
+        `<div class="lt-info-tip" style="margin-top:4px;">📂 <b>已保留你的现有文件夹（默认不拆散）：</b>${esc(plan.existingFolders.map((f) => `${f.name}(${f.scriptCount}${f.enabled ? "" : "·关"})`).join("、"))}</div>`
+      );
+    }
 
     if (rel.exactDuplicates?.length) {
       blocks.push(
@@ -13624,6 +13630,18 @@ button.lt-btn.danger {
           ${rel.nameVersionPairs
             .slice(0, 8)
             .map((d) => `<div style="margin-top:3px;">• ${esc(d.scripts.map((x) => `${x.name}${x.enabled ? "" : "(关)"}`).join("、"))}</div>`)
+            .join("")}
+        </div>`
+      );
+    }
+
+    if (rel.repoDuplicates?.length) {
+      blocks.push(
+        `<div style="padding:6px 8px;border-radius:6px;background:rgba(244,114,182,.12);border:1px solid rgba(244,114,182,.38);font-size:12px;margin-top:4px;">
+          <b>🚀 同仓库多启动器 / 加载器共存（${rel.repoDuplicates.length} 组）：</b>
+          ${rel.repoDuplicates
+            .slice(0, 8)
+            .map((d) => `<div style="margin-top:3px;">• <code>${esc(d.repo)}</code>：${esc(d.scripts.map((x) => `${x.name}${x.enabled ? "" : "(关)"}`).join("、"))}</div>`)
             .join("")}
         </div>`
       );

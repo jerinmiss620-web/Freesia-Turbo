@@ -43,10 +43,10 @@ export const BUTLER_CATEGORIES = [
   },
   {
     id: "remote_blackbox",
-    name: "📦 远程加载与黑盒",
-    icon: "fa-solid fa-box-archive",
+    name: "🚀 启动器与远程加载器",
+    icon: "fa-solid fa-rocket",
     color: "#f472b6",
-    description: "核心源码位于外部链接或压缩黑盒中，暂难以按功能细分",
+    description: "Bootstrap / Remote Loader 启动器、远程加载壳或未解包黑盒",
   },
   {
     id: "disabled_archive",
@@ -120,10 +120,10 @@ const CONFLICT_RULES = [
   },
   {
     id: "backdrop_stack",
-    label: "多个已开启美化脚本叠加毛玻璃(backdrop-filter)",
-    hint: "多层毛玻璃叠加会增加 GPU 合成开销，滚动或流式时易掉帧",
+    label: "多个已开启主题/美化脚本叠加毛玻璃(backdrop-filter)",
+    hint: "仅统计归为「界面美化与主题」的已开启脚本（已排除工具浮窗自带样式），多层叠加可能增加滚动/流式合成开销",
     severity: "info",
-    match: (r) => Boolean(r.enabled) && (Number(r.backdropCount) || 0) > 0,
+    match: (r) => Boolean(r.enabled) && r._categoryId === "ui_theme" && (Number(r.backdropCount) || 0) > 0,
   },
 ];
 
@@ -236,8 +236,64 @@ function buildReportLookup(radarReport) {
   return { byId, byNameFolder, searchById, searchByNameFolder };
 }
 
+function extractScriptHeaderHints(src) {
+  const lines = String(src || "").split(/\r?\n/).slice(0, 18);
+  const out = [];
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (t.startsWith("//") || t.startsWith("/*") || t.startsWith("*")) {
+      const clean = t.replace(/^(\/\/|\/\*+|\*+\/?|\*)\s*/, "").trim();
+      if (clean && !/third-party notices/i.test(clean)) out.push(clean);
+    }
+  }
+  return out.join(" | ").slice(0, 360);
+}
+
+export function extractRemoteRepos(src) {
+  const s = String(src || "");
+  if (!s) return [];
+  const repos = new Set();
+  const re = /https?:\/\/(?:raw\.githubusercontent\.com|(?:cdn|fastly|gcore|testingcf)\.jsdelivr\.net\/gh)\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:@|\/)/gi;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const repo = m[1].replace(/\.git$/i, "").toLowerCase();
+    // 跳过通用第三方库（如 jszip / codemirror 等）
+    if (/^(?:stuk\/jszip|codemirror\/|lodash\/|markedjs\/|highlightjs\/|fortawesome\/|jquery\/)/i.test(repo)) continue;
+    repos.add(repo);
+  }
+  return Array.from(repos);
+}
+
+const GENERIC_SERIES_PREFIXES = new Set([
+  "freesia",
+  "tle",
+  "tavern",
+  "sillytavern",
+  "st",
+  "tt",
+  "tauritavern",
+  "script",
+  "helper",
+  "ui",
+]);
+
 function normalizeBaseName(name) {
-  return String(name || "")
+  const raw = String(name || "").trim();
+  // 若含「·」分隔符且前半段是具体功能标题（非 Freesia / TLE 等品牌前缀，且足够长），按主标题聚类（例如：小松鼠的世界书布局 · xxx）
+  const dotParts = raw.split(/\s*[·•]\s*/);
+  if (dotParts.length >= 2) {
+    const head = dotParts[0].trim();
+    const headClean = head.toLowerCase().replace(/[\s\-_()（）[\]【】.,:：!！?？]+/g, "");
+    const cjkCount = (headClean.match(/[\u4e00-\u9fa5]/g) || []).length;
+    if (
+      headClean &&
+      !GENERIC_SERIES_PREFIXES.has(headClean) &&
+      (cjkCount >= 4 || headClean.length >= 8)
+    ) {
+      return headClean;
+    }
+  }
+  return raw
     .toLowerCase()
     .replace(/\s*[（(【\[][^）)】\]]*(?:版|备份|副本|测试|旧|新|copy|bak|backup|beta|alpha|rc|dev|v?\d[\d.]*)[^）)】\]]*[）)】\]]\s*/gi, " ")
     .replace(/(?:[-_\s]+)(?:v?\d+(?:\.\d+){0,3}|copy|bak|backup|old|new|beta|alpha|test|测试|备份|副本|新版|旧版|魔改)+$/gi, "")
@@ -345,10 +401,37 @@ export function classifySingleScript(report, meta = {}, { groupDisabledSeparatel
   const name = String(meta.name || report?.name || "");
   const info = String(meta.info || "");
   const rawSrc = String(meta.rawText || "");
+  const headHint = extractScriptHeaderHints(rawSrc);
   const metaText = `${name}\n${info}`;
-  const lowerMeta = metaText.toLowerCase();
+  const hintText = `${name}\n${info}\n${headHint}`;
+  const lowerHint = hintText.toLowerCase();
   const isEnabled = meta.rawEnabled !== undefined ? Boolean(meta.rawEnabled) : Boolean(report?.enabled !== false);
   const protectedInfo = isScriptProtected(report, rawSrc);
+  const remoteRepos = extractRemoteRepos(rawSrc);
+
+  // 先识别「启动器 / 远程加载器」（即使处于关闭状态，也明确归入启动器而不是普通已停用归档）
+  // 严格收紧：避免把普通脚本注释/变量里的单个 "bootstrap" 词误判为远程启动器
+  const isBootstrapOrLoader =
+    /\b(?:permanent\s+(?:remote\s+)?bootstrap|remote\s+loader|test\s+loader)\b/i.test(`${name}\n${headHint}`) ||
+    /(?:永久远程更新链|固定启动器|远程启动器|远程加载器)/.test(`${name}\n${headHint}`) ||
+    (/^\s*v?\d+(?:\.\d+){1,3}\s*$/i.test(name) && remoteRepos.length > 0) ||
+    (remoteRepos.length > 0 && /\/(?:loader\/latest\.json|channels\/test\.json|remote-loader)/i.test(rawSrc));
+
+  if (isBootstrapOrLoader) {
+    const cat = CATEGORY_MAP.get("remote_blackbox");
+    const repoNote = remoteRepos.length ? `（指向仓库：${remoteRepos[0]}）` : "";
+    return {
+      categoryId: cat.id,
+      categoryName: cat.name,
+      icon: cat.icon,
+      color: cat.color,
+      confidence: "high",
+      reasons: [`识别为远程启动器/Loader 链${repoNote}${isEnabled ? "" : " · 当前关闭"}`],
+      protected: protectedInfo.protected,
+      protectedReason: protectedInfo.reason,
+      remoteRepos,
+    };
+  }
 
   if (groupDisabledSeparately && !isEnabled && !protectedInfo.protected) {
     const cat = CATEGORY_MAP.get("disabled_archive");
@@ -361,6 +444,7 @@ export function classifySingleScript(report, meta = {}, { groupDisabledSeparatel
       reasons: ["当前脚本开关为关闭状态，归入已停用归档（文件夹本身保持开启）"],
       protected: false,
       protectedReason: "",
+      remoteRepos,
     };
   }
 
@@ -375,62 +459,91 @@ export function classifySingleScript(report, meta = {}, { groupDisabledSeparatel
   const events = collectEventNames(report);
   const hasBackdrop = (Number(report?.backdropCount) || 0) > 0 || /backdrop-filter\s*:/i.test(rawSrc);
   const hasExtFont = Boolean(report?.fontAnalysis?.hasExternalFont) || /@font-face\s*\{/i.test(rawSrc);
-  const hasRaf = (Number(report?.rafAnalysis?.loopCount) || 0) > 0;
-  const hasCssInject = /createElement\s*\(\s*['"]style['"]\s*\)|\.sheet\.insertRule|document\.head\.append/i.test(rawSrc);
-  const hasRemote = Array.isArray(report?.remoteLoaderInfo?.urls) && report.remoteLoaderInfo.urls.length > 0;
+  const hasRemote = (Array.isArray(report?.remoteLoaderInfo?.urls) && report.remoteLoaderInfo.urls.length > 0) || remoteRepos.length > 0;
   const isUnpackedBlackbox = Boolean(report?.blackboxInfo && report.blackboxInfo.status !== "unpacked");
+  const hasPresetApi =
+    [...events].some((e) => /PRESET|PROMPT_MANAGER/.test(e)) ||
+    /\b(?:prompt_order|savePreset|getPreset|setPreset|getTavernRegexes|replaceTavernRegexes|regex_scripts)\b/i.test(rawSrc);
+  const hasChatDataApi = /\b(?:saveChat|updateMessageBlock|getChatMessages|setChatMessages|setChatMetadata)\b/.test(rawSrc);
+  const hasWorldbookApi = /\b(?:getWorldbook|setWorldbook|worldinfo|lorebook)\b/i.test(rawSrc) || /\/api\/worldinfo\//i.test(rawSrc);
+  const hasEditorApi = /\b(?:CodeMirror|createEditor)\b/.test(rawSrc);
+  const hasCoreFunctionalApi = hasPresetApi || hasChatDataApi || hasWorldbookApi || hasEditorApi;
+
+  const hasThemeIntentName = /美化|主题|壁纸|背景面板|反色|调色|换图|皮肤|覆盖侠|外观设置|主题管理|不想删主题|theme|wallpaper|appearance|color.?scheme|invert/i.test(name);
+  const hasThemeIntent =
+    hasThemeIntentName ||
+    /美化|主题|壁纸|背景面板|反色|调色|换图|皮肤|覆盖侠|外观设置|主题管理|不想删主题|气泡|theme|wallpaper|appearance|color.?scheme|invert/i.test(hintText);
   const hasButtonUi =
-    /\b(?:getButtonEvent|extensionsMenu|append\s*\([^)]{0,60}button|createElement\s*\(\s*['"]iframe['"])/i.test(rawSrc) ||
+    /\b(?:getButtonEvent|extensionsMenu|createElement\s*\(\s*['"]iframe['"])/i.test(rawSrc) ||
     Boolean(report?.bundleInfo?.buttonEventCount);
 
-  // 1) 界面美化与主题
-  if (hasBackdrop) addScore("ui_theme", 4, "包含毛玻璃(backdrop-filter)样式");
-  if (hasExtFont) addScore("ui_theme", 4, "声明外链/自定义字体(@font-face)");
-  if (hasRaf) addScore("ui_theme", 2, "包含 requestAnimationFrame 动画循环");
-  if (hasCssInject) addScore("ui_theme", 2, "动态注入 <style> 样式规则");
-  if (/美化|主题|皮肤|样式|字体|背景|气泡|壁纸|配色|特效|粒子|渐变|圆角|theme|style|css|wallpaper|font|blur|visual|decor/i.test(metaText)) {
-    addScore("ui_theme", 3, "名称/简介命中美化主题关键词");
+  // 1) 界面美化与主题（剥离通用浮窗 backdrop-filter / <style> 误判；标题命中权重高于简介顺带提及！）
+  if (hasThemeIntentName) {
+    addScore("ui_theme", 6, "名称明确指向主题、壁纸或外观美化");
+  } else if (hasThemeIntent) {
+    addScore("ui_theme", 3, "简介/注释提及主题、壁纸或外观样式");
+  }
+  if (/主题壁纸|壁纸绑定|背景面板|换图|反色|调色|覆盖侠|美化助手|不想删主题/.test(hintText)) {
+    addScore("ui_theme", 4, "命中核心美化/壁纸/主题覆写特征");
+  }
+  if (hasExtFont && !hasCoreFunctionalApi) {
+    addScore("ui_theme", 3, "声明自定义/外链字体(@font-face)且无重业务 API");
+  }
+  if (hasBackdrop && !hasCoreFunctionalApi && !/消息编辑|编辑优化|编辑器|采集器|正则|提示词|手账|档案|规划/.test(hintText)) {
+    addScore("ui_theme", 2, "包含毛玻璃(backdrop-filter)样式且非核心功能工具");
   }
 
-  // 2) 面板与前端组件
-  if (hasButtonUi) addScore("panel_frontend", 3, "包含按钮入口/扩展菜单或 iframe 组件");
-  if (report?.bundleInfo?.isMultiBundle) addScore("panel_frontend", 2, "多合一子模块合成包");
-  if (/小手机|手机|状态栏|悬浮|面板|弹窗|仪表盘|前端|地图|商店|图鉴|背包|抽卡|任务板|好感|角色卡ui|phone|statusbar|status.?bar|panel|modal|sidebar|dashboard|iframe|hud|widget|overlay/i.test(metaText)) {
-    addScore("panel_frontend", 4, "名称/简介命中面板/前端组件关键词");
+  // 2) 面板与前端组件（不让「背景面板/壁纸」被通用 UI 抢走）
+  if (/小手机|手机端ui|状态栏|仪表盘|前端|地图|商店|图鉴|背包|抽卡|任务板|好感|phone|statusbar|status.?bar|dashboard|hud|widget/i.test(metaText)) {
+    addScore("panel_frontend", 5, "名称/简介命中独立前端/状态栏/小手机组件特征");
+  }
+  if (hasButtonUi && !hasThemeIntent && !hasCoreFunctionalApi) {
+    addScore("panel_frontend", 2, "包含独立按钮/菜单/iframe 入口");
+  }
+  if (report?.bundleInfo?.isMultiBundle && !hasCoreFunctionalApi) {
+    addScore("panel_frontend", 2, "多合一子模块合成包");
   }
 
-  // 3) 预设与提示词
-  if ([...events].some((e) => /PRESET|PROMPT_MANAGER/.test(e))) {
-    addScore("preset_prompt", 4, "监听预设/提示词相关事件");
+  // 3) 预设与提示词（含提示侠、正则侠、预设条目、世界书提示等）
+  if (hasPresetApi) {
+    addScore("preset_prompt", 4, "调用预设/提示词或正则管理 API");
   }
-  if (/prompt_order|#reasoning_select|#reasoning_auto_parse|savePreset|getPreset|setPreset|regex_scripts/i.test(rawSrc)) {
-    addScore("preset_prompt", 4, "读写预设词条、推理配置或正则规则");
-  }
-  if (/预设|提示词|词条|正则|记忆|总结|摘要|世界书|思维链|破限|伏笔|设定|大纲|preset|prompt|regex|world.?info|lorebook|memory|summary|cot|reasoning|macro|token/i.test(metaText)) {
-    addScore("preset_prompt", 3, "名称/简介命中预设/提示词/正则关键词");
-  }
-
-  // 4) 聊天交互与数据
-  if ([...events].some((e) => /^(?:CHAT_CHANGED|CHAT_LOADED|MESSAGE_.*|CHARACTER_MESSAGE_RENDERED|USER_MESSAGE_RENDERED|STREAM_TOKEN_RECEIVED|GENERATION_.*)$/.test(e))) {
-    addScore("chat_media_data", 2, "监听切聊/消息/生成事件");
-  }
-  if (/\b(?:saveChat|updateMessageBlock|getChatMessages|setChatMessages|setChatMetadata)\b/.test(rawSrc)) {
-    addScore("chat_media_data", 3, "调用聊天记录读写/消息块更新 API");
-  }
-  if (/\b(?:mvu|initvar|stat_data|updatevariables)\b/i.test(rawSrc) || /\b(?:mvu|变量|楼层|导出|备份|统计|翻译|语音|tts|配音|音频|绘图|生图|插图|图床|audio|voice|image|tts|export|backup|translate|variable|chat|message)\b/i.test(lowerMeta)) {
-    addScore("chat_media_data", 3, "命中变量/语音/生图/聊天数据关键词");
+  if (/提示侠|正则侠|正则管理|预设|提示词|词条|条目设置|分组折叠|记忆|总结|摘要|思维链|破限|伏笔|大纲|小剧场|随机乐|preset|prompt|regex|summary|cot|reasoning|macro/i.test(name)) {
+    addScore("preset_prompt", 6, "名称明确指向预设、提示词或正则管理");
+  } else if (/提示侠|正则侠|正则管理|预设|提示词|词条|条目设置|分组折叠|记忆|总结|摘要|思维链|破限|伏笔|大纲|小剧场|随机乐|preset|prompt|regex|summary|cot|reasoning|macro|trigger-controls|entry-setting-label/i.test(hintText)) {
+    addScore("preset_prompt", 4, "简介/注释命中预设、提示词或正则管理");
   }
 
-  // 5) 按需实用工具
-  if (report?.isLikelyOnDemandTool) addScore("utility_tool", 3, "检测为按需手动触发工具");
-  if (/\b(?:CodeMirror|createEditor)\b/.test(rawSrc)) addScore("utility_tool", 3, "包含编辑器组件(CodeMirror)");
-  if (/工具|编辑器|助手|管理|调试|修复|转换|搜索|查重|批量|清理|快捷键|脚本包|tool|editor|helper|manager|debug|fix|convert|search|batch|clean|shortcut/i.test(metaText)) {
-    addScore("utility_tool", 3, "名称/简介命中实用工具关键词");
+  // 4) 聊天交互与数据（含移动端消息编辑、手账/档案/规划、消息修复、MVU、语音绘图等）
+  if (hasChatDataApi) {
+    addScore("chat_media_data", 4, "调用聊天记录/消息块读写 API");
+  }
+  if (hasWorldbookApi && !/提示词|正则|preset|布局/i.test(name)) {
+    addScore("chat_media_data", 3, "深度读写世界书(/api/worldinfo 或相关 API)");
+  }
+  if (/消息编辑|移动端消息|消息修复|正文质量|手账|档案侠|规划侠|格式修复|导出|备份|统计|翻译|语音|tts|配音|音乐播放器|绘图|生图|插图|mvu|变量|mobile\s*edit|journal|audio|voice|export|backup|translate/i.test(name)) {
+    addScore("chat_media_data", 6, "名称明确指向消息交互、手账档案或数据功能");
+  } else if (/消息编辑|移动端消息|消息修复|正文质量|手账|档案侠|规划侠|格式修复|yaml\s*规则|导出|备份|统计|翻译|语音|tts|配音|音乐播放器|绘图|生图|插图|mvu|变量|mobile\s*edit|journal|audio|voice|export|backup|translate/i.test(hintText)) {
+    addScore("chat_media_data", 4, "简介/注释命中消息交互、手账档案或数据功能");
+  }
+  if ([...events].some((e) => /^(?:CHAT_CHANGED|CHAT_LOADED|MESSAGE_.*|CHARACTER_MESSAGE_RENDERED|USER_MESSAGE_RENDERED|STREAM_TOKEN_RECEIVED|GENERATION_.*)$/.test(e)) && !hasThemeIntent && !hasPresetApi) {
+    addScore("chat_media_data", 1, "监听切聊/消息/生成事件");
   }
 
-  // 6) 远程加载与黑盒
-  if (hasRemote) addScore("remote_blackbox", 3, "核心逻辑来自外部远程链接");
+  // 5) 按需实用工具（编辑器、采集器、复制器、脚本菜单等）
+  if (hasEditorApi && !/仿ios|主题/i.test(hintText)) {
+    addScore("utility_tool", 5, "包含专业编辑器组件(CodeMirror)");
+  }
+  if (/css\s*editor|文档页签|采集器|inspector|类名复制器|放大编辑器|悬浮菜单|调试|查重|批量|清理|快捷键|转换|搜索/i.test(hintText)) {
+    addScore("utility_tool", 4, "名称/简介命中开发/编辑/管理类实用工具");
+  }
+  if (report?.isLikelyOnDemandTool && !hasThemeIntent && !hasPresetApi && !hasChatDataApi) {
+    addScore("utility_tool", 2, "检测为按需手动触发工具");
+  }
+
+  // 6) 远程加载与黑盒（纯壳体且无明确功能得分）
   if (isUnpackedBlackbox) addScore("remote_blackbox", 4, "包含未解包的 gzip+Blob 压缩黑盒");
+  if (hasRemote && rawSrc.length < 1024) addScore("remote_blackbox", 3, "极简远程加载壳体，实际源码位于外部链接");
 
   let bestId = "uncategorized";
   let bestScore = 0;
@@ -443,7 +556,6 @@ export function classifySingleScript(report, meta = {}, { groupDisabledSeparatel
     }
   }
 
-  // 若远程/黑盒脚本没有明显功能得分，保留在 remote_blackbox；若功能分已明显高于纯加载壳，优先按功能分类
   if (bestId === "uncategorized" && (hasRemote || isUnpackedBlackbox)) {
     bestId = "remote_blackbox";
     bestScore = 3;
@@ -465,6 +577,7 @@ export function classifySingleScript(report, meta = {}, { groupDisabledSeparatel
     reasons: chosenReasons,
     protected: protectedInfo.protected,
     protectedReason: protectedInfo.reason,
+    remoteRepos,
   };
 }
 
@@ -523,6 +636,43 @@ export function analyzeScriptRelations(items) {
     });
   }
 
+  // 2.5) 同远程 GitHub 仓库多启动器/多版本共存
+  const repoGroups = new Map();
+  for (const it of list) {
+    const repos = Array.isArray(it.remoteRepos) ? it.remoteRepos : extractRemoteRepos(it.rawText || "");
+    for (const repo of repos) {
+      if (!repoGroups.has(repo)) repoGroups.set(repo, []);
+      repoGroups.get(repo).push(it);
+    }
+  }
+  const repoDuplicates = [];
+  for (const [repo, group] of repoGroups.entries()) {
+    // 若全部是同仓库且名字都不同的不同脚本（如 StageDog/tavern_resource 集合仓库），只在名称含 bootstrap/loader/纯版本号 或至少 2 个是远程加载器时提示
+    const unique = Array.from(new Map(group.map((x) => [x.id || `${x.folder}::${x.name}`, x])).values());
+    if (unique.length < 2) continue;
+    const loaderHits = unique.filter((x) => {
+      const nm = String(x.name || "");
+      const src = String(x.rawText || "");
+      return (
+        /bootstrap|loader|^\s*v?\d+(?:\.\d+){1,3}\s*$/i.test(nm) ||
+        /\/(?:loader\/latest\.json|channels\/test\.json|remote-loader)/i.test(src) ||
+        /(?:permanent\s+(?:remote\s+)?bootstrap|remote\s+loader|永久远程更新链|固定启动器)/i.test(src.slice(0, 500))
+      );
+    });
+    if (loaderHits.length >= 2) {
+      repoDuplicates.push({
+        repo,
+        scripts: loaderHits.map((x) => ({
+          id: x.id,
+          name: x.name,
+          folder: x.folder,
+          scope: x.scope,
+          enabled: x.enabled,
+        })),
+      });
+    }
+  }
+
   // 3) 代码相似（4-gram Shingle Jaccard 相似度）
   const similarPairs = [];
   const shingleRecords = list
@@ -555,7 +705,7 @@ export function analyzeScriptRelations(items) {
   // 4) 功能撞车 / 兼容冲突
   const conflictGroups = [];
   for (const rule of CONFLICT_RULES) {
-    const matched = list.filter((it) => it.report && rule.match(it.report));
+    const matched = list.filter((it) => it.report && rule.match({ ...it.report, _categoryId: it.categoryId }));
     if (matched.length < 2) continue;
     conflictGroups.push({
       id: rule.id,
@@ -575,6 +725,7 @@ export function analyzeScriptRelations(items) {
   return {
     exactDuplicates,
     nameVersionPairs,
+    repoDuplicates,
     similarPairs: similarPairs.slice(0, 20),
     conflictGroups,
   };
@@ -756,6 +907,7 @@ export function buildOrganizationPlan({
         targetFolder,
         riskBadges,
         sourceSha256: report?.sourceSha256 || "",
+        remoteRepos: cls.remoteRepos || [],
         rawText: g.content,
         isUnpackedBlackbox,
         report,
@@ -795,6 +947,7 @@ export function buildOrganizationPlan({
       reasons: cls.reasons,
       riskBadges,
       sourceSha256: r.sourceSha256 || "",
+      remoteRepos: cls.remoteRepos || [],
       rawText,
       isUnpackedBlackbox: Boolean(r.blackboxInfo && r.blackboxInfo.status !== "unpacked"),
       report: r,
@@ -818,10 +971,15 @@ export function buildOrganizationPlan({
 
   const relations = analyzeScriptRelations(relationItems);
 
+  const existingFolders = hasGlobalTrees
+    ? globalTrees.filter(isFolderNode).map((f) => ({
+        name: String(f.name || "未命名脚本包"),
+        enabled: f.enabled !== false,
+        scriptCount: countScriptsInTrees(f.scripts || []),
+      }))
+    : [];
   const existingFolderNames = new Set(
-    hasGlobalTrees
-      ? globalTrees.filter((f) => isFolderNode(f) && f.enabled !== false).map((f) => String(f.name || ""))
-      : []
+    existingFolders.filter((f) => f.enabled).map((f) => f.name)
   );
 
   const folderPreviewMap = new Map();
@@ -878,6 +1036,7 @@ export function buildOrganizationPlan({
     compatSecCount: relationItems.filter((x) => x.riskBadges.some((b) => b.kind === "compat" || b.kind === "security")).length,
     exactDupGroups: relations.exactDuplicates.length,
     nameVersionGroups: relations.nameVersionPairs.length,
+    repoDupGroups: relations.repoDuplicates.length,
     similarPairCount: relations.similarPairs.length,
     conflictGroupCount: relations.conflictGroups.length,
   };
@@ -890,6 +1049,7 @@ export function buildOrganizationPlan({
     },
     hasWritableTree: hasGlobalTrees,
     summary: riskSummary,
+    existingFolders,
     folderSuggestions,
     items: planItems.map(stripHeavy),
     nonGlobalAdvice: nonGlobalAdvice.map(stripHeavy),
@@ -908,9 +1068,17 @@ export function buildButlerMarkdown(plan) {
     `- 生成时间：${plan.generatedAt || new Date().toISOString()}`,
     `- 覆盖脚本：共 ${s.totalAnalyzed || 0} 个（全局 ${s.globalCount || 0} 个 · 预设/角色只读建议 ${s.nonGlobalAdviceCount || 0} 个）`,
     `- 预计移动：${s.moveCount || 0} 个（新建文件夹 ${s.newFolderCount || 0} 个 · 复用已有 ${s.reusedFolderCount || 0} 个 · 保护跳过 ${s.protectedCount || 0} 个 · 保留原文件夹 ${s.keptInFolderCount || 0} 个）`,
-    `- 风险与重复：高危性能 ${s.highPerfCount || 0} · 兼容/安全 ${s.compatSecCount || 0} · 完全重复 ${s.exactDupGroups || 0} 组 · 同名版本 ${s.nameVersionGroups || 0} 组 · 代码相似 ${s.similarPairCount || 0} 对 · 功能冲突 ${s.conflictGroupCount || 0} 组`,
+    `- 风险与重复：高危性能 ${s.highPerfCount || 0} · 兼容/安全 ${s.compatSecCount || 0} · 完全重复 ${s.exactDupGroups || 0} 组 · 同名版本 ${s.nameVersionGroups || 0} 组 · 同仓库启动器 ${s.repoDupGroups || 0} 组 · 代码相似 ${s.similarPairCount || 0} 对 · 功能冲突 ${s.conflictGroupCount || 0} 组`,
     ``,
   ];
+
+  if (plan.existingFolders?.length) {
+    lines.push(`## 📂 保留的现有自定义文件夹（默认不拆散）`);
+    for (const ef of plan.existingFolders) {
+      lines.push(`- ${ef.name}（${ef.scriptCount} 个${ef.enabled ? "" : " · 文件夹关闭"}）`);
+    }
+    lines.push("");
+  }
 
   if (plan.folderSuggestions?.length) {
     lines.push(`## 📁 建议文件夹分组（仅全局脚本可一键整理）`);
@@ -937,6 +1105,13 @@ export function buildButlerMarkdown(plan) {
     lines.push(`## 🏷️ 疑似同名新旧版本共存`);
     for (const d of rel.nameVersionPairs) {
       lines.push(`- 基名「${d.baseName}」：${d.scripts.map((x) => `${x.name}${x.enabled ? "" : "(关)"}`).join("、")}`);
+    }
+    lines.push("");
+  }
+  if (rel.repoDuplicates?.length) {
+    lines.push(`## 🚀 同仓库多启动器 / 加载器共存`);
+    for (const d of rel.repoDuplicates) {
+      lines.push(`- 仓库 \`${d.repo}\`：${d.scripts.map((x) => `${x.name}${x.enabled ? "" : "(关)"}`).join("、")}`);
     }
     lines.push("");
   }

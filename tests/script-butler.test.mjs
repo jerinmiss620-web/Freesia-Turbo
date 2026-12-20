@@ -144,7 +144,64 @@ test("analyzeScriptRelations finds exact duplicates, version coexistence, simila
   assert.ok(rel.similarPairs[0].percent >= 80);
   const conflictIds = rel.conflictGroups.map((g) => g.id);
   assert.ok(conflictIds.includes("fetch_override"));
-  assert.ok(conflictIds.includes("backdrop_stack"));
+  // backdrop_stack 仅针对 ui_theme 类别，避免普通工具弹窗误报
+  assert.ok(!conflictIds.includes("backdrop_stack"));
+});
+
+test("v2 rules decouple UI skin backdrop-filter, detect bootstraps, cluster CJK titles & remote loader repos", () => {
+  // 1) 带 backdrop-filter 的功能脚本不应误分进 ui_theme
+  const promptHelper = classifySingleScript(
+    { backdropCount: 2, eventSubscriptions: [] },
+    { name: "Freesia · 提示侠 v6.18.2", info: "修正条目设置行", rawText: ".p{backdrop-filter:blur(6px)} savePreset(); trigger-controls;" }
+  );
+  assert.equal(promptHelper.categoryId, "preset_prompt");
+
+  const mobileEdit = classifySingleScript(
+    { backdropCount: 1, eventSubscriptions: [] },
+    { name: "Freesia Mobile Edit · 移动端消息编辑优化 v1.3.3", info: "外观弹窗支持毛玻璃", rawText: ".m{backdrop-filter:blur(4px)}" }
+  );
+  assert.equal(mobileEdit.categoryId, "chat_media_data");
+
+  const wallpaper = classifySingleScript(
+    { bundleInfo: { buttonEventCount: 1 }, eventSubscriptions: [] },
+    { name: "🎨 主题壁纸绑定 (终极存储版) v4.2", info: "背景面板多选绑定", rawText: "getButtonEvent('bg')" }
+  );
+  assert.equal(wallpaper.categoryId, "ui_theme");
+
+  // 2) 纯版本号命名的 TLE bootstrap 应归入 remote_blackbox（哪怕处于关闭状态）
+  const verLoader = classifySingleScript(
+    { eventSubscriptions: [] },
+    {
+      name: "2.0.12",
+      rawEnabled: false,
+      rawText: "// Tavern Layout Engine · Permanent Remote Bootstrap\nconst u = 'https://raw.githubusercontent.com/jerinmiss620-web/Tavern-Layout-Engine/abc/loader/latest.json';",
+    }
+  );
+  assert.equal(verLoader.categoryId, "remote_blackbox");
+
+  // 3) 注释/普通文本里出现单个 "bootstrap" 不应误判为远程启动器
+  const coverHelper = classifySingleScript(
+    { backdropCount: 1, fontAnalysis: { hasExternalFont: true }, eventSubscriptions: [] },
+    { name: "Freesia 覆盖侠 v1.88.26", info: "切换主题预览", rawText: "function bootstrapPanel() {} @font-face{}" }
+  );
+  assert.equal(coverHelper.categoryId, "ui_theme");
+
+  // 4) 中文 · 主标题聚类抓出「小松鼠的世界书布局」，但不会误把「Freesia · xxx」聚在一起；
+  //    同仓库加载器聚类抓出 TLE 三个启动器，但跳过 StageDog 通用集合仓库
+  const rel = analyzeScriptRelations([
+    { id: "w1", name: "小松鼠的世界书布局 · 分离标签搜索修复版", folder: "小松鼠定制", scope: "global", enabled: false, sourceSha256: "1".repeat(64), rawText: "" },
+    { id: "w2", name: "小松鼠的世界书布局 · 双端优化终版", folder: "小松鼠定制", scope: "global", enabled: false, sourceSha256: "2".repeat(64), rawText: "" },
+    { id: "f1", name: "Freesia · 提示侠", folder: "(顶层独立脚本)", scope: "global", enabled: true, sourceSha256: "3".repeat(64), rawText: "" },
+    { id: "f2", name: "Freesia · 覆盖侠", folder: "(顶层独立脚本)", scope: "global", enabled: true, sourceSha256: "4".repeat(64), rawText: "" },
+    { id: "t1", name: "TLE Permanent Bootstrap 1.0.6", folder: "(顶层独立脚本)", scope: "global", enabled: false, categoryId: "remote_blackbox", remoteRepos: ["jerinmiss620-web/tavern-layout-engine"], rawText: "loader/latest.json" },
+    { id: "t2", name: "2.0.12", folder: "(顶层独立脚本)", scope: "global", enabled: false, categoryId: "remote_blackbox", remoteRepos: ["jerinmiss620-web/tavern-layout-engine"], rawText: "loader/latest.json" },
+    { id: "s1", name: "输入助手", folder: "常驻", scope: "global", enabled: true, categoryId: "remote_blackbox", remoteRepos: ["stagedog/tavern_resource"], rawText: "import('https://testingcf.jsdelivr.net/gh/StageDog/tavern_resource/dist/a/index.js')" },
+    { id: "s2", name: "删除角色卡时删除绑定的主要世界书", folder: "常驻", scope: "global", enabled: true, categoryId: "remote_blackbox", remoteRepos: ["stagedog/tavern_resource"], rawText: "import('https://testingcf.jsdelivr.net/gh/StageDog/tavern_resource/dist/b/index.js')" },
+  ]);
+  assert.equal(rel.nameVersionPairs.length, 1);
+  assert.equal(rel.nameVersionPairs[0].baseName, "小松鼠的世界书布局");
+  assert.equal(rel.repoDuplicates.length, 1);
+  assert.equal(rel.repoDuplicates[0].repo, "jerinmiss620-web/tavern-layout-engine");
 });
 
 test("applyMoveMapToTrees preserves script fields, reuses enabled folders, and avoids disabled same-name folders", () => {
