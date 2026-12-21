@@ -900,6 +900,13 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
   }
 
   const prefs = loadPrefs();
+  const onTT = () => Boolean(WIN.__TAURITAVERN__ || WIN.__TAURITAVERN_HOST__);
+  let sampleTarget = null, preparing = null;
+  let hookEpoch = 0;
+  function observeTimings(target) {
+    sampleTarget = target;
+    return () => { if (sampleTarget === target) sampleTarget = null; };
+  }
 
   function savePrefs() {
     if (settingsStore) {
@@ -919,6 +926,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     wasmRuns: 0,
     workerOffloads: 0,
     trippedBlocks: 0,
+    newTrips: 0,
     batchMergedClicks: 0,
   };
 
@@ -943,6 +951,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     runtimePromoted: new Set(),
     workerPending: new Set(),
     workerResults: new Map(),
+    workerResultBytes: 0,
 
     worker: null,
     workerQueue: [],
@@ -1718,14 +1727,38 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     return hit.spans;
   }
 
-  function setCachedSpans(cacheKey, inputStr, spans) {
-    let byteCost = 128;
+  function estimateSpanBytes(cacheKey, spans) {
+    let byteCost = 128 + cacheKey.length * 2 + 96 * spans.length;
     for (let i = 0; i < spans.length; i++) {
       const gs = spans[i].groups;
       for (let j = 0; j < gs.length; j++) {
         if (typeof gs[j] === "string") byteCost += gs[j].length * 2;
       }
     }
+    return byteCost;
+  }
+
+  // This handoff used to keep every result even after spanCache evicted it.
+  // The latest result must still be usable when the ordinary cache is off.
+  function rememberWorkerResult(key, result) {
+    const bytes = estimateSpanBytes(key, result.spans);
+    const previous = state.workerResults.get(key);
+    if (previous) {
+      state.workerResultBytes -= previous.bytes;
+      state.workerResults.delete(key);
+    }
+    state.workerResults.set(key, { ...result, bytes });
+    state.workerResultBytes += bytes;
+    while (state.workerResults.size > 256 ||
+           (state.workerResultBytes > 4 * 1024 * 1024 && state.workerResults.size > 1)) {
+      const [oldest, row] = state.workerResults.entries().next().value;
+      state.workerResults.delete(oldest);
+      state.workerResultBytes -= row.bytes;
+    }
+  }
+
+  function setCachedSpans(cacheKey, inputStr, spans) {
+    const byteCost = estimateSpanBytes(cacheKey, spans);
     const prev = state.spanCache.get(cacheKey);
     if (prev) {
       state.spanCacheBytes = Math.max(0, state.spanCacheBytes - prev.byteCost);
@@ -1784,6 +1817,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
       notifyChange();
       return;
     }
+    stats.newTrips++;
     const ruleNames = findRuleNamesByPattern(source, flags);
     state.trippedMap.set(patternKey, {
       patternKey,
@@ -1873,6 +1907,15 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
   }
 
   function executeShieldedSpans(nativeRe, meta, inputStr) {
+    if (!sampleTarget) return matchSpans(nativeRe, meta, inputStr);
+    const start = WIN.performance.now();
+    try { return matchSpans(nativeRe, meta, inputStr); }
+    finally {
+      try { sampleTarget?.(WIN.performance.now() - start); } catch {}
+    }
+  }
+
+  function matchSpans(nativeRe, meta, inputStr) {
     stats.totalCalls += 1;
 
     // 1. 已被熔断的毒正则 -> 0.001ms 直接放行原文本
@@ -1964,8 +2007,9 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
           stats.workerOffloads += 1;
           runInWorkerIsolated(meta.source, meta.flags, inputStr, 150, true).then((res) => {
             state.workerPending.delete(wKey);
+            if (!prefs.enabled || state.cleaned || !prefs.redosGuard) return;
             if (res.timeout) {
-              state.workerResults.set(wKey, { ok: false, spans: [] });
+              rememberWorkerResult(wKey, { ok: false, spans: [] });
               tripCircuitBreaker(
                 meta.patternKey,
                 meta.source,
@@ -1974,7 +2018,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
                 `高危回溯规则（含环视/反向引用）：${meta.hazardReasons.join(" / ")}`
               );
             } else if (res.ok) {
-              state.workerResults.set(wKey, { ok: true, spans: res.spans || [] });
+              rememberWorkerResult(wKey, { ok: true, spans: res.spans || [] });
               if (prefs.spanCache) setCachedSpans(wKey, inputStr, res.spans || []);
             }
           });
@@ -2109,10 +2153,10 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     return new URL("scripts/extensions/regex/engine.js", WIN.location.href).href;
   }
 
-  async function hookSillyTavernRegexEngine() {
-    const engineUrl = resolveRegexEngineUrl();
+  async function hookSillyTavernRegexEngine(epoch) {
     try {
-      const engine = await import(engineUrl);
+      const engine = state.engine || await import(resolveRegexEngineUrl());
+      if (epoch !== hookEpoch || state.cleaned || (onTT() && !prefs.enabled)) return false;
       state.engine = engine;
       const provider = engine?.RegexProvider?.instance || null;
       if (!provider) {
@@ -2157,7 +2201,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
 
       clearProviderInternalCaches(provider);
 
-      provider[targetMethod] = function (...args) {
+      state.installedHook = provider[targetMethod] = function (...args) {
         const re = origFn.apply(this, args);
         if (!prefs.enabled || state.cleaned) return re;
         return wrapCompiledRegExp(re);
@@ -2177,10 +2221,14 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
   function unhookSillyTavernRegexEngine() {
     if (state.provider && state.providerMethodName && state.origProviderMethod) {
       try {
-        state.provider[state.providerMethodName] = state.origProviderMethod;
-        clearProviderInternalCaches(state.provider);
+        if (state.provider[state.providerMethodName] === state.installedHook) {
+          state.provider[state.providerMethodName] = state.origProviderMethod;
+          clearProviderInternalCaches(state.provider);
+        }
       } catch (_) {}
     }
+    state.ready = false;
+    state.installedHook = null;
     state.provider = null;
     state.providerMethodName = "";
     state.origProviderMethod = null;
@@ -2410,6 +2458,10 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
 
   async function runDetoxScan(customText, includeDisabled) {
     if (state.scanRunning) return;
+    if (!state.engine && onTT()) {
+      try { state.engine = await import(resolveRegexEngineUrl()); } catch {}
+      if (state.cleaned || state.scanRunning) return;
+    }
     if (!state.engine?.getScriptsByType || !state.engine?.SCRIPT_TYPES) {
       toast("error", "未连接到酒馆正则模块，无法读取规则清单");
       return;
@@ -2583,20 +2635,37 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     state.cleaned = false;
     syncListRenderOptStyle();
 
+    await syncEngine();
+  }
+
+  async function syncEngine() {
+    const epoch = ++hookEpoch;
+    if (onTT() && !prefs.enabled) {
+      state.globalAbort?.abort();
+      state.globalAbort = null;
+      unhookSillyTavernRegexEngine();
+      state.hookMode = "TT 原生优先，加速侠未接管";
+      notifyChange();
+      return;
+    }
+    if (state.ready) return;
+    state.globalAbort?.abort();
     state.globalAbort = new WIN.AbortController();
     const sig = { capture: true, signal: state.globalAbort.signal };
     DOC.addEventListener("click", handleBatchToggleEvent, sig);
     DOC.addEventListener("input", handleBatchToggleEvent, sig);
     DOC.addEventListener("change", handleBatchToggleEvent, sig);
 
-    void tryAutoLoadBundledWasm();
-    await hookSillyTavernRegexEngine();
-    notifyChange();
+    if (!state.wasmReady && !preparing) preparing = tryAutoLoadBundledWasm().finally(() => { preparing = null; });
+    await hookSillyTavernRegexEngine(epoch);
+    if (epoch === hookEpoch && !state.cleaned) notifyChange();
   }
 
   function destroy() {
     if (state.cleaned) return;
     state.cleaned = true;
+    ++hookEpoch;
+    sampleTarget = null;
     state.booted = false;
     cancelPendingToggles();
     unhookSillyTavernRegexEngine();
@@ -2607,12 +2676,14 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     state.compiledMeta.clear();
     state.spanCache.clear();
     state.workerResults.clear();
+    state.workerResultBytes = 0;
   }
 
   function setEnabled(enabled) {
     prefs.enabled = Boolean(enabled);
     savePrefs();
-    clearProviderInternalCaches(state.provider);
+    if (onTT() && state.booted) void syncEngine();
+    else clearProviderInternalCaches(state.provider);
     if (!prefs.enabled) cancelPendingToggles();
     syncListRenderOptStyle();
     notifyChange();
@@ -2639,12 +2710,14 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     state.spanCache.clear();
     state.spanCacheBytes = 0;
     state.workerResults.clear();
+    state.workerResultBytes = 0;
     notifyChange();
   }
 
   function resetTrips() {
     state.trippedMap.clear();
     state.workerResults.clear();
+    state.workerResultBytes = 0;
     state.spanCache.clear();
     state.spanCacheBytes = 0;
     notifyChange();
@@ -2692,8 +2765,14 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     return {
       ...stats,
       enabled: prefs.enabled,
+      hooked: Boolean(state.ready && state.provider?.[state.providerMethodName] === state.installedHook),
+      redosGuard: prefs.redosGuard,
       wasmReady: state.wasmReady,
       trippedCount: state.trippedMap.size,
+      workerQueued: state.workerQueue.length,
+      workerPending: state.workerPending.size,
+      workerResults: state.workerResults.size,
+      workerResultBytes: state.workerResultBytes,
       cacheBytes: state.spanCacheBytes,
       cacheEntries: state.spanCache.size,
       compiledCount: state.compiledMeta.size,
@@ -2716,6 +2795,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     removeWasm,
     runSelfTest,
     snapshotStats,
+    observeTimings,
     getUiSnapshot: () => ({
       ready: state.ready,
       hookMode: state.hookMode,

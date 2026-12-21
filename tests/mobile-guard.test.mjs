@@ -34,8 +34,8 @@ function fixture(t) {
   const tick = n => t.mock.timers.tick(n);
   const frame = n => { tick(n); for (const cb of [...frames]) { frames.delete(cb); cb(); } };
   const controls = {};
-  const mount = () => {
-    const guard = createMobileGuard({ win, context, copy: async s => { controls.copied = s; }, close() {}, version: "test" });
+  const mount = (regexShield) => {
+    const guard = createMobileGuard({ win, regexShield, context, copy: async s => { controls.copied = s; }, close() {}, version: "test" });
     guard.boot();
     guard.mount({ querySelector: sel => controls[sel.split('"')[1]] ??= { options: [{}], style: {} } });
     return guard;
@@ -301,5 +301,89 @@ test("separate the end-spanning gap from in-phase stalls and time first iframe o
   assert.equal(tail.maxGap, 301);
   assert.equal(tail.maxGapAtMs, 378);
   assert.equal(tail.stalls, 1);
+  g.destroy(); f.clean();
+});
+
+test("actual shield blocks, pending recovery, exposed listener windows and frame times stay separate", async t => {
+  const f = fixture(t);
+  const stats = { enabled:true, hooked:true, redosGuard:true, trippedCount:4, trippedBlocks:11, newTrips:4 };
+  let observe;
+  const g = f.mount({snapshotStats: () => stats, observeTimings(cb) { observe = cb; return () => {observe = null;}; }});
+  const work = () => { f.tick(270); observe(12); stats.newTrips++; stats.trippedBlocks += 3; };
+  f.es.on("message_received", work);
+  g.start("stream");
+  f.es.emit("generation_started","swipe");
+  f.es.emit("stream_token_received","secret");
+  f.tick(51);
+  f.es.emit("generation_ended");
+  f.frame(12);
+  f.tick(80); f.es.emit("message_received",17);
+  f.frame(10); f.es.emit("character_message_rendered",17);
+  const pending = JSON.parse([...f.store].find(([k]) => k.endsWith("-pending"))[1]);
+  assert.equal(pending.parts.tail.events.length,3);
+  f.tick(5000);
+  const [r] = g.results();
+  assert.equal(r.shield.tripped,4);
+  assert.equal(r.blocks,3);
+  assert.equal(r.newTrips,1);
+  assert.equal(r.parts.stream.blocks,0);
+  assert.equal(r.parts.tail.blocks,3);
+  assert.equal(r.parts.tail.shieldTiming.syncMs,12);
+  assert.equal(r.parts.tail.lastChunkBeforeEndMs,51);
+  assert.deepEqual(r.parts.tail.events.map(e=>[e.name,e.atMs,e.listenersMs]), [["ended",0,0],["received",92,270],["rendered",372,0]]);
+  assert.equal(observe,null);
+  await f.controls.copy.onclick();
+  assert.doesNotMatch(f.controls.copied,/secret/);
+  f.es.off("message_received",work);
+  g.destroy(); f.clean();
+});
+
+test("follow three user generations, handle truncated tail and release hooks after third", t => {
+  const f = fixture(t), g = f.mount();
+  f.controls.series.checked = true;
+  f.controls.stream.onclick();
+  f.tick(92000); assert.equal(g.results().length,0);
+  for (let n=0;n<3;n++) {
+    f.es.emit("generation_started","normal"); f.tick(18);
+    f.es.emit("stream_token_received");
+    f.es.emit("generation_ended"); f.tick(n===0 ? 1000 : 5000);
+  }
+  assert.deepEqual(g.results().map(h=>h.reason),["complete","complete","next"]);
+  assert.equal(f.controls.series.checked,false);
+  f.clean(); g.destroy();
+});
+
+test("host and readable card animations counted independently", t => {
+  const f = fixture(t);
+  const active = {playState:"running"};
+  f.chat.getAnimations=()=>[active,{playState:"paused"}];
+  f.nodes.push({tagName:"IFRAME",contentDocument:{getElementsByTagName:()=>[], getAnimations:()=>[active,active]}});
+  const result=sampleCard(f.win,f.chat);
+  assert.equal(result.runningAnimations,3);
+  assert.equal(result.hostAnimations,1);
+  assert.equal(result.iframeAnimations,2);
+});
+
+test("storage monitoring stays off while armed, stops on chat change and never records pending sample keys", t => {
+  const f = fixture(t);
+  class Storage extends Map {}
+  Storage.prototype.setItem=new Proxy(function(k,v){this.set(k,v);},{});
+  Storage.prototype.getItem=new Proxy(function(k){return this.get(k);},{});
+  Storage.prototype.removeItem=function(k){this.delete(k);};
+  const before=Storage.prototype.setItem;
+  f.win.Storage=Storage; f.win.localStorage=new Storage();
+  const g=f.mount();
+  g.start("stream"); f.es.emit("generation_started");
+  assert.equal(Storage.prototype.setItem,before);
+  f.controls.stop.onclick();
+  f.controls.storage.checked=true;
+  g.start("stream"); assert.equal(Storage.prototype.setItem,before);
+  f.es.emit("generation_started"); assert.notEqual(Storage.prototype.setItem,before);
+  f.es.emit("stream_token_received"); f.win.localStorage.setItem("private","secret");
+  f.tick(1600); f.es.emit("switch");
+  assert.equal(Storage.prototype.setItem,before);
+  assert.equal(g.results()[0].parts.stream.io.local.writes,1);
+  assert.doesNotMatch(JSON.stringify(g.results()),/secret|private/);
+  assert.equal(f.controls.storage.checked,false);
   g.destroy(); f.clean();
 });

@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.29)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.30)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createMobileGuard, mobileMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
@@ -190,7 +190,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.29";
+  const VERSION = "1.4.30";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -11892,7 +11892,7 @@ button.lt-btn.danger {
   const REDOS_RISK_RE = /(\([^)]*[*+][^)]*\)\s*[*+{])|(\.\*[^)]*\.\*[^)]*\.\*)|(\[\\s\\S\]\*[^)]*\[\\s\\S\]\*)|(\(\?:[^)]*[*+][^)]*\)[*+])/;
   const HEAVY_REPLACE_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
 
-  const mobileGuard = createMobileGuard({ win: WIN, context: getSTContext, copy: copyTextSafe, close: closePanel, version: VERSION });
+  const mobileGuard = createMobileGuard({ win: WIN, regexShield, context: getSTContext, copy: copyTextSafe, close: closePanel, version: VERSION });
 
   const bbEngine = {
     tracker: null,
@@ -14072,13 +14072,13 @@ button.lt-btn.danger {
     const badge = root.querySelector(".lt-charpf-badge");
     if (badge) {
       if (rep?.hasCharacter && rep.hasHighRisk) {
-        badge.textContent = "发现高危黑洞";
+        badge.textContent = "建议优先检查";
         badge.classList.add("on");
       } else if (rep?.hasCharacter && rep.hasMediumRisk) {
-        badge.textContent = "中度负载";
+        badge.textContent = "有源码线索";
         badge.classList.toggle("on", Boolean(snap.prefs?.autoWarnOnSwitch));
       } else if (rep?.hasCharacter) {
-        badge.textContent = "当前卡正常";
+        badge.textContent = "未发现线索";
         badge.classList.toggle("on", Boolean(snap.prefs?.autoWarnOnSwitch));
       } else {
         badge.textContent = snap.prefs?.autoWarnOnSwitch ? "监听中" : "未开启";
@@ -14090,15 +14090,15 @@ button.lt-btn.danger {
     if (status) {
       if (!rep) {
         status.textContent = snap.prefs?.autoWarnOnSwitch
-          ? "已开启切角色高危自动弹窗预警（同卡只提醒一次）；也可随时点上方按钮立即体检当前角色卡。"
-          : "关闭状态（默认不主动弹窗）；可勾选切卡预警，或点上方按钮立即扫描当前角色卡配套正则与脚本。";
+          ? "切换角色时自动检查源码，仅提示，不修改正则和脚本。"
+          : "自动体检已关闭，可手动查看正则和脚本中的性能线索。";
       } else if (!rep.hasCharacter) {
         status.textContent = "当前未打开具体角色卡（处于主页或群聊中）。";
       } else if (rep.items.length === 0) {
         status.textContent = `角色「${rep.charName}」体检通过（正则 ${rep.stats.regexTotal} 条 · 脚本 ${rep.stats.scriptTotal} 个），暂未发现重型渲染或黑盒风险。`;
       } else {
         status.textContent =
-          `角色「${rep.charName}」检出 ${rep.items.length} 项风险（${rep.hasHighRisk ? "高危" : "中度"}）：` +
+          `角色「${rep.charName}」有 ${rep.items.length} 项静态线索，体检未熔断正则。` +
           rep.items.slice(0, 3).map((x) => x.title).join("、");
       }
     }
@@ -15693,9 +15693,9 @@ button.lt-btn.danger {
             ${charPreflight ? `
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
-                <label class="lt-switch-label" title="开启后在切换到角色卡时自动体检自带正则与脚本（查每楼 rAF/Canvas 动画、多处毛玻璃、多路 Observer、远程脚本黑盒及流式渲染冲突），命中高危时弹窗预警并提供一键开启 DOM 虚拟化救援（默认关闭，同卡会话内只提醒一次）">
+                <label class="lt-switch-label" title="切换角色时检查模板和脚本源码。发现需优先排查的线索时弹窗，不修改或熔断正则。">
                   <input type="checkbox" class="lt-charpf-auto-chk">
-                  <span>🚨 切角色卡高危黑洞预警弹窗（正则/脚本预检）</span>
+                  <span>🔎 切换角色时自动静态体检</span>
                 </label>
                 <span class="lt-badge-pill lt-charpf-badge">未开启</span>
               </div>
@@ -16537,7 +16537,7 @@ button.lt-btn.danger {
         } else if (rep.items.length === 0) {
           setStatus(`角色「${rep.charName}」配套正则与脚本未发现重型或黑盒风险`, "done");
         } else {
-          setStatus(`角色「${rep.charName}」共检出 ${rep.items.length} 项风险`, rep.hasHighRisk ? "err" : "done");
+          setStatus(`角色「${rep.charName}」有 ${rep.items.length} 项静态线索，体检未熔断正则`, "done");
         }
       });
     }
