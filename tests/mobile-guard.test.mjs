@@ -1,0 +1,188 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { createMobileGuard, frameTracker, frameStats, nativeFps, managedChat, helperStreaming,
+  sampleCard, suggestCap } from "../modules/mobile-guard.js";
+
+function fixture(t) {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 10000 });
+  const es = new EventEmitter();
+  es.makeFirst = es.prependListener;
+  es.makeLast = es.on;
+  const prefs = { streaming_fps: 30 };
+  const ctx = { eventSource: es, event_types: { CHAT_CHANGED: "switch" }, powerUserSettings: prefs,
+    chatId: "secret", chat: [{ mes: "secret" }], extensionSettings: { tavern_helper: { render: { allow_streaming: true } } } };
+  const context = () => ctx, chat = new EventTarget(), doc = new EventTarget(), win = new EventTarget();
+  const store = new Map(), observers = [], frames = new Set(), nodes = [], styles = new Set();
+  const slider = { value: "30", min: "5", max: "100", step: "5",
+    dispatchEvent(e) { assert.equal(e.type, "input"); prefs.streaming_fps = +this.value; } };
+  chat.getElementsByTagName = tag => nodes.filter(n => n.tagName === tag.toUpperCase());
+  doc.body = { dataset: {} };
+  doc.getElementById = id => id === "chat" ? chat : id === "streaming_fps" ? slider : null;
+  doc.head = { appendChild(el) { styles.add(el); el.isConnected = true; } };
+  doc.createElement = () => ({ remove() { styles.delete(this); this.isConnected = false; } });
+  Object.assign(win, {
+    AbortController, Event, document: doc, performance: { now: () => Date.now() },
+    localStorage: { getItem: k => store.get(k), setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    setInterval, setTimeout, clearInterval, clearTimeout,
+    requestAnimationFrame: fn => { frames.add(fn); return fn; }, cancelAnimationFrame: fn => frames.delete(fn),
+    MutationObserver: class {
+      constructor(cb) { this.cb = cb; observers.push(this); }
+      observe() {} takeRecords() { return []; } disconnect() { this.off = true; }
+    },
+  });
+  const tick = n => t.mock.timers.tick(n);
+  const frame = n => { tick(n); for (const cb of [...frames]) { frames.delete(cb); cb(); } };
+  const controls = {};
+  const mount = () => {
+    const guard = createMobileGuard({ win, context, copy: async s => { controls.copied = s; }, close() {}, version: "test" });
+    guard.boot();
+    guard.mount({ querySelector: sel => controls[sel.split('"')[1]] ??= { options: [{}], style: {} } });
+    return guard;
+  };
+  function clean() {
+    assert.equal(frames.size, 0);
+    assert.equal(es.eventNames().length, 0);
+    assert.ok(observers.every(o => o.off));
+    assert.equal(styles.size, 0);
+  }
+  return { win, context, prefs, slider, mount, es, tick, frame, controls, clean, store, chat, doc, observers, nodes, styles };
+}
+
+test("native control preserves a lower FPS and restores the first value across sessions", t => {
+  const f = fixture(t), fps = nativeFps(f.win, f.context);
+  fps.change(15); fps.change(10); fps.change(15);
+  assert.equal(f.prefs.streaming_fps, 10);
+  assert.equal(fps.saved().original, 30);
+  nativeFps(f.win, f.context).change("restore");
+  assert.equal(fps.current(), 30);
+  assert.equal(fps.saved(), null);
+  f.slider.value = "5";
+  fps.change(10);
+  assert.equal(fps.current(), 30);
+  f.slider.value = "30";
+  fps.change(5);
+  f.slider.value = "15"; f.prefs.streaming_fps = 15;
+  fps.change("restore");
+  assert.equal(fps.current(), 15);
+});
+
+test("no FPS change when generating or original cannot be saved", t => {
+  const f = fixture(t), fps = nativeFps(f.win, f.context);
+  f.doc.body.dataset.generating = "true";
+  fps.change(10);
+  assert.equal(fps.current(), 30);
+  delete f.doc.body.dataset.generating;
+  f.win.localStorage.setItem = () => { throw Error("quota"); };
+  fps.change(10);
+  assert.equal(fps.current(), 30);
+});
+
+test("managed surface suppresses unverified helper warning; inaccessible iframe and TT counters", t => {
+  const f = fixture(t);
+  f.win.__TAURITAVERN__ = { api: { chatSurface: { isManagedOwnershipRequired: () => true } } };
+  assert.equal(helperStreaming(f.context(), managedChat(f.win)), false);
+  assert.equal(helperStreaming(f.context(), false), true);
+  f.win.__TAURITAVERN_EMBEDDED_RUNTIME__ = { getPerfSnapshot: () => ({ activeIframes: 3, counters: { hydrate: 7, name: "secret" } }) };
+  f.nodes.push({tagName: "IFRAME", get contentDocument() {throw Error("origin");}},
+    {tagName:"CANVAS", width: 500, height: 500}, {tagName:"IMG", naturalWidth:3000, naturalHeight:2000});
+  const s = sampleCard(f.win, f.chat);
+  assert.equal(s.inaccessible, 1);
+  assert.equal(s.maxImagePixels, 6000000);
+  assert.equal(s.maxCanvasPixels, 250000);
+  assert.deepEqual(s.runtime, {activeIframes: 3, hydrate: 7});
+});
+
+test("iframe moves, new nodes, source changes and repeated loads are separate", () => {
+  const old = { tagName: "IFRAME" }, added = { tagName: "IFRAME" };
+  let handler;
+  const stats = frameStats();
+  const tracker = frameTracker({getElementsByTagName: () => [old], addEventListener: (_, fn) => handler = fn,
+    removeEventListener: (_, fn) => { assert.equal(fn, handler); handler = null; }}, () => stats);
+  tracker.record({addedNodes: [old, added]});
+  tracker.record({type:"attributes",target:old});
+  handler({target:old}); handler({target:old});
+  assert.deepEqual(stats,{iframeMoves:1,iframeRebuilds:1,iframeWrites:1,iframeLoads:2,repeatLoads:1});
+  tracker.destroy();
+  assert.equal(handler, null);
+});
+
+test("wait, first chunk, grouped dispatch, tail and export; background gaps excluded", async t => {
+  const f = fixture(t), g = f.mount();
+  f.clean();
+  const work = () => f.tick(12);
+  f.es.on("stream_token_received", work);
+  g.start("stream");
+  f.es.emit("generation_started", "quiet");
+  f.es.emit("generation_started", "normal", {}, true);
+  assert.equal(f.observers.length, 0);
+  f.es.emit("generation_started", "normal");
+  f.frame(20);
+  f.es.emit("stream_token_received", "secret");
+  f.frame(300);
+  f.doc.hidden = true; f.doc.dispatchEvent(new Event("visibilitychange")); f.frame(3000);
+  f.doc.hidden = false; f.doc.dispatchEvent(new Event("visibilitychange")); f.frame(17);
+  f.es.emit("generation_ended"); f.tick(4999);
+  assert.equal(g.results().length, 0);
+  f.tick(1);
+  const [h] = g.results();
+  assert.equal(h.parts.stream.dispatchMs, 12);
+  assert.equal(h.parts.stream.tokens, 1);
+  assert.equal(h.parts.stream.stalls, 1);
+  assert.equal(h.parts.stream.maxGap, 312);
+  assert.equal(h.parts.tail.ms, 5000);
+  assert.equal(h.background, true);
+  assert.equal(suggestCap([h]), 10);
+  await f.controls.copy.onclick();
+  assert.ok(!f.controls.copied.includes("secret"));
+  f.es.off("stream_token_received",work);
+  g.destroy(); f.clean();
+});
+
+test("reading window, timeout, stop, non-stream and chat switch release all hooks", t => {
+  const f = fixture(t), g = f.mount();
+  g.start("read");
+  f.chat.dispatchEvent(new Event("scroll"));
+  f.frame(300); f.tick(19700);
+  assert.equal(g.results()[0].parts.read.scrolls, 1);
+  f.clean();
+  g.start("stream"); f.tick(90000); f.clean();
+  g.start("stream"); f.es.emit("generation_started"); f.es.emit("generation_stopped"); f.clean();
+  g.start("stream"); f.es.emit("generation_started"); f.es.emit("generation_ended"); f.tick(5000);
+  assert.equal(g.results()[0].reason, "noStream");
+  f.clean();
+  g.start("read"); f.es.emit("switch"); f.clean();
+  g.start("read"); f.win.dispatchEvent(new Event("pagehide")); f.clean();
+  assert.equal(g.results()[0].reason, "exit");
+  g.start("stream"); g.destroy(); f.clean();
+});
+
+test("reading interruption recovered once with no OOM claim; clearing also removes pending data", t => {
+  const f = fixture(t), g = f.mount();
+  g.start("read"); f.frame(1520);
+  const pending = [...f.store].find(([k]) => k.endsWith("-pending"));
+  g.destroy(); f.store.clear(); f.store.set(...pending);
+  const next = f.mount();
+  assert.equal(next.results()[0].reason, "interrupted");
+  assert.equal(next.results()[0].phase, "read");
+  assert.ok(!f.store.has(pending[0]));
+  next.destroy();
+  const last = f.mount();
+  assert.equal(last.results().length,1);
+  f.controls.clear.onclick(); assert.deepEqual(last.results(), []);
+  last.destroy(); f.clean();
+});
+
+test("visual guard is opt-in and restores on end, stop, disable and unload", t => {
+  const f = fixture(t), g = f.mount();
+  f.controls.visual.checked = true; f.controls.visual.onchange();
+  f.es.emit("stream_token_received");
+  assert.equal(f.styles.size,1);
+  f.es.emit("generation_ended");
+  assert.equal(f.styles.size,0);
+  f.es.emit("stream_token_received"); f.es.emit("generation_stopped");
+  assert.equal(f.styles.size,0);
+  f.es.emit("stream_token_received"); f.controls.visual.checked = false; f.controls.visual.onchange(); f.clean();
+  f.controls.visual.checked = true; f.controls.visual.onchange();
+  f.es.emit("stream_token_received"); g.destroy(); f.clean();
+});

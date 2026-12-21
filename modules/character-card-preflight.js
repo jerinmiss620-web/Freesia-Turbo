@@ -16,6 +16,7 @@ import {
   buildExecutionState,
   classifyScriptRisks,
 } from "./blackhole-risk-classifier.js";
+import { helperStreaming, managedChat } from "./mobile-guard.js";
 import { analyzeRegexPatternReDoS } from "./regex-shield.js";
 
 export const HEAVY_REPLACE_TAG_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
@@ -233,7 +234,7 @@ export function extractCharacterTavernHelperScripts(charObj) {
 /**
  * 综合体检当前激活角色卡的配套正则、脚本与运行环境风险（纯只读，<5ms）。
  */
-export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, vListEnabled = false, regexShieldEnabled = false } = {}) {
+export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, managed = false, vListEnabled = false, regexShieldEnabled = false } = {}) {
   const chid = ctx?.characterId;
   const charObj = chid !== undefined && chid !== null ? ctx?.characters?.[chid] : null;
   if (!charObj) {
@@ -342,11 +343,7 @@ export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, vLis
     }
   }
 
-  const extSet = ctx?.extensionSettings || {};
-  const thAllowStreaming = Boolean(
-    extSet.tavern_helper?.render?.enabled !== false &&
-    extSet.tavern_helper?.render?.allow_streaming
-  );
+  const thAllowStreaming = helperStreaming(ctx, managed);
 
   const items = [];
   let highCount = 0;
@@ -388,13 +385,13 @@ export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, vLis
       level: "high",
       title: "⚠️ 酒馆助手「流式前端渲染」与重型正则同时开启",
       tags: ["高危崩溃放大器"],
-      detail: "AI 流式吐字期间每输出几个字就会反复销毁重建整楼 HTML/Canvas/Observer，极易把浏览器显存或内存直接打崩重启！",
+      detail: "检测到允许流式渲染的设置，实际开销请用「测下一次生成」检查。",
     });
   }
 
   const recommendations = [];
-  if (hasHeavyRegex && !vListEnabled) {
-    recommendations.push("建议开启「🧬 聊天 DOM 虚拟化」，离屏旧楼层的动画、Observer 与毛玻璃会随 DOM 休眠一并释放，显著降低崩溃重启概率。");
+  if (hasHeavyRegex && !vListEnabled && !managed) {
+    recommendations.push("历史楼层较多时，可单独对照「聊天 DOM 虚拟化」。只有一楼时请优先测滑动。");
   }
   if (regexRisks.some((r) => r.redos) && !regexShieldEnabled) {
     recommendations.push("建议开启「🛡️ 正则防卡死与加速盾」，防止复杂非锚定正则在流式阶段卡死主线程。");
@@ -523,7 +520,7 @@ export function createCharacterPreflightController({
       "padding:14px", "box-sizing:border-box",
     ].join(";");
 
-    const needVList = !getVListEnabled() && report.regexRisks.some((r) => r.heavyHtml);
+    const needVList = !managedChat(WIN) && !getVListEnabled() && report.regexRisks.some((r) => r.heavyHtml);
     const needRegexShield = !getRegexShieldEnabled() && report.regexRisks.some((r) => r.redos);
     const highBadge = report.hasHighRisk ? "高危性能黑洞预警" : "中度负载体检提示";
 
@@ -597,6 +594,7 @@ export function createCharacterPreflightController({
     const ctx = getSTContext(WIN);
     const report = inspectCharacterCardBundle(ctx, {
       resolvedRemoteMap,
+      managed: managedChat(WIN),
       vListEnabled: Boolean(getVListEnabled()),
       regexShieldEnabled: Boolean(getRegexShieldEnabled()),
     });
