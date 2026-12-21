@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.33) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.35) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -8,11 +8,12 @@ import { createDisabledExtensionsCleaner } from "./modules/disabled-extensions-c
 import { createCharacterPreflightController } from "./modules/character-card-preflight.js";
 import { CHANNELS, createExtensionUpdater } from "./modules/extension-updater.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
+import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "tt-mobile-guard";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.33";
+const VERSION = "1.4.35";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -81,6 +82,7 @@ let frontendBoosts = null;
 let extCleaner = null;
 let charPreflight = null;
 let extUpdater = null;
+let fakeStream = null;
 
 // 当前扩展实例的入口生命周期。destroy 后，任何排队中的 UI 初始化任务都必须失效。
 let instanceDestroyed = false;
@@ -120,6 +122,7 @@ function syncSettingsDrawer() {
   setChk(".ft-d-vlist", st.vlist);
   setChk(".ft-d-preset", st.preset);
   setChk(".ft-d-regex", st.regex);
+  setChk(".ft-d-fakestream", fakeStream?.snapshot()?.enabled);
   setChk(".ft-d-uiboost", st.uiBoost);
   setChk(".ft-d-editor", st.editorPerf);
   setChk(".ft-d-lib-char", st.charPanelBoost);
@@ -132,12 +135,19 @@ function syncSettingsDrawer() {
   setChk(".ft-d-charpf", st.charPreflightAutoWarn);
   setChk(".ft-d-blackbox", st.blackbox);
 
+  const fakeStatus = drawer.querySelector(".ft-d-fakestream-status");
+  if (fakeStatus) {
+    const snap = fakeStream?.snapshot();
+    const prior = snap?.lastResult;
+    fakeStatus.textContent = (snap?.reason || "尚未初始化") + (prior ? ` · 正文跳过 ${prior.skippedFrames} 次 · 思考预览跳过 ${prior.skippedReasoningDom ?? 0} 次 · 正文收尾 ${prior.finalPasses} 次` : "");
+  }
   const onCount = [
     st.avatar,
     st.wi,
     st.vlist,
     st.preset,
     st.regex,
+    fakeStream?.snapshot()?.enabled,
     st.uiBoost,
     st.editorPerf,
     st.charPanelBoost,
@@ -149,7 +159,7 @@ function syncSettingsDrawer() {
     const rxSnap = regexShield?.getUiSnapshot?.();
     const wasmTag = rxSnap?.wasmReady ? " · 🦀WASM就绪" : "";
     const bbTag = st.blackbox ? " · 🛫崩溃监测中" : "";
-    statusEl.textContent = `已启用 ${onCount}/10 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
+    statusEl.textContent = `已启用 ${onCount}/11 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
   }
 }
 
@@ -321,6 +331,8 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="微任务直出缓存世界书读取接口，切换聊天/查看世界书更快"><input type="checkbox" class="ft-d-wi"><span>📚 世界书读取加速</span></label>
           <label class="checkbox_label" title="聊天 DOM 虚拟化：长聊天时只渲染当前屏幕附近的楼层，滑动不掉帧"><input type="checkbox" class="ft-d-vlist"><span>🧬 长聊天滑动提速</span></label>
           <label class="checkbox_label" title="大预设 Sortable 合批与渲染隔离：几百条预设切换、拖动不卡顿"><input type="checkbox" class="ft-d-preset"><span>🎛️ 大预设切换与拖动加速</span></label>
+          <label class="checkbox_label" title="实验功能：保留网络流式，延迟正文预览，兼容时也延迟思考预览。当前 ST/TT 不兼容时自动保留原生行为。"><input type="checkbox" class="ft-d-fakestream"><span>🧪 假流式显示（实验 · 默认关闭）</span></label>
+          <div class="ft-d-fakestream-status" role="status" style="font-size:.83em;opacity:.75;overflow-wrap:anywhere;padding-inline:5px;">尚未启用</div>
           <label class="checkbox_label" title="正则防卡死与加速盾：拦截高危回溯正则并合并频繁开关"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死保护</span></label>
           <label class="checkbox_label" title="人设抽屉懒加载、最近聊天缓存与背景墙渲染隔离"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊流畅优化</span></label>
           <label class="checkbox_label" title="4千字输入框保换行防回流，≥32KB 代码框极速防冻"><input type="checkbox" class="ft-d-editor"><span>📝 大文本与粘贴防卡顿</span></label>
@@ -541,6 +553,11 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-vlist")?.addEventListener("change", (e) => suite?.setVListEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-preset")?.addEventListener("change", (e) => suite?.setPresetBoostEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-regex")?.addEventListener("change", (e) => regexShield?.setEnabled(e.currentTarget.checked));
+  wrap.querySelector(".ft-d-fakestream")?.addEventListener("change", (e) => {
+    const accepted = fakeStream?.setEnabled(e.currentTarget.checked) === true;
+    if (!accepted) e.currentTarget.checked = fakeStream?.snapshot()?.enabled === true;
+    syncSettingsDrawer();
+  });
   wrap.querySelector(".ft-d-uiboost")?.addEventListener("change", (e) => uiBoost?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-editor")?.addEventListener("change", (e) => editorPerf?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-lib-char")?.addEventListener("change", (e) => libraryBoost?.setPref("charPanelBoost", e.currentTarget.checked));
@@ -616,6 +633,7 @@ function destroyInstance() {
       console.warn("[Freesia Turbo] 子系统清理异常：", error);
     }
   };
+  cleanup(() => fakeStream?.destroy());
   cleanup(() => charPreflight?.destroy());
   cleanup(() => extCleaner?.destroy());
   cleanup(() => frontendBoosts?.destroy());
@@ -647,6 +665,7 @@ async function main() {
   frontendBoosts = createFrontendBoosts({ settingsStore });
   extCleaner = createDisabledExtensionsCleaner({ settingsStore });
   extUpdater = createExtensionUpdater({ currentVersion: VERSION, channel: CHANNEL, moduleUrl: import.meta.url });
+  fakeStream = createFakeStreamDisplay({ getContext: getSTContext, settingsStore, onStatusChange: syncSettingsDrawer });
   charPreflight = createCharacterPreflightController({
     settingsStore,
     getVListEnabled: () => Boolean(suite?.getSummaryState?.()?.vlist),
@@ -675,6 +694,7 @@ async function main() {
   editorPerf.boot();
   libraryBoost.boot();
   suite.boot();
+  fakeStream.boot();
   void regexShield.boot();
 
   const ctx = getSTContext();
@@ -685,6 +705,7 @@ async function main() {
     appReadyHandler = () => {
       if (instanceDestroyed) return;
       settingsStore.syncPendingToExtensionSettings();
+      fakeStream?.boot();
       uiBoost?.ensureDeferredHooks?.({ silentFallback: false });
       mountUiWithRetry();
     };
@@ -704,6 +725,7 @@ async function main() {
 
   window.FreesiaTurbo = {
     version: VERSION,
+    fakeStream,
     open: () => instanceDestroyed ? false : suite?.openPanel(),
     close: () => instanceDestroyed ? false : suite?.closePanel(),
     toggle: () => instanceDestroyed ? false : suite?.togglePanel(),
