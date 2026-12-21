@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.27) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.29) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -6,11 +6,13 @@ import { createLibraryPanelBoost } from "./modules/library-panel-boost.js";
 import { createFrontendBoosts } from "./modules/frontend-boosts.js";
 import { createDisabledExtensionsCleaner } from "./modules/disabled-extensions-cleaner.js";
 import { createCharacterPreflightController } from "./modules/character-card-preflight.js";
-import { createExtensionUpdater } from "./modules/extension-updater.js";
+import { CHANNELS, createExtensionUpdater } from "./modules/extension-updater.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
 
 const EXT_KEY = "freesia_turbo";
-const VERSION = "1.4.27";
+const CHANNEL = "tt-mobile-guard";
+const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
+const VERSION = "1.4.29";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -216,7 +218,7 @@ function appendChangelogContent(container, releaseNotes, targetLabel) {
   }
 }
 
-function showUpdateConfirmModal({ targetLabel, releaseNotes, onConfirm }) {
+function showUpdateConfirmModal({ targetLabel, releaseNotes, onConfirm, action = "更新" }) {
   document.getElementById("ft-update-modal-backdrop")?.remove();
   const backdrop = document.createElement("div");
   backdrop.id = "ft-update-modal-backdrop";
@@ -238,7 +240,7 @@ function showUpdateConfirmModal({ targetLabel, releaseNotes, onConfirm }) {
   const confirmBtn = document.createElement("button");
   confirmBtn.type = "button";
   confirmBtn.className = "menu_button";
-  confirmBtn.textContent = "更新";
+  confirmBtn.textContent = action;
 
   const cancelBtn = document.createElement("button");
   cancelBtn.type = "button";
@@ -248,19 +250,19 @@ function showUpdateConfirmModal({ targetLabel, releaseNotes, onConfirm }) {
   const close = () => backdrop.remove();
   cancelBtn.addEventListener("click", close);
   backdrop.addEventListener("click", (ev) => {
-    if (ev.target === backdrop) close();
+    if (ev.target === backdrop && !confirmBtn.disabled) close();
   });
   confirmBtn.addEventListener("click", async () => {
     confirmBtn.disabled = true;
     cancelBtn.disabled = true;
-    confirmBtn.textContent = "更新中…";
+    confirmBtn.textContent = action + "中…";
     try {
       await onConfirm();
       close();
     } catch (_) {
       confirmBtn.disabled = false;
       cancelBtn.disabled = false;
-      confirmBtn.textContent = "重试更新";
+      confirmBtn.textContent = "重试" + action;
     }
   });
 
@@ -296,6 +298,10 @@ function mountExtensionsSettingsDrawer() {
       <div class="inline-drawer-content">
         <div class="ft-drawer-body">
           <div class="ft-drawer-status">加载中…</div>
+          <div class="ft-drawer-row">
+            <span>更新渠道 · ${CHANNELS[CHANNEL]}</span>
+            <button type="button" class="menu_button ft-d-switch-channel">切换到${CHANNELS[OTHER_CHANNEL]}</button>
+          </div>
           <div class="ft-d-update-banner">
             <span class="ft-d-update-banner-text">发现新版本</span>
             <div class="ft-d-update-banner-btns">
@@ -335,6 +341,7 @@ function mountExtensionsSettingsDrawer() {
 
   wrap.querySelector(".ft-d-open-panel")?.addEventListener("click", () => suite?.openPanel());
   const updateBtn = wrap.querySelector(".ft-d-check-update");
+  const channelBtn = wrap.querySelector(".ft-d-switch-channel");
   const updateBox = wrap.querySelector(".ft-d-update-box");
   const updateMsg = wrap.querySelector(".ft-d-update-msg");
   const updateActions = wrap.querySelector(".ft-d-update-actions");
@@ -345,6 +352,7 @@ function mountExtensionsSettingsDrawer() {
   let pendingUpdate = null;
   let bannerDismissed = false;
   let lazyCheckedOnce = false;
+  let checkEpoch = 0;
 
   const renderUpdateActions = (acts = []) => {
     if (!updateActions) return;
@@ -423,18 +431,21 @@ function mountExtensionsSettingsDrawer() {
 
   const openPendingUpdateModal = () => {
     if (!pendingUpdate || !extUpdater) return;
+    const candidate = pendingUpdate;
     const targetLabel = pendingUpdate.remoteVersion ? `v${pendingUpdate.remoteVersion}` : "新版本";
     showUpdateConfirmModal({
       targetLabel,
       releaseNotes: pendingUpdate.releaseNotes,
       onConfirm: async () => {
-        const res = await extUpdater.performUpdate(pendingUpdate.extInfo);
+        const res = await extUpdater.performUpdate(candidate.extInfo);
         if (updateBox && updateMsg) {
           updateBox.style.display = "block";
           updateMsg.textContent = res.message || (res.ok ? "更新完成" : "更新失败");
           renderUpdateActions(Array.isArray(res.actions) ? res.actions : []);
         }
         if (res.status === "updated") {
+          checkEpoch++;
+          channelBtn.disabled = updateBtn.disabled = true;
           pendingUpdate = null;
           if (updateBanner) updateBanner.style.display = "none";
           window.toastr?.success?.("Freesia Turbo 已原地更新，刷新酒馆即可生效", "Freesia 加速侠");
@@ -444,6 +455,34 @@ function mountExtensionsSettingsDrawer() {
       },
     });
   };
+
+  channelBtn?.addEventListener("click", () => {
+    if (!extUpdater) return;
+    showUpdateConfirmModal({
+      action: "切换",
+      targetLabel: "切换到" + CHANNELS[OTHER_CHANNEL] + "？",
+      releaseNotes: { body: (CHANNEL === "main"
+        ? "TT 实验版包含尚在测试的移动端防护，可能不稳定。"
+        : "切回正式版后将不再加载实验功能。如果调整过流式帧率，请先恢复原值。") +
+        "酒馆会在当前安装目录切换分支，以后跟随所选渠道更新。切换后请刷新页面。" },
+      onConfirm: async () => {
+        checkEpoch++;
+        channelBtn.disabled = updateBtn.disabled = true;
+        applyCheckResult({ message: "正在切换渠道并核对安装结果…" });
+        let refresh = false;
+        try {
+          const result = await extUpdater.switchChannel(OTHER_CHANNEL);
+          refresh = result.actions?.includes("reload");
+          applyCheckResult(result);
+        } catch (err) {
+          applyCheckResult({ message: "未能确认切换结果，请刷新核对。" + String(err?.message || err), actions: ["reload"] });
+          refresh = true;
+        } finally {
+          channelBtn.disabled = updateBtn.disabled = Boolean(refresh);
+        }
+      },
+    });
+  });
 
   bannerUpdateBtn?.addEventListener("click", () => openPendingUpdateModal());
   bannerDismissBtn?.addEventListener("click", () => {
@@ -455,9 +494,10 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".inline-drawer-toggle")?.addEventListener("click", () => {
     if (lazyCheckedOnce || !extUpdater) return;
     lazyCheckedOnce = true;
+    const epoch = ++checkEpoch;
     extUpdater.checkForUpdate()
       .then((res) => {
-        if (res?.status === "update_available") {
+        if (epoch === checkEpoch && res?.status === "update_available") {
           applyCheckResult(res, { showBox: false });
         }
       })
@@ -467,6 +507,8 @@ function mountExtensionsSettingsDrawer() {
   updateBtn?.addEventListener("click", async () => {
     if (!extUpdater || !updateBox || !updateMsg || !updateActions) return;
     bannerDismissed = false;
+    checkEpoch++;
+    channelBtn.disabled = true;
     const oldText = updateBtn.textContent;
     updateBtn.disabled = true;
     updateBtn.textContent = "检查中…";
@@ -490,7 +532,7 @@ function mountExtensionsSettingsDrawer() {
     } catch (err) {
       updateMsg.textContent = `检查更新异常：${String(err?.message || err)}`;
     } finally {
-      updateBtn.disabled = false;
+      channelBtn.disabled = updateBtn.disabled = false;
       if (updateBtn.isConnected) updateBtn.textContent = oldText;
     }
   });
@@ -604,7 +646,7 @@ async function main() {
   libraryBoost = createLibraryPanelBoost({ settingsStore });
   frontendBoosts = createFrontendBoosts({ settingsStore });
   extCleaner = createDisabledExtensionsCleaner({ settingsStore });
-  extUpdater = createExtensionUpdater({ currentVersion: VERSION, moduleUrl: import.meta.url });
+  extUpdater = createExtensionUpdater({ currentVersion: VERSION, channel: CHANNEL, moduleUrl: import.meta.url });
   charPreflight = createCharacterPreflightController({
     settingsStore,
     getVListEnabled: () => Boolean(suite?.getSummaryState?.()?.vlist),

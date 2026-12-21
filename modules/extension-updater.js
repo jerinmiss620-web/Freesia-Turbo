@@ -5,6 +5,11 @@
 //   - 自动识别「非 Git 仓库安装（如 ZIP 直接解压导致扩展管理无更新按钮）」、Git 无法连外网等原因并给出直接解决按钮
 
 export const FREESIA_REPO_URL = "https://github.com/jerinmiss620-web/Freesia-Turbo";
+export const CHANNELS = Object.freeze({ main: "正式版", "tt-mobile-guard": "TT 实验版" });
+const supported = name => Object.hasOwn(CHANNELS, name);
+const branchName = value => String(value || "").trim().replace(/^(?:refs\/heads\/|origin\/)/, "");
+const official = url => /^https:\/\/github\.com\/jerinmiss620-web\/Freesia-Turbo(?:\.git)?\/?$/i.test(String(url).trim());
+const onBranch = (url, branch) => url.replace(/([/@])main(?=\/|\.zip$)/, "$1" + branch);
 export const FREESIA_ZIP_URL = "https://github.com/jerinmiss620-web/Freesia-Turbo/archive/refs/heads/main.zip";
 export const FREESIA_RELEASE_API_URL = "https://api.github.com/repos/jerinmiss620-web/Freesia-Turbo/releases/latest";
 export const FREESIA_CHANGELOG_URLS = Object.freeze([
@@ -153,11 +158,15 @@ export function extractChangelogSection(markdown, targetVersion = "") {
 
 export function createExtensionUpdater({
   currentVersion = "0.0.0",
+  channel = "main",
   moduleUrl = import.meta.url,
   win = typeof window !== "undefined" ? window : globalThis,
 } = {}) {
   const WIN = win;
+  if (!supported(channel)) throw new Error("未知更新渠道");
   let inFlight = null;
+  let writing = false;
+  let needsReload = false;
 
   function getFetch() {
     const fn = WIN?.fetch || globalThis.fetch;
@@ -181,7 +190,8 @@ export function createExtensionUpdater({
     const errors = [];
     const ts = Date.now();
     const settled = await Promise.all(
-      FREESIA_MANIFEST_URLS.map(async (baseUrl) => {
+      FREESIA_MANIFEST_URLS.map(async source => {
+        const baseUrl = onBranch(source, channel);
         const sep = baseUrl.includes("?") ? "&" : "?";
         const url = `${baseUrl}${sep}_ft=${ts}`;
         try {
@@ -296,6 +306,52 @@ export function createExtensionUpdater({
     }
   }
 
+  // Serialize writes and always let the host own the installed directory.
+  async function writeOnce(fn) {
+    if (needsReload) return { status: "reload_required", actions: ["reload"], message: "请先刷新酒馆再继续。" };
+    if (writing) return { status: "busy", message: "正在更新，请稍候。" };
+    writing = true;
+    try {
+      const result = await fn();
+      if (result.status === "updated" || result.status === "reload_required") needsReload = true;
+      return result;
+    } finally { writing = false; }
+  }
+
+  async function switchChannel(target) {
+    const fail = message => ({ status: "switch_failed", actions: [], message });
+    if (!supported(target) || target === channel) return fail("请选择另一条更新渠道。");
+    return writeOnce(async () => {
+      const info = await discoverLocalExtension();
+      if (!info.foundInDiscover || !["local", "global"].includes(info.type))
+        return fail("没有识别到当前安装位置，请在管理扩展中检查加速侠。");
+      const before = await checkLocalGitVersion(info);
+      if (!before.ok) return fail("无法读取安装信息，请检查网络和权限。" + before.error);
+      if (!official(before.remoteUrl)) return fail("没有识别到加速侠官方 Git 仓库，已保留当前安装。");
+      const current = branchName(before.currentBranchName);
+      if (current === target) return { status: "reload_required", actions: ["reload"], message: "酒馆已在目标渠道，请刷新后检查更新。" };
+      if (current !== channel) return fail("酒馆分支与当前版本不一致，请先在管理扩展中核对。");
+      if (getSTContext(WIN)?.streamingProcessor || WIN.document?.body?.dataset?.generating === "true")
+        return fail("请等生成结束后再切换。");
+      try {
+        const resp = await fetchWithTimeout(getFetch(), "/api/extensions/switch", {
+          method: "POST", headers: buildPostHeaders(), credentials: "same-origin",
+          body: JSON.stringify({ extensionName: info.apiExtensionName, global: info.global, branch: target }),
+        }, 60000);
+        if (!resp.ok) {
+          const reason = (await resp.text()).slice(0, 240);
+          return fail("切换失败（HTTP " + resp.status + "）。" + reason);
+        }
+      } catch {
+        return { status: "reload_required", actions: ["reload"], message: "切换请求未收到确认。请稍后刷新核对渠道，不要重复安装。" };
+      }
+      const after = await checkLocalGitVersion(info);
+      if (!after.ok || !official(after.remoteUrl) || branchName(after.currentBranchName) !== target)
+        return { status: "reload_required", actions: ["reload"], message: "酒馆已响应，但无法确认目标渠道。请刷新并在管理扩展中核对。" };
+      return { status: "updated", actions: ["reload"], message: "已切换到" + CHANNELS[target] + "，请刷新酒馆页面。" };
+    });
+  }
+
   async function runServerExtensionUpdate(extInfo) {
     const fetchFn = getFetch();
     const apiName = extInfo?.apiExtensionName || toApiExtensionName(extInfo?.extensionName);
@@ -327,6 +383,7 @@ export function createExtensionUpdater({
   }
 
   async function checkAndUpdate({ autoUpdate = true } = {}) {
+    if (writing || needsReload) return { status: "busy", actions: needsReload ? ["reload"] : [], message: needsReload ? "请先刷新酒馆。" : "正在更新。" };
     if (inFlight) return inFlight;
     inFlight = (async () => {
       const extInfo = await discoverLocalExtension();
@@ -334,6 +391,8 @@ export function createExtensionUpdater({
         fetchRemoteManifest(),
         checkLocalGitVersion(extInfo),
       ]);
+      if (gitVer.ok && gitVer.currentBranchName && branchName(gitVer.currentBranchName) !== channel)
+        return { status: "branch_mismatch", actions: ["reload"], message: "酒馆分支与当前加载的版本不同，请刷新并核对更新渠道。" };
 
       const remoteVer = remote.ok ? remote.version : null;
       const remoteNewer = remoteVer ? compareSemver(remoteVer, currentVersion) > 0 : false;
@@ -433,27 +492,10 @@ export function createExtensionUpdater({
         };
       }
 
-      const upd = await runServerExtensionUpdate(extInfo);
-      if (!upd.ok) {
-        return {
-          status: "update_failed",
-          currentVersion,
-          remoteVersion: remoteVer,
-          extInfo,
-          error: upd.error,
-          actions: ["copy_git", "download_zip"],
-          message: `⚠️ 发现新版 ${targetLabel}，但调用酒馆自动更新失败：${upd.error}。可尝试手动复制 Git 链接重装或下载最新 ZIP 覆盖。`,
-        };
-      }
-
-      return {
-        status: "updated",
-        currentVersion,
-        remoteVersion: remoteVer,
-        extInfo,
-        actions: ["reload"],
-        message: `✅ 已通过酒馆 Git 接口更新至 ${targetLabel}！请点击下方「🔄 刷新酒馆页面」加载新版本。`,
-      };
+      return writeOnce(async () => {
+        const result = await applyUpdate(extInfo, gitVer);
+        return { ...result, remoteVersion: remoteVer };
+      });
     })().finally(() => {
       inFlight = null;
     });
@@ -464,14 +506,16 @@ export function createExtensionUpdater({
     const fetchFn = getFetch();
     const ts = Date.now();
     const results = await Promise.all(
-      FREESIA_CHANGELOG_URLS.map(async (baseUrl) => {
+      FREESIA_CHANGELOG_URLS.map(async source => {
+        const baseUrl = onBranch(source, channel);
         const sep = baseUrl.includes("?") ? "&" : "?";
         const url = `${baseUrl}${sep}_ft=${ts}`;
         try {
           const resp = await fetchWithTimeout(fetchFn, url, { method: "GET", cache: "no-store" }, 6000);
           if (!resp || !resp.ok) return null;
           const md = await resp.text();
-          return extractChangelogSection(md, targetVersion);
+          const notes = extractChangelogSection(md, targetVersion);
+          return notes && { ...notes, htmlUrl: onBranch(notes.htmlUrl, channel) };
         } catch (_) {
           return null;
         }
@@ -484,6 +528,7 @@ export function createExtensionUpdater({
     // 优先读取仓库内置 CHANGELOG.md（零 API 限流、随 git push 自动同步）
     const fromChangelog = await fetchChangelogFromRepo(targetVersion);
     if (fromChangelog) return fromChangelog;
+    if (channel !== "main") return null;
 
     const fetchFn = getFetch();
     try {
@@ -522,10 +567,13 @@ export function createExtensionUpdater({
     return { ...res, releaseNotes: null };
   }
 
-  async function performUpdate(extInfoOverride = null) {
+  async function applyUpdate(extInfoOverride = null, checked = null) {
     const extInfo = extInfoOverride && extInfoOverride.extensionName
       ? extInfoOverride
       : await discoverLocalExtension();
+    const state = checked || await checkLocalGitVersion(extInfo);
+    if (!state.ok || !state.gitSupported || (state.currentBranchName && branchName(state.currentBranchName) !== channel))
+      return { status: "update_failed", message: "更新前无法确认当前渠道，请刷新并检查分支和网络。", actions: ["reload"] };
     const upd = await runServerExtensionUpdate(extInfo);
     if (!upd.ok) {
       return {
@@ -549,11 +597,12 @@ export function createExtensionUpdater({
   return {
     checkAndUpdate,
     checkForUpdate,
-    performUpdate,
+    performUpdate: info => writeOnce(() => applyUpdate(info)),
+    switchChannel,
     fetchLatestReleaseNotes,
     discoverLocalExtension,
     fetchRemoteManifest,
     repoUrl: FREESIA_REPO_URL,
-    zipUrl: FREESIA_ZIP_URL,
+    zipUrl: onBranch(FREESIA_ZIP_URL, channel),
   };
 }
