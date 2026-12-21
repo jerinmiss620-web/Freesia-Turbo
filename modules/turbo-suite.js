@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.30)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.31)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createMobileGuard, mobileMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
@@ -190,7 +190,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.30";
+  const VERSION = "1.4.31";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -11892,7 +11892,8 @@ button.lt-btn.danger {
   const REDOS_RISK_RE = /(\([^)]*[*+][^)]*\)\s*[*+{])|(\.\*[^)]*\.\*[^)]*\.\*)|(\[\\s\\S\]\*[^)]*\[\\s\\S\]\*)|(\(\?:[^)]*[*+][^)]*\)[*+])/;
   const HEAVY_REPLACE_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
 
-  const mobileGuard = createMobileGuard({ win: WIN, regexShield, context: getSTContext, copy: copyTextSafe, close: closePanel, version: VERSION });
+  const mobileGuard = createMobileGuard({ win: WIN, regexShield, context: getSTContext, copy: copyTextSafe, close: closePanel, version: VERSION,
+    listenerSource: fn => state.regMetaByFn.get(fn)?.sourcePath });
 
   const bbEngine = {
     tracker: null,

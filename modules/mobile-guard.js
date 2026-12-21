@@ -1,4 +1,5 @@
-import { observeStorage } from "./mobile-storage.js";
+import { observeStorage, unavailableWrites } from "./mobile-storage.js";
+import { mobileTimeline } from "./mobile-timeline.js";
 
 // Keep changes to native settings explicit. A temporary write to power_user can
 // leak into an unrelated settings snapshot while the request is in flight.
@@ -22,20 +23,21 @@ export function helperStreaming(ctx, managed) {
 
 // Counts describe observable DOM operations. Moving a previously seen frame,
 // assigning its URL, and loading a document are three different events.
-export function frameTracker(chat, stats, elapsed) {
+export function frameTracker(chat, stats, elapsed, timeline) {
   const seen = new WeakSet();
   const loaded = new WeakSet();
   for (const el of chat.getElementsByTagName("iframe")) seen.add(el);
   const add = el => {
     const p = stats();
     if (seen.has(el)) p.iframeMoves++;
-    else { seen.add(el); p.iframeRebuilds++; }
+    else { seen.add(el); p.iframeRebuilds++; timeline?.add(el); }
   };
   const load = e => {
     if (e.target?.tagName !== "IFRAME") return;
     const p = stats();
     if (!p) return;
     p.iframeLoads++;
+    timeline?.load(e.target);
     if (elapsed && p.firstIframeLoadAtMs == null) p.firstIframeLoadAtMs = elapsed();
     if (loaded.has(e.target)) p.repeatLoads++;
     loaded.add(e.target);
@@ -213,7 +215,9 @@ export const mobileMarkup = `
   <div class="lt-sub-status">会更改酒馆原生流式帧率，测试后请恢复。不会提高已有的低帧率。其他限帧扩展请先关闭。</div>
   <label class="lt-switch-label"><input type="checkbox" data-m="visual">滑动和流式期间减少动效与毛玻璃</label>
   <div class="lt-sub-status" data-m="shield"></div>
-  <label class="lt-switch-label"><input type="checkbox" data-m="storage">本次测试统计存储读写（临时监测宿主接口，可能影响计时）</label>
+  <div class="lt-sub-status">TT 生成测试会临时跟踪 iframe 创建和收尾监听器，可能影响计时。</div>
+  <label class="lt-switch-label"><input type="checkbox" data-m="storage">本次测试统计存储读写（含已有写入包装，可能影响计时）</label>
+  <div class="lt-sub-status" data-m="coverage"></div>
   <label class="lt-switch-label"><input type="checkbox" data-m="series">跟测接下来的 3 次生成（每次最多等待 15 分钟，不会自动发送）</label>
   <div class="lt-row">
     <button type="button" class="lt-btn" data-m="read">测滑动 20 秒</button>
@@ -281,9 +285,12 @@ function visualGuard(win, context) {
   return { enable, disable, enabled: () => Boolean(style) };
 }
 
+function eventKey(ctx, name) {
+  return (ctx.event_types || ctx.eventTypes)?.[name] || (name === "CHAT_CHANGED" ? "chat_id_changed" : name.toLowerCase());
+}
 function listen(ctx, name, fn, method = "on") {
   const es = ctx.eventSource;
-  const key = (ctx.event_types || ctx.eventTypes)?.[name] || (name === "CHAT_CHANGED" ? "chat_id_changed" : name.toLowerCase());
+  const key = eventKey(ctx, name);
   const off = es[method](key, fn);
   return () => {
     if (typeof off === "function") off();
@@ -295,15 +302,29 @@ function ioSummary(h, stage) {
   if (!h.storage) return "";
   const io = stage?.io;
   const partial = h.storage.skipped.length || h.storage.displaced || !h.storage.local || !h.storage.session;
-  const suffix = partial ? " · 部分接口不可测" : "";
+  const missing = ["setItem", "put", "add"].filter(k => !h.storage.methods.includes(k));
+  const suffix = (missing.length ? " · 写入未覆盖 " + missing.join("/") : "") +
+    (h.storage.chained?.length ? " · 已跟踪现有写入包装" : "") + (partial ? " · 部分接口不可测" : "");
   if (!io) return "未观察到存储调用" + suffix;
   const { local, session, idb, mostWritten: top } = io;
   const growth = top && top.writes > 1 ? " · 累计写入最多项 " + top.writes + " 次（首末 " +
     top.firstChars + " → " + top.lastChars + " 字符）" : "";
   const errors = local.errors + session.errors + idb.errors;
-  return "网页存储读 " + (local.reads + session.reads) + "（含事件检查 " + io.traceReads + "）写 " +
-    (local.writes + session.writes) + " · 数据库读 " + idb.reads + " 写 " + idb.writes + growth +
+  const count = (n, ...keys) => keys.every(k => h.storage.methods.includes(k)) && !h.storage.displaced
+    ? n : n ? "至少 " + n : "未知";
+  return "网页存储读 " + count(local.reads + session.reads, "getItem") + "（含事件检查 " + io.traceReads + "）写 " +
+    count(local.writes + session.writes, "setItem") + " · 数据库读 " + count(idb.reads, "get", "getAll", "openCursor") +
+    " 写 " + count(idb.writes, "put", "add") + growth +
     (errors ? " · 同步异常 " + errors + " 次" : "") + suffix;
+}
+
+function listenerSummary(tail) {
+  const rows = tail?.listeners?.received;
+  if (!rows?.length) return "";
+  const peak = key => rows.reduce((a,b) => (a[key] ?? -1) >= (b[key] ?? -1) ? a : b);
+  const sync = peak("syncMs"), gap = peak("afterReturnMs");
+  return "消息接收 · 同步最长 #" + sync.index + " " + sync.syncMs + " ms" +
+    (gap.afterReturnMs != null ? " · 返回后间隔最长 #" + gap.index + " " + gap.afterReturnMs + " ms" : "");
 }
 
 function summary(h) {
@@ -329,6 +350,7 @@ function summary(h) {
       " · 开测前已熔断 " + h.shield.tripped + " 条 · 本轮新增 " + (h.newTrips || 0) + " 条，拦截 " + (h.blocks || 0) + " 次" +
       (h.shieldChanged ? " · 盾状态变化，不宜对照" : "") : "",
     ioSummary(h, stage),
+    listenerSummary(h.parts.tail),
     h.after?.iframeAnimations != null && h.before?.iframeAnimations != null ?
       "运行动画 · 聊天区 " + h.before.hostAnimations + " → " + h.after.hostAnimations +
       " · 可读 iframe " + h.before.iframeAnimations + " → " + h.after.iframeAnimations +
@@ -340,7 +362,7 @@ function summary(h) {
   ].filter(Boolean).join("\n");
 }
 
-export function createMobileGuard({ win, context, copy, close, version, regexShield }) {
+export function createMobileGuard({ win, context, copy, close, version, regexShield, listenerSource }) {
   const doc = win.document, clock = () => win.performance.now();
   const fps = nativeFps(win, context), visual = visualGuard(win, context);
   const read = key => tryRead(() => JSON.parse(win.localStorage.getItem(KEY + key)));
@@ -355,7 +377,7 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
   let root, run, part, since, last, raf, pulse, deadline, tracker, observer, chat, startDispatch;
   let armed = false, saved = true, stopped = false, mounted = false;
   let requested = null, applyMessage = "";
-  let storageProbe, remaining = 0, lastChunk = null, baseline, lastTextMutation;
+  let timeline, storageProbe, remaining = 0, lastChunk = null, baseline, lastTextMutation;
   const elapsed = () => Math.round(clock() - since);
   function shield() {
     const s = tryRead(() => regexShield?.snapshotStats?.());
@@ -396,6 +418,12 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     el("restore").disabled = busy || !backup || backup.applied !== fps.current();
     for (const k of ["read", "stream", "apply", "visual", "target", "clear", "series", "storage"]) el(k).disabled = busy;
     el("visual").checked = visual.enabled();
+    el("coverage").textContent = "";
+    if (!busy && el("storage").checked) {
+      const missing = unavailableWrites(win);
+      el("coverage").textContent = missing.length ? "预计无法监测写入 " + missing.join("/") :
+        "3 个写入接口均可尝试监测，实际覆盖见报告。";
+    }
     el("stop").style.display = busy ? "" : "none";
     el("copy").disabled = !history.length;
     el("recent").textContent = history.slice(0, 2).map(summary).join("\n");
@@ -429,6 +457,7 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
       updateStats();
     }
     since = clock();
+    timeline?.phase(since);
     baseline = shield();
     lastTextMutation = null;
     run.phase = name;
@@ -446,6 +475,7 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
   function frame() {
     if (!run) return;
     const now = clock();
+    timeline?.frame(now);
     if (!doc.hidden && last !== null) {
       const gap = Math.round(now - last);
       if (boundaries.length) {
@@ -495,6 +525,8 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     if (pulse != null) win.clearInterval(pulse);
     if (raf != null) win.cancelAnimationFrame(raf);
     if (observer) mutations(observer.takeRecords());
+    timeline?.stop();
+    timeline = null;
     storageProbe?.stop();
     storageProbe = null;
     observer?.disconnect();
@@ -552,7 +584,12 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
         if (run.phase === "tail") timing.lastAtMs = elapsed();
       }));
     }
-    tracker = frameTracker(chat, () => part, elapsed);
+    if (run.tt && kind === "stream") {
+      timeline = mobileTimeline(doc, () => part, clock, listenerSource);
+      timeline.phase(since);
+      run.timeline = timeline.coverage;
+    }
+    tracker = frameTracker(chat, () => part, elapsed, timeline);
     observer = new win.MutationObserver(mutations);
     observer.observe(chat, { ...frameOptions, characterData: true });
     const scroll = () => { if (part) part.scrolls++; };
@@ -637,28 +674,35 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
       // TT emits GENERATION_ENDED without awaiting its listeners. Preserve
       // overlapping listener windows instead of summing unrelated durations.
       const open = new Map();
+      const groups = [];
       const first = canTime ? "makeFirst" : "on";
       watch("GENERATION_ENDED", () => {
         if (!run || run.phase === "tail") return;
         switchPhase("tail");
+        timeline?.tail(ctx.eventSource, groups);
         open.set("ended", part.events[0]);
         limit(5000, "complete");
       }, first);
       for (const [event, name] of [["GENERATION_ENDED", "ended"], ["MESSAGE_RECEIVED", "received"],
           ["CHARACTER_MESSAGE_RENDERED", "rendered"]]) {
-        if (name !== "ended") watch(event, () => {
+        const enter = () => {
           if (run?.phase !== "tail" || part.events.length >= 9 || open.has(name)) return;
           const e = { name, atMs: elapsed() };
           part.events.push(e);
           open.set(name, e);
           if (part.events.length <= 3) checkpoint();
-        }, first);
-        if (canTime) watch(event, () => {
+        };
+        const leave = () => {
           const e = open.get(name);
           if (!e || run?.phase !== "tail") return;
           e.listenersMs = Math.max(0, elapsed() - e.atMs);
           open.delete(name);
-        }, "makeLast");
+        };
+        if (name !== "ended") watch(event, enter, first);
+        if (canTime) {
+          watch(event, leave, "makeLast");
+          if (name !== "ended") groups.push({ key: eventKey(ctx, event), name, first: enter, last: leave });
+        }
       }
       render();
     }
@@ -670,6 +714,7 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
   function mount(node) {
     root = node;
     el("series").onchange = () => render();
+    el("storage").onchange = () => render();
     el("target").onchange = () => { requested = null; applyMessage = ""; render(); };
     el("apply").onclick = () => {
       const target = el("target").value === "auto" ? suggestCap(history) : Number(el("target").value);

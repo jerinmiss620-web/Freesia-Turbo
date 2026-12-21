@@ -3,6 +3,21 @@
 const safe = fn => { try { return fn(); } catch { return null; } };
 const round = n => Math.round(n * 100) / 100;
 
+function availability(desc) {
+  if (!desc) return "missing";
+  if (!Object.hasOwn(desc, "value")) return "accessor";
+  if (!desc.writable) return "readonly";
+  if (typeof desc.value !== "function") return "notCallable";
+  return "ok";
+}
+
+// Inspect descriptors only. Never send a test write or install a hook while armed.
+export function unavailableWrites(win) {
+  return ["setItem", "put", "add"].filter(key => safe(() => availability(
+    Object.getOwnPropertyDescriptor(win[key === "setItem" ? "Storage" : "IDBObjectStore"]?.prototype, key)
+  )) !== "ok");
+}
+
 function counters() {
   return { reads: 0, writes: 0, readChars: 0, writeChars: 0, largestWriteChars: 0,
     errors: 0, quotaErrors: 0, syncMs: 0, maxSyncMs: 0 };
@@ -11,7 +26,8 @@ function counters() {
 export function observeStorage(win, phase, ownPrefix) {
   const local = safe(() => win.localStorage), session = safe(() => win.sessionStorage);
   const patches = [];
-  const coverage = { local: Boolean(local), session: Boolean(session), methods: [], skipped: [], displaced: false };
+  const coverage = { local: Boolean(local), session: Boolean(session), methods: [], chained: [],
+    skipped: [], skipReasons: {}, displaced: false };
   const slots = new Map();
   let active = true, current = null, totals;
   const clock = () => win.performance.now();
@@ -63,9 +79,12 @@ export function observeStorage(win, phase, ownPrefix) {
   function install(proto, name, idb, read) {
     const desc = safe(() => Object.getOwnPropertyDescriptor(proto, name));
     const orig = desc?.value;
-    // Avoid competing with a plugin that has already replaced a platform API.
-    if (!desc?.writable || typeof orig !== "function" ||
-        !safe(() => Function.prototype.toString.call(orig).includes("[native code]"))) return false;
+    const status = availability(desc);
+    if (status !== "ok") return status;
+    const native = safe(() => Function.prototype.toString.call(orig).includes("[native code]"));
+    // Observe a pre-existing write wrapper as one call. Do not bypass it,
+    // bind a different receiver, touch IDB payloads or await its return.
+    if (!native && read) return "wrappedRead";
     const wrapped = function (...args) {
       const area = idb ? "idb" : this === local ? "local" : this === session ? "session" : null;
       if (!active || !area || (!idb && typeof args[0] === "string" && args[0].startsWith(ownPrefix)))
@@ -80,16 +99,21 @@ export function observeStorage(win, phase, ownPrefix) {
       }
     };
     Object.defineProperty(proto, name, { ...desc, value: wrapped });
+    if (!native) coverage.chained.push(name);
     patches.push(() => {
       if (Object.getOwnPropertyDescriptor(proto, name)?.value === wrapped) Object.defineProperty(proto, name, desc);
       else coverage.displaced = true;
     });
-    return true;
+    return "ok";
   }
   for (const [iface, methods] of [["Storage", ["getItem", "setItem"]], ["IDBObjectStore", ["get", "getAll", "openCursor", "put", "add"]]]) {
     for (const name of methods) {
-      const ok = safe(() => install(win[iface]?.prototype, name, iface === "IDBObjectStore", !["put","add","setItem"].includes(name)));
-      coverage[ok ? "methods" : "skipped"].push(name);
+      const status = safe(() => install(win[iface]?.prototype, name, iface === "IDBObjectStore", !["put","add","setItem"].includes(name)));
+      if (status === "ok") coverage.methods.push(name);
+      else {
+        coverage.skipped.push(name);
+        coverage.skipReasons[name] = status || "installFailed";
+      }
     }
   }
   return { coverage, stop() {

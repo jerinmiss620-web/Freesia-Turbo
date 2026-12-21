@@ -387,3 +387,137 @@ test("storage monitoring stays off while armed, stops on chat change and never r
   assert.equal(f.controls.storage.checked,false);
   g.destroy(); f.clean();
 });
+
+// TT dispatches a copy and awaits each callback. The optional local integration
+// run uses the unmodified upstream emitter in place of this fixture.
+class SerialBus {
+  events = {};
+  on(k, fn) { (this.events[k] ??= []).push(fn); }
+  makeFirst(k, fn) { (this.events[k] ??= []).unshift(fn); }
+  makeLast(k, fn) { this.on(k, fn); }
+  removeListener(k, fn) {
+    const i = this.events[k].indexOf(fn);
+    if (i >= 0) this.events[k].splice(i, 1);
+  }
+  async emit(k, ...args) {
+    for (const fn of (this.events[k] || []).slice()) await fn.apply(this, args);
+  }
+}
+
+test("TT serial dispatch separates sync, suspension and iframe stages without changing registrations", async t => {
+  const f = fixture(t), es = f.context().eventSource = new SerialBus();
+  f.win.__TAURITAVERN__ = {};
+  const k = "message_received", calls = [];
+  let frame;
+  f.doc.createElement = function (tag) {
+    assert.equal(this, f.doc);
+    f.tick(2);
+    return { tagName: tag.toUpperCase(), srcdoc:"private" };
+  };
+  const create = f.doc.createElement, emit = es.emit;
+  function a(id) {
+    calls.push([this === es,id,"a"]);
+    assert.equal(Object.hasOwn(es.events[k], "slice"),false);
+    es.removeListener(k, a);
+    f.tick(14);
+    return {then(done) { calls.push("await"); f.tick(207); done(); }};
+  }
+  function b(id) {
+    calls.push([this === es,id,"b"]);
+    frame = f.doc.createElement("iframe");
+    f.tick(11);
+    f.observers[0].cb([{type:"childList",target:f.chat,addedNodes:[frame]}]);
+  }
+  es.on(k, a); es.on(k, b);
+  const g = f.mount();
+  g.start("stream");
+  assert.equal(f.doc.createElement, create);
+  await es.emit("generation_started"); await es.emit("stream_token_received");
+  assert.equal(es.emit, emit);
+  const ending = es.emit("generation_ended");
+  await es.emit(k, 7);
+  await ending;
+  f.frame(16);
+  await es.emit("character_message_rendered", 7);
+  f.tick(5000);
+  assert.deepEqual(calls,[[true,7,"a"],"await",[true,7,"b"]]);
+  assert.deepEqual(es.events[k],[b]);
+  assert.equal(es.emit,emit);
+  assert.equal(f.doc.createElement,create);
+  const [report] = g.results(), p = report.parts.tail;
+  assert.deepEqual(report.timeline.events,{received:"sampled", rendered:"sampled"});
+  assert.deepEqual(p.listeners.received.map(r=>[r.index,r.atMs,r.syncMs,r.afterReturnMs]),
+    [[1,0,14,207],[2,221,13,0]]);
+  assert.deepEqual(p.iframeTimeline, [{createdAtMs:221, createSyncMs:2, observedAtMs:234,
+    nextFrameAtMs:250, createdIn:{event:"received",index:2}}]);
+  assert.doesNotMatch(JSON.stringify(report),/private/);
+  g.destroy(); f.clean();
+});
+
+test("TT missing dispatch capabilities and aborted generation safely fall back", async t => {
+  const f = fixture(t), es = f.context().eventSource = new SerialBus();
+  f.win.__TAURITAVERN__ = {};
+  const g = f.mount(), create = f.doc.createElement;
+  Object.defineProperty(es,"emit",{value:es.emit,writable:false});
+  g.start("stream");
+  await es.emit("generation_started"); await es.emit("stream_token_received");
+  await es.emit("generation_ended"); await es.emit("message_received");
+  await es.emit("switch");
+  assert.equal(g.results()[0].timeline.events.received,"unavailable");
+  assert.equal(g.results()[0].parts.tail.events[1].listenersMs,0);
+  assert.equal(f.doc.createElement,create);
+  g.destroy(); f.clean();
+});
+
+test("TT associates a cross-phase load with its own iframe, including parser-created nodes", async t => {
+  const f = fixture(t);
+  f.win.__TAURITAVERN__ = {};
+  const create = () => ({tagName:"IFRAME"});
+  f.doc.createElement = create;
+  const g = f.mount();
+  let load;
+  const original = f.chat.addEventListener;
+  f.chat.addEventListener = function (name, fn, options) {
+    if (name === "load") load = fn;
+    return original.call(this, name, fn, options);
+  };
+  g.start("stream");
+  f.es.emit("generation_started");
+  f.es.emit("stream_token_received");
+  const frame = f.doc.createElement("iframe");
+  f.tick(10);
+  f.es.emit("generation_ended");
+  f.tick(20);
+  const parsed = {tagName:"IFRAME"};
+  f.observers[0].cb([{type:"childList",target:f.chat,addedNodes:[parsed,frame,frame]}]);
+  f.tick(4); load({target:frame});
+  f.frame(12);
+  f.tick(5); load({target:parsed});
+  const hooked = f.doc.createElement;
+  const later = f.doc.createElement = (...args) => hooked.apply(f.doc,args);
+  f.tick(5000);
+  const r = g.results()[0];
+  assert.deepEqual(r.parts.tail.iframeTimeline, [
+    {createdAtMs:null,observedAtMs:20,nextFrameAtMs:36,loadAtMs:41},
+    {createdAtMs:-10,createSyncMs:0,observedAtMs:20,nextFrameAtMs:36,loadAtMs:24},
+  ]);
+  assert.equal(r.parts.tail.iframeMoves,1);
+  assert.equal(r.timeline.displaced,true);
+  assert.equal(f.doc.createElement,later);
+  assert.deepEqual(f.doc.createElement("iframe"), create());
+  g.destroy(); f.clean();
+});
+
+test("write preview has no side effects and missing methods are not displayed as zero writes", t => {
+  const f = fixture(t), g = f.mount(), before = f.win.localStorage.setItem;
+  f.controls.storage.checked = true;
+  f.controls.storage.onchange();
+  assert.match(f.controls.coverage.textContent,/setItem\/put\/add/);
+  assert.equal(f.win.localStorage.setItem,before);
+  assert.equal(f.store.size,0);
+  g.start("read");
+  f.tick(20000);
+  assert.match(f.controls.recent.textContent,/写入未覆盖 setItem\/put\/add/);
+  assert.doesNotMatch(f.controls.recent.textContent,/写 0/);
+  g.destroy(); f.clean();
+});

@@ -65,3 +65,39 @@ test("existing plugin methods skipped; later replacements neither clobbered nor 
   win.localStorage.setItem("k","value");
   assert.equal(part.io,undefined);
 });
+
+test("write wrappers are chained once, descriptors restored, no request or payload inspection", () => {
+  const { win, quota, request } = storageFixture();
+  const part = {}, proto = win.Storage.prototype, idb = win.IDBObjectStore.prototype;
+  const native = proto.setItem, calls = [];
+  proto.setItem = function (...args) { calls.push(this); return native.apply(this, args); };
+  idb.add = idb.put = function () { calls.push(this); return request; };
+  const saved = Object.getOwnPropertyDescriptor(proto, "setItem");
+  const probe = observeStorage(win, () => part, "self-");
+  assert.deepEqual(probe.coverage.chained, ["setItem","put","add"]);
+  win.localStorage.setItem("private-key", "private-value");
+  assert.throws(() => win.sessionStorage.setItem("limit", "x"), e => e === quota);
+  const store = new win.IDBObjectStore();
+  assert.equal(store.put({get x(){throw Error();}}), request);
+  assert.equal(store.add({}), request);
+  assert.deepEqual(calls, [win.localStorage, win.sessionStorage, store, store]);
+  assert.equal(part.io.idb.writes, 2);
+  assert.equal(part.io.local.writes, 1);
+  assert.equal(part.io.session.quotaErrors, 1);
+  assert.doesNotMatch(JSON.stringify(part), /private/);
+  probe.stop();
+  assert.deepEqual(Object.getOwnPropertyDescriptor(proto, "setItem"), saved);
+});
+
+test("inaccessible writes are reported separately and accessors never invoked", () => {
+  const { win } = storageFixture();
+  let hits = 0;
+  Object.defineProperty(win.Storage.prototype, "setItem", {writable:false});
+  Object.defineProperty(win.IDBObjectStore.prototype, "put", {get() { hits++; }});
+  const probe = observeStorage(win, () => ({}), "self-");
+  assert.equal(hits, 0);
+  assert.equal(probe.coverage.skipReasons.setItem, "readonly");
+  assert.equal(probe.coverage.skipReasons.put, "accessor");
+  assert.equal(probe.coverage.skipReasons.add, "missing");
+  probe.stop();
+});
