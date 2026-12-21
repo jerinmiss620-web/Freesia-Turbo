@@ -19,6 +19,15 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
     if (!active) return;
     const h = active;
     active = null;
+    if (h.reasoningPatch) {
+      const { handler, original, wrapper, hadOwn } = h.reasoningPatch;
+      if (handler.updateDom === wrapper) {
+        try {
+          if (hadOwn) handler.updateDom = original;
+          else delete handler.updateDom;
+        } catch (_) { /* best effort */ }
+      }
+    }
     for (const [key, old] of h.patches) {
       if (h.p[key] !== old.replacement) continue; // another extension took over
       try {
@@ -95,7 +104,10 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
         (p.type !== "swipe" && p.type !== "continue" || message.swipe_id === originalSwipe);
     };
     const originalSwipe = message.swipe_id;
-    const stats = { mode: "unknown", skippedFrames: 0, finalPasses: 0, abnormalFlushes: 0, state: "running" };
+    const stats = {
+      mode: "unknown", skippedFrames: 0, skippedReasoningDom: 0,
+      finalReasoningDom: 0, finalPasses: 0, abnormalFlushes: 0, state: "running",
+    };
     const getRaw = () => String(p.continueMessage || "") + String(p.result || "");
     let stoppedFlushed = false;
     const flushOnStop = () => {
@@ -178,8 +190,51 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
           return await errorOriginal.apply(this, args);
         } finally { restore(); }
       };
-      return patch(p, { writeMesText: writer, onProgressStreaming: progress,
+      const attached = patch(p, { writeMesText: writer, onProgressStreaming: progress,
         onStopStreaming: commonStop, onErrorStreaming: error }, stats, "tt");
+      if (!attached) return false;
+
+      // TT's reasoning preview has its own Markdown/DOM writer. Deferring that
+      // write is safe only if its method shape matches the inspected v2.5.1
+      // implementation. Keep updateReasoning()/process() fully native:
+      // those own canonical reasoning text, state and tool-call semantics.
+      const handler = p.reasoningHandler;
+      const originalReasoningDom = handler?.updateDom;
+      const reasoningSource = typeof originalReasoningDom === "function"
+        ? Function.prototype.toString.call(originalReasoningDom) : "";
+      if (handler && typeof originalReasoningDom === "function" &&
+          !Object.prototype.hasOwnProperty.call(handler, "updateDom") &&
+          Object.isExtensible(handler) &&
+          reasoningSource.includes("createStreamingMessageFormatter(") &&
+          reasoningSource.includes("messageFormatting(") &&
+          reasoningSource.includes("messageReasoningContentDom")) {
+        const reasoningDom = function (messageId, options = {}) {
+          if (options?.final === true) {
+            stats.finalReasoningDom++;
+            return originalReasoningDom.apply(this, arguments);
+          }
+          if (messageId !== id || !sameMessage()) {
+            restore();
+            return undefined;
+          }
+          stats.skippedReasoningDom++;
+          // No reasoning Markdown formatting or DOM updates until final.
+        };
+        try {
+          handler.updateDom = reasoningDom;
+          if (handler.updateDom === reasoningDom && active?.p === p) {
+            active.reasoningPatch = { handler, original: originalReasoningDom,
+              wrapper: reasoningDom, hadOwn: false };
+            reason = "TT 假流式生效：正文和思考预览均延迟（思考正则仍为原生）";
+            notify();
+          } else if (handler.updateDom === reasoningDom) {
+            delete handler.updateDom;
+          }
+        } catch (_) {
+          if (handler.updateDom === reasoningDom) delete handler.updateDom;
+        }
+      }
+      return true;
     }
 
     // ST fallback: no instance writer, so we must skip intermediate
