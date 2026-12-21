@@ -87,9 +87,11 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       reason = "当前版本或第三方扩展方法结构不兼容，保留原生模式";
       notify(); return;
     }
-    const sameMessage = () => {
+    const sameMessage = (allowStopped = false) => {
       const now = context();
-      return now?.streamingProcessor === p && now?.chat === chat && now.chat?.[id] === message &&
+      const owner = now?.streamingProcessor;
+      return (owner === p || (allowStopped && !owner)) &&
+        now?.chat === chat && now.chat?.[id] === message &&
         (p.type !== "swipe" && p.type !== "continue" || message.swipe_id === originalSwipe);
     };
     const originalSwipe = message.swipe_id;
@@ -100,14 +102,14 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       if (stoppedFlushed) return;
       stoppedFlushed = true;
       const text = getRaw();
-      if (!p.result || !sameMessage()) return;
+      if (!p.result || !sameMessage(true)) return;
       stats.abnormalFlushes++;
       stats.finalPasses++;
       // The native onStopStreaming is synchronous. Do not change its signature.
       // Schedule a single final formatting pass with captured data; never
       // revive a switched-chat/swipe generation after the microtask boundary.
       void Promise.resolve().then(async () => {
-        if (sameMessage()) await progressOriginal.call(p, id, text, true);
+        if (sameMessage(true)) await progressOriginal.call(p, id, text, true);
       }).catch(e => console.warn("[Freesia Turbo fake-stream] stop flush failed", e));
     };
     const commonStop = function (...args) {
@@ -115,8 +117,8 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       const returnValue = stopOriginal.apply(this, args);
       if (!wasFinished) {
         stats.state = "stopped";
-        restore();
         flushOnStop();
+        restore();
       }
       return returnValue;
     };
@@ -160,8 +162,18 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       const error = async function (...args) {
         stats.state = "error";
         try {
-          // TT onErrorStreaming awaits finalizeMessageContent(), which commits
-          // the latest canonical chat state. Do not race it with our own flush.
+          // The native TT error handler waits for chatSurface.finishContent.
+          // If the throttled last chunk was not committed to chat.mes, apply
+          // it through TT's own final progress before emitting finish events.
+          const raw = getRaw();
+          if (p.result && sameMessage() && message.mes !== raw) {
+            try {
+              stats.abnormalFlushes++; stats.finalPasses++;
+              await progressOriginal.call(p, id, raw, true);
+            } catch (e) {
+              console.warn("[Freesia Turbo fake-stream] error partial flush failed", e);
+            }
+          }
           return await errorOriginal.apply(this, args);
         } finally { restore(); }
       };
