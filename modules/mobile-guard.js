@@ -3,6 +3,7 @@
 const KEY = "freesia-turbo-01-mobile-v1";
 const phases = { read: "滑动", wait: "等待首块", stream: "流式", tail: "收尾" };
 const caps = [15, 10, 5];
+const isTT = win => Boolean(win.__TAURITAVERN__ || win.__TAURITAVERN_HOST__);
 const tryRead = (fn, fallback = null) => {
   try { return fn() ?? fallback; } catch { return fallback; }
 };
@@ -70,33 +71,76 @@ export function nativeFps(win, context) {
   const valid = (n, el) => Number.isInteger(n) && n >= Number(el.min || 5) &&
     n <= Number(el.max || 100) && (n - Number(el.min || 5)) % Number(el.step || 1) === 0;
   const current = () => fpsOf(context());
+  let sync;
+  function disconnect() {
+    sync?.disconnect();
+    sync = null;
+  }
+  // TT parks #user-settings-block-content outside the document when closed.
+  // Refresh only the two displayed values when it returns. Never open a drawer
+  // or send another input event that could overwrite a more recent setting.
+  function syncOnReturn() {
+    const host = win.document.getElementById("user-settings-block");
+    if (!host || sync || !win.MutationObserver) return;
+    sync = new win.MutationObserver(() => {
+      const el = slider();
+      if (!el) return;
+      disconnect();
+      const n = current();
+      if (el.disabled || !valid(n, el)) return;
+      el.value = String(n);
+      const counter = win.document.getElementById("streaming_fps_counter");
+      if (counter) counter.value = String(n);
+    });
+    sync.observe(host, { childList: true, subtree: true });
+  }
   function change(target) {
-    const el = slider(), before = current(), backup = saved();
+    const ctx = context(), el = slider(), before = fpsOf(ctx), backup = saved();
     const restore = target === "restore";
-    if (!el || !valid(before, el) || el.disabled || Number(el.value) !== before)
-      return "原生帧率不可用或与界面不一致，请检查其他限帧扩展。";
-    if (context()?.streamingProcessor || win.document.body?.dataset?.generating === "true")
+    if (ctx?.streamingProcessor || win.document.body?.dataset?.generating === "true")
       return "请等生成结束后再调整。";
+    if (!el && (!isTT(win) || win.document.getElementById("user-settings-block-content")))
+      return "未找到原生流式帧率滑杆，请在用户设置中检查。";
+    if (!el && typeof ctx?.saveSettingsDebounced !== "function")
+      return "TT 设置面板已收起，保存接口不可用。请在用户设置中调整流式帧率。";
+    const range = el || { min: 5, max: 100, step: 5 };
+    if (!valid(before, range)) return "读取原生流式帧率失败或数值超出范围。";
+    if (el?.disabled) return "酒馆已禁用帧率滑杆，未改动。";
+    if (el && Number(el.value) !== before)
+      return "原生滑杆为 " + el.value + "，设置为 " + before + " FPS，请检查其他限帧扩展。";
     if (restore && (!backup || before !== backup.applied)) return "帧率已被改动，保留当前设置。";
     const next = restore ? backup.original : Number(target);
-    if (!valid(next, el) || (!restore && !caps.includes(next))) return "当前酒馆不支持此档位。";
+    if (!valid(next, range) || (!restore && !caps.includes(next))) return "当前酒馆不支持此档位。";
     if (!restore && next >= before) return "当前帧率已等于或低于此档，保持不变。";
-    const original = backup?.applied === before && valid(backup.original, el) ? backup.original : before;
+    const original = backup?.applied === before && valid(backup.original, range) ? backup.original : before;
     if (!restore && !tryRead(() => {
       win.localStorage.setItem(key, JSON.stringify({ original, applied: next }));
       return true;
     })) return "无法记录原值，未改帧率。";
-    el.value = String(next);
-    el.dispatchEvent(new win.Event("input", { bubbles: true }));
-    if (current() !== next) {
-      el.value = String(current() ?? before);
+    const applied = tryRead(() => {
+      if (el) {
+        el.value = String(next);
+        el.dispatchEvent(new win.Event("input", { bubbles: true }));
+      } else {
+        // Same preference and save request as TT 2.5.1's native input handler.
+        ctx.powerUserSettings.streaming_fps = next;
+        if (current() !== next) return false;
+        ctx.saveSettingsDebounced();
+      }
+      return current() === next;
+    }, false);
+    if (!applied) {
+      if (el) el.value = String(current() ?? before);
+      else if (ctx.powerUserSettings.streaming_fps === next)
+        tryRead(() => { ctx.powerUserSettings.streaming_fps = before; });
       if (!restore) tryRead(() => backup ? win.localStorage.setItem(key, JSON.stringify(backup)) : win.localStorage.removeItem(key));
-      return "酒馆没有采用目标帧率，请检查原生设置。";
+      return "应用 " + next + " FPS 失败，回读 " + (current() ?? "未知") + " FPS，请检查原生设置。";
     }
+    if (!el) tryRead(syncOnReturn);
     if (restore) tryRead(() => win.localStorage.removeItem(key));
     return (restore ? "已恢复 " : "已应用 ") + next + " FPS，下次生成生效。";
   }
-  return { current, saved, change };
+  return { current, saved, change, destroy: disconnect };
 }
 
 // Bounded, read-only samples. Never read src, srcdoc, text, pixels or URLs.
@@ -249,7 +293,10 @@ function summary(h) {
       " · " + (result[h.reason] || "未完成") + (h.background ? " · 曾切后台" : ""),
     stage ? "最长帧间隔 " + stage.maxGap + " ms · ≥250 ms " + stage.stalls + " 次 · iframe 加载 " + stage.iframeLoads +
       " 次" + (h.parts.stream ? " · " + stage.tokens + " 块" : "") +
-      (h.parts.tail ? " · 收尾最长 " + h.parts.tail.maxGap + " ms" : "") : "",
+      (h.parts.tail?.entryGapMs != null ? " · 跨结束事件 " + h.parts.tail.entryGapMs + " ms" : "") +
+      (h.parts.tail ? (h.version ? " · 收尾段内最长 " : " · 旧版收尾最长 ") + h.parts.tail.maxGap + " ms" : "") : "",
+    h.activeFpsAtFirstChunk != null && h.activeFpsAtFirstChunk !== h.fps ?
+      "首块时设置变为 " + h.activeFpsAtFirstChunk + " FPS，本轮不宜对照。" : "",
     detail,
   ].filter(Boolean).join("\n");
 }
@@ -268,6 +315,8 @@ export function createMobileGuard({ win, context, copy, close, version }) {
   history = history.filter(h => h?.parts && h.kind).slice(0, 8);
   let root, run, part, since, last, raf, pulse, deadline, tracker, observer, chat, startDispatch;
   let armed = false, saved = true, stopped = false, mounted = false;
+  let requested = null, applyMessage = "";
+  const boundaries = [];
   const unbind = [];
   const el = k => root?.querySelector('[data-m="' + k + '"]');
   function render(msg) {
@@ -284,7 +333,7 @@ export function createMobileGuard({ win, context, copy, close, version }) {
     el("copy").disabled = !history.length;
     el("recent").textContent = history.slice(0, 2).map(summary).join("\n");
     el("tip").textContent = (msg || (armed ? "等待发送一条消息，90 秒后取消等待。" : run ?
-      "采集中 · " + phases[run.phase] : "先按原设置测试，再只改一项复测。点测试会关闭面板，完成后重新打开看结果。")) +
+      "采集中 · " + phases[run.phase] : applyMessage || "先按原设置测试，再只改一项复测。点测试会关闭面板，完成后重新打开看结果。")) +
       (saved ? "" : " 本地存储不可写，当前结果可能无法恢复。");
   }
   function archive(h) {
@@ -314,8 +363,10 @@ export function createMobileGuard({ win, context, copy, close, version }) {
     }
     since = clock();
     run.phase = name;
-    part = run.parts[name] = { ...frameStats(), ms: 0, frames: 0, maxGap: 0, stalls: 0,
+    const transition = Boolean(part);
+    part = run.parts[name] = { ...frameStats(), ms: 0, frames: 0, maxGap: 0, maxGapAtMs: null, stalls: 0,
       tokens: 0, scrolls: 0, changes: 0, tailBatches: 0, resizes: 0, dispatchSamples: 0, dispatchMs: 0, maxDispatchMs: 0 };
+    if (transition && last !== null && last < since) boundaries.push({ part, at: since });
     checkpoint();
     render();
   }
@@ -324,10 +375,23 @@ export function createMobileGuard({ win, context, copy, close, version }) {
     const now = clock();
     if (!doc.hidden && last !== null) {
       const gap = Math.round(now - last);
-      part.frames++;
-      part.maxGap = Math.max(part.maxGap, gap);
-      if (gap >= 250) part.stalls++;
+      if (boundaries.length) {
+        // A single interval can span both first chunk and generation end.
+        for (const edge of boundaries) {
+          edge.part.entryGapMs = gap;
+          edge.part.entryBeforeMs = Math.round(edge.at - last);
+          edge.part.entryAfterMs = Math.round(now - edge.at);
+        }
+      } else {
+        part.frames++;
+        if (gap > part.maxGap) {
+          part.maxGap = gap;
+          part.maxGapAtMs = Math.round(now - since);
+        }
+        if (gap >= 250) part.stalls++;
+      }
     }
+    boundaries.length = 0;
     last = doc.hidden ? null : now;
     raf = win.requestAnimationFrame(frame);
   }
@@ -343,6 +407,8 @@ export function createMobileGuard({ win, context, copy, close, version }) {
       }
     }
     if (tail) part.tailBatches++;
+    if (part.iframeRebuilds && part.firstIframeAddAtMs == null)
+      part.firstIframeAddAtMs = Math.round(clock() - since);
   }
   function finish(reason) {
     if (deadline != null) win.clearTimeout(deadline);
@@ -361,6 +427,7 @@ export function createMobileGuard({ win, context, copy, close, version }) {
       store("-pending", null);
     }
     deadline = pulse = run = part = observer = tracker = chat = startDispatch = last = raf = null;
+    boundaries.length = 0;
     armed = false;
     if (!stopped) {
       render(reason === "timeout" ? "测试已超时，未改动生成。" : "测试已结束，可查看或复制对照报告。");
@@ -374,10 +441,10 @@ export function createMobileGuard({ win, context, copy, close, version }) {
   function begin(kind) {
     armed = false;
     const managed = managedChat(win);
-    run = { kind, at: Date.now(), fps: fps.current(), visual: visual.enabled(), managed,
+    run = { version, kind, at: Date.now(), fps: fps.current(), visual: visual.enabled(), managed,
       helperConfigured: helperStreaming(context(), false),
       activeFpsAtFirstChunk: null,
-      tt: Boolean(win.__TAURITAVERN__ || win.__TAURITAVERN_HOST__),
+      tt: isTT(win),
       background: Boolean(doc.hidden), parts: {}, before: tryRead(() => sampleCard(win, chat)) };
     last = clock();
     switchPhase(kind === "read" ? "read" : "wait");
@@ -406,10 +473,15 @@ export function createMobileGuard({ win, context, copy, close, version }) {
     chat = doc.getElementById("chat");
     if (!chat || !ctx?.eventSource?.on || !win.MutationObserver) return render("请在酒馆就绪后打开聊天。");
     if (ctx.streamingProcessor || doc.body?.dataset?.generating === "true") return render("请等当前生成结束。");
+    if (kind === "stream" && requested !== null && fps.current() !== requested)
+      return render("未开始测试。目标 " + requested + " FPS，当前 " + (fps.current() ?? "未知") +
+        " FPS。请重新应用，或重新选择档位以按当前设置测试。");
+    applyMessage = "";
     const watch = (name, fn, method) => unbind.push(listen(ctx, name, fn, method));
     const exit = () => finish("exit");
     const visibility = () => {
       last = null;
+      boundaries.length = 0;
       if (run && doc.hidden) run.background = true;
       checkpoint();
     };
@@ -454,12 +526,24 @@ export function createMobileGuard({ win, context, copy, close, version }) {
       render();
     }
     close();
-    win.toastr?.info?.(kind === "read" ? "请上下滑动聊天 20 秒。" : "请发送一条消息，生成结束后再等 5 秒。", "加速侠");
+    win.toastr?.info?.(kind === "read" ? "请上下滑动聊天 20 秒。" :
+      "当前 " + (fps.current() ?? "未知") + " FPS，请发送或重新生成，结束后再等 5 秒。", "加速侠");
   }
   function mount(node) {
     root = node;
-    el("apply").onclick = () => render(fps.change(el("target").value === "auto" ? suggestCap(history) : el("target").value));
-    el("restore").onclick = () => render(fps.change("restore"));
+    el("target").onchange = () => { requested = null; applyMessage = ""; render(); };
+    el("apply").onclick = () => {
+      const target = el("target").value === "auto" ? suggestCap(history) : Number(el("target").value);
+      const before = fps.current();
+      requested = before != null && before < target ? before : target;
+      applyMessage = fps.change(target);
+      render();
+    };
+    el("restore").onclick = () => {
+      requested = null;
+      applyMessage = fps.change("restore");
+      render();
+    };
     el("visual").onchange = () => {
       if (el("visual").checked) visual.enable();
       else visual.disable();
@@ -485,5 +569,5 @@ export function createMobileGuard({ win, context, copy, close, version }) {
     render();
   }
   return { boot, mount, render, start, results: () => history,
-    destroy() { stopped = true; visual.disable(); finish("exit"); root = null; } };
+    destroy() { stopped = true; fps.destroy(); visual.disable(); finish("exit"); root = null; } };
 }

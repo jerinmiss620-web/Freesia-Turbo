@@ -186,3 +186,120 @@ test("visual guard is opt-in and restores on end, stop, disable and unload", t =
   f.controls.visual.checked = true; f.controls.visual.onchange();
   f.es.emit("stream_token_received"); g.destroy(); f.clean();
 });
+
+function parkedSettings(f) {
+  const host = {}, counter = {}, find = f.doc.getElementById;
+  let parked = true;
+  f.win.__TAURITAVERN_HOST__ = {};
+  f.doc.getElementById = id => {
+    if (id === "user-settings-block") return host;
+    if (id === "streaming_fps_counter") return parked ? null : counter;
+    if (id === "streaming_fps" && parked) return null;
+    return find(id);
+  };
+  return () => { parked = false; f.observers[0].cb([]); return counter; };
+}
+
+test("TT parked settings apply 10, measure the preference, restore and sync on return", t => {
+  const f = fixture(t), reattach = parkedSettings(f), g = f.mount();
+  const saves = [];
+  f.context().saveSettingsDebounced = () => saves.push(f.prefs.streaming_fps);
+  f.controls.target.value = "10";
+  f.controls.apply.onclick();
+  assert.equal(f.controls.fps.textContent, "当前 10 FPS");
+  assert.equal(f.controls.restore.disabled, false);
+  f.controls.stream.onclick();
+  f.es.emit("generation_started", "swipe");
+  f.frame(16);
+  f.es.emit("stream_token_received");
+  f.frame(16);
+  f.es.emit("generation_ended");
+  f.tick(5000);
+  const [h] = g.results();
+  assert.equal(h.fps, 10);
+  assert.equal(h.activeFpsAtFirstChunk, 10);
+  assert.equal(h.version, "test");
+  f.controls.restore.onclick();
+  assert.deepEqual(saves, [10, 30]);
+  assert.equal(f.controls.fps.textContent, "当前 30 FPS");
+  assert.equal(f.controls.restore.disabled, true);
+  f.prefs.streaming_fps = 15; // changed externally before opening the drawer
+  assert.equal(reattach().value, "15");
+  assert.equal(f.slider.value, "15");
+  assert.deepEqual(saves, [10, 30]);
+  g.destroy(); f.clean();
+});
+
+test("TT with no slider respects generation, quota, save failures and the initial backup", t => {
+  const f = fixture(t), fps = nativeFps(f.win, f.context);
+  parkedSettings(f);
+  fps.change(10);
+  assert.equal(fps.current(), 30);
+  f.context().saveSettingsDebounced = () => {};
+  f.context().streamingProcessor = {};
+  fps.change(10);
+  assert.equal(fps.current(), 30);
+  delete f.context().streamingProcessor;
+  const write = f.win.localStorage.setItem;
+  f.win.localStorage.setItem = () => { throw Error("quota"); };
+  fps.change(10);
+  assert.equal(fps.current(), 30);
+  f.win.localStorage.setItem = write;
+  fps.change(15);
+  f.context().saveSettingsDebounced = () => { throw Error("save"); };
+  fps.change(10);
+  assert.equal(fps.current(), 15);
+  assert.deepEqual(fps.saved(), { original: 30, applied: 15 });
+  fps.change("restore");
+  assert.equal(fps.current(), 15);
+  assert.equal(fps.saved().original, 30);
+  fps.destroy(); f.clean();
+});
+
+test("missing slider outside TT or disabled on TT cannot silently bypass native restrictions", t => {
+  const f = fixture(t), g = f.mount(), find = f.doc.getElementById;
+  let saves = 0;
+  f.context().saveSettingsDebounced = () => saves++;
+  f.doc.getElementById = id => id === "streaming_fps" ? null : find(id);
+  f.controls.target.value = "10";
+  f.controls.apply.onclick();
+  assert.equal(f.prefs.streaming_fps, 30);
+  f.doc.getElementById = find;
+  f.win.__TAURITAVERN__ = {};
+  f.slider.disabled = true;
+  f.controls.apply.onclick();
+  assert.match(f.controls.tip.textContent, /禁用/);
+  f.controls.stream.onclick();
+  assert.match(f.controls.tip.textContent, /未开始测试.*10 FPS.*30 FPS/);
+  assert.equal(saves, 0);
+  f.clean();
+  f.slider.disabled = false;
+  f.controls.apply.onclick();
+  assert.equal(f.prefs.streaming_fps, 10);
+  f.prefs.streaming_fps = 30;
+  f.controls.stream.onclick();
+  assert.match(f.controls.tip.textContent, /未开始测试/);
+  g.destroy(); f.clean();
+});
+
+test("separate the end-spanning gap from in-phase stalls and time first iframe observation", t => {
+  const f = fixture(t), g = f.mount();
+  g.start("stream"); f.es.emit("generation_started");
+  f.frame(16); f.tick(6); f.es.emit("stream_token_received"); f.frame(10); f.frame(20);
+  f.tick(220); f.es.emit("generation_ended");
+  f.tick(12);
+  f.observers[0].cb([{ type: "childList", target: f.chat, addedNodes: [{ tagName:"IFRAME" }] }]);
+  f.frame(48); f.frame(17); f.frame(301); f.tick(5000);
+  const {stream, tail} = g.results()[0].parts;
+  assert.equal(stream.entryGapMs, 16);
+  assert.equal(stream.maxGap, 20);
+  assert.equal(tail.entryGapMs, 280);
+  assert.equal(tail.entryBeforeMs, 220);
+  assert.equal(tail.entryAfterMs, 60);
+  assert.equal(tail.firstIframeAddAtMs, 12);
+  assert.equal(tail.frames, 2);
+  assert.equal(tail.maxGap, 301);
+  assert.equal(tail.maxGapAtMs, 378);
+  assert.equal(tail.stalls, 1);
+  g.destroy(); f.clean();
+});
