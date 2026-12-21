@@ -427,6 +427,7 @@ test("TT serial dispatch separates sync, suspension and iframe stages without ch
     calls.push([this === es,id,"b"]);
     frame = f.doc.createElement("iframe");
     f.tick(11);
+    f.nodes.push(frame);
     f.observers[0].cb([{type:"childList",target:f.chat,addedNodes:[frame]}]);
   }
   es.on(k, a); es.on(k, b);
@@ -490,6 +491,7 @@ test("TT associates a cross-phase load with its own iframe, including parser-cre
   f.es.emit("generation_ended");
   f.tick(20);
   const parsed = {tagName:"IFRAME"};
+  f.nodes.push(parsed,frame);
   f.observers[0].cb([{type:"childList",target:f.chat,addedNodes:[parsed,frame,frame]}]);
   f.tick(4); load({target:frame});
   f.frame(12);
@@ -568,4 +570,121 @@ test("WebKit registration hints require matching scheme and host without exposin
   assert.equal(localRegistrationHint(head + stack.replace("tauri:", "other:"),location),"");
   assert.equal(localRegistrationHint(head + stack.replace("localhost/", "localhost.evil/"),location),"");
   assert.equal(localRegistrationHint(head + "hook@tauri://localhost/script.js:5:1",location),"host");
+});
+
+test("opt-in visual hold spans the tail, with fresh streams, chat switch and stop taking priority", t => {
+  const f = fixture(t), g = f.mount();
+  f.controls.visual.checked = true; f.controls.visual.onchange();
+  f.controls.extend.checked = true; f.controls.extend.onchange();
+  const begin = () => f.es.emit("stream_token_received");
+  const end = () => f.es.emit("generation_ended");
+  begin(); end(); f.tick(1999); assert.equal(f.styles.size,1);
+  f.tick(1); assert.equal(f.styles.size,0);
+  begin(); end(); f.tick(1500); begin(); f.tick(1000);
+  assert.equal(f.styles.size,1);
+  end(); f.es.emit("switch"); assert.equal(f.styles.size,0);
+  begin(); end(); f.es.emit("generation_stopped"); assert.equal(f.styles.size,0);
+  begin(); end(); f.controls.extend.checked=false; f.controls.extend.onchange();
+  assert.equal(f.styles.size,0);
+  g.destroy(); f.clean();
+});
+
+test("TT 8 second window links stream progress, text pause and iframe disappearance without payloads", async t => {
+  const f = fixture(t);
+  f.win.__TAURITAVERN__ = {};
+  const g = f.mount(), cb = () => f.observers[0].cb([{type:"characterData",target:{nodeType:1,closest:()=>true},addedNodes:[]}]);
+  g.start("stream");
+  f.es.emit("generation_started");
+  const token = () => f.es.emit("stream_token_received","secret");
+  token(); cb();
+  f.frame(6000); token(); token();
+  f.frame(500); f.frame(1500); cb();
+  const iframe = { tagName:"IFRAME", id:"TH-message--secret--0", closest:()=>({classList:{contains:()=>false}}) };
+  f.nodes.push(iframe);
+  f.observers[0].cb([{type:"childList",target:f.chat,addedNodes:[iframe]}]);
+  f.frame(16);
+  f.nodes.pop();
+  f.observers[0].cb([{type:"childList",target:f.chat,addedNodes:[],removedNodes:[iframe]}]);
+  f.frame(30); f.frame(500); f.frame(1500); f.frame(500);
+  f.es.emit("generation_ended"); f.tick(5000);
+  const r = g.results()[0], s = r.parts.stream;
+  assert.equal(s.iframePeakObserved,1);
+  assert.equal(s.iframeLastObserved,0);
+  assert.equal(s.iframeTimeline[0].position,"earlier");
+  assert.equal(s.iframeTimeline[0].kind,"helperMessage");
+  assert.equal(s.iframeTimeline[0].absentAtMs,8046);
+  assert.deepEqual(s.iframeTimeline[0].progress,{chunks:3,batches:2,messageChars:6});
+  assert.equal(s.maxTextGapFromMs,0); assert.equal(s.maxTextGapToMs,8000);
+  assert.equal(s.chunksDuringTextGap,2);
+  assert.deepEqual(s.streamWindow.map(x=>x.atMs),[6000,6500,8000,8546,10046]);
+  assert.doesNotMatch(JSON.stringify(r),/secret/);
+  g.destroy(); f.clean();
+});
+
+test("TT opt-in identifies a newly bound script locally, preserves return/this and keeps exports anonymous", async t => {
+  const f=fixture(t), es=f.context().eventSource=new SerialBus();
+  f.win.__TAURITAVERN__ = {};
+  const g=f.mount(), key="message_received";
+  const frame={};
+  frame.frameElement={ownerDocument:f.doc,contentWindow:frame,id:"TH-script--private-name--private-id"};
+  let receiver, count=0;
+  const sentinel={stop(){}};
+  function register(event, callback) {
+    receiver = this;
+    es.on(event,(...args)=>callback(...args));
+    return sentinel;
+  }
+  const api = f.win.TavernHelper = {_bind:{_eventOn:register}};
+  f.controls.owner.checked=true; f.controls.owner.onchange();
+  const bound=api._bind._eventOn.bind(frame);
+  assert.notEqual(api._bind._eventOn, register);
+  assert.equal(bound(key,()=>{count++;return Promise.resolve().then(()=>f.tick(448));}),sentinel);
+  assert.equal(receiver,frame);
+  g.start("stream");
+  await es.emit("generation_started"); await es.emit("stream_token_received");
+  await es.emit("generation_ended"); await es.emit(key,1); f.tick(5000);
+  const r=g.results()[0], row=r.parts.tail.listeners.received[0];
+  assert.equal(count,1); assert.equal(row.afterReturnMs,448);
+  assert.equal(row.origin,"helper"); assert.equal(row.scriptSlot,1);
+  assert.match(f.controls.recent.textContent,/private-name/);
+  assert.equal(api._bind._eventOn,register);
+  await f.controls.copy.onclick();
+  assert.doesNotMatch(f.controls.copied,/private|TH-script/);
+  assert.doesNotMatch(JSON.stringify([...f.store.values()]),/private|TH-script/);
+  assert.equal(bound(key,()=>{}),sentinel);
+  g.destroy(); f.clean();
+});
+
+test("helper registration opt-in expires and never overwrites a later wrapper", t => {
+  const f=fixture(t), es=f.context().eventSource=new SerialBus();
+  f.win.__TAURITAVERN__ = {};
+  const g=f.mount(), register=()=>{};
+  const api = f.win.TavernHelper = {_bind:{_eventOn:register,_eventOnce:register}};
+  f.controls.owner.checked=true; f.controls.owner.onchange();
+  const later=api._bind._eventOn=()=>{};
+  f.tick(900000);
+  assert.equal(api._bind._eventOn,later);
+  assert.equal(api._bind._eventOnce,register);
+  assert.equal(f.controls.owner.checked,false);
+  g.destroy(); f.clean();
+});
+
+test("TT snapshots listener deltas without removing third-party listeners or counting guard teardown",async t=>{
+  const f=fixture(t), es=f.context().eventSource=new SerialBus();
+  f.win.__TAURITAVERN__={};
+  const g=f.mount(), extra=()=>{};
+  g.start("stream");
+  await es.emit("generation_started");
+  await es.emit("stream_token_received");
+  es.on("stream_token_received",extra);
+  await es.emit("generation_ended");
+  f.tick(5000);
+  const counts=g.results()[0].listenerCounts;
+  assert.deepEqual(counts.start,counts.stream);
+  assert.deepEqual(counts.tail,counts.finish);
+  assert.equal(counts.tail.chunk,counts.start.chunk+1);
+  assert.equal(counts.tail.received,counts.start.received);
+  assert.deepEqual(es.events.stream_token_received,[extra]);
+  assert.match(f.controls.recent.textContent,/监听器数量变化/);
+  g.destroy(); f.clean();
 });

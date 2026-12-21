@@ -61,10 +61,42 @@ function identify(fn, lookup) {
   return { id: ids.get(fn), origin };
 }
 
-export function mobileTimeline(doc, part, time, lookup) {
+export function mobileTimeline(doc, part, time, lookup, owners, chat, chars) {
   const coverage = { creators: [], events: {}, displaced: false };
   let active = true, running = null;
   const undo = [], created = new WeakMap(), observed = new WeakMap(), pending = [];
+  // Only keep detached timing records, never a strong reference to a frame.
+  const visible = new Set();
+  let dirty = true, phaseName = "wait", nextPoint = 6000;
+  function census(now) {
+    if (!chat || !dirty || !active) return;
+    dirty = false;
+    const p = part();
+    const nodes = chat.getElementsByTagName("iframe");
+    const n = nodes.length;
+    p.iframePeakObserved = Math.max(p.iframePeakObserved || 0, n);
+    p.iframeLastObserved = n;
+    if (!visible.size) return;
+    // A truncated membership check cannot establish that a node disappeared.
+    if (n > 64) { p.iframeCensusLimited = true; return; }
+    const present = new Set();
+    for (let i = 0; i < n; i++) {
+      const entry = observed.get(nodes[i]);
+      if (entry) present.add(entry);
+    }
+    for (const entry of visible) if (!present.has(entry)) {
+      entry.row.absentAtMs = round(now - entry.base);
+      visible.delete(entry);
+    }
+  }
+  function progress(p) {
+    const point = { chunks: p.tokens, batches: p.tailBatches };
+    try {
+      const length = chars?.();
+      if (Number.isSafeInteger(length) && length >= 0) point.messageChars = length;
+    } catch { /* a transition may briefly leave the last message unavailable */ }
+    return point;
+  }
   // Use an absolute clock internally so a frame created just before the tail
   // can have a negative creation offset in that tail's timeline.
   for (const name of ["createElement", "createElementNS"]) {
@@ -89,6 +121,13 @@ export function mobileTimeline(doc, part, time, lookup) {
     if (list.length >= 12) { p.iframeTimelineLimited = true; return; }
     const birth = created.get(node);
     const row = { createdAtMs: birth ? round(birth.start - base) : null, observedAtMs: round(time() - base) };
+    if (phaseName === "stream") row.progress = progress(p);
+    try {
+      const mes = node.closest?.(".mes");
+      if (mes) row.position = mes.classList.contains("last_mes") ? "last" : "earlier";
+      if (node.id?.startsWith("TH-message--")) row.kind = "helperMessage";
+      else if (node.id?.startsWith("TH-script--")) row.kind = "helperScript";
+    } catch {}
     if (birth) {
       row.createSyncMs = round(birth.duration);
       if (birth.running) row.createdIn = birth.running;
@@ -96,6 +135,8 @@ export function mobileTimeline(doc, part, time, lookup) {
     list.push(row);
     const entry = { row, base };
     observed.set(node, entry);
+    visible.add(entry);
+    dirty = true;
     pending.push(entry);
   }
   function load(node) {
@@ -105,6 +146,15 @@ export function mobileTimeline(doc, part, time, lookup) {
   function frame(now) {
     frameCount++;
     frameTime = now;
+    if (dirty) census(now);
+    const at = now - base;
+    if (phaseName === "stream" && at >= nextPoint && nextPoint <= 10000) {
+      const p = part();
+      (p.streamWindow ??= []).push({ atMs: round(at), ...progress(p), frames: p.frames,
+        scrolls: p.scrolls, added: p.iframeRebuilds, live: p.iframeLastObserved });
+      // Never backfill frames missed during a stall.
+      nextPoint = (Math.floor(at / 500) + 1) * 500;
+    }
     for (const entry of pending) entry.row.nextFrameAtMs = round(now - entry.base);
     pending.length = 0;
   }
@@ -135,6 +185,7 @@ export function mobileTimeline(doc, part, time, lookup) {
         close(at);
         if (end) return Reflect.apply(fn, this, args);
         const row = { index: i, ...label, atMs: round(at - base) };
+        owners?.tag(fn, row);
         const outer = running;
         running = { event: name, index: i };
         const start = time();
@@ -198,12 +249,18 @@ export function mobileTimeline(doc, part, time, lookup) {
       } catch { /* no bucket access, keep the existing first/last timers */ }
     }
   }
-  return { coverage, add, load, frame, tail, enter, phase(start) { base = start; },
+  return { coverage, add, load, frame, tail, enter,
+    dirty() { dirty = true; },
+    flush() { census(time()); },
+    phase(start, name) { base = start; phaseName = name; dirty = true; },
     stop() {
+      if (active) census(time());
       active = false;
       while (undo.length) undo.pop()();
       pending.length = 0;
       captures.clear();
+      visible.clear();
+      owners = chat = chars = null;
       part = lookup = null;
     } };
 }

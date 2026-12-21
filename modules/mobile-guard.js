@@ -1,5 +1,6 @@
 import { observeStorage, unavailableWrites } from "./mobile-storage.js";
 import { mobileTimeline } from "./mobile-timeline.js";
+import { trackHelperOwners, localOwnerLabel } from "./mobile-owner.js";
 
 // Keep changes to native settings explicit. A temporary write to power_user can
 // leak into an unrelated settings snapshot while the request is in flight.
@@ -29,7 +30,7 @@ export function frameTracker(chat, stats, elapsed, timeline) {
   for (const el of chat.getElementsByTagName("iframe")) seen.add(el);
   const add = el => {
     const p = stats();
-    if (seen.has(el)) p.iframeMoves++;
+    if (seen.has(el)) { p.iframeMoves++; timeline?.dirty(); }
     else { seen.add(el); p.iframeRebuilds++; timeline?.add(el); }
   };
   const load = e => {
@@ -50,6 +51,12 @@ export function frameTracker(chat, stats, elapsed, timeline) {
       if (m.type === "attributes") {
         if (m.target.tagName === "IFRAME") p.iframeWrites++;
         return;
+      }
+      if (timeline && m.removedNodes?.length) {
+        for (const n of m.removedNodes) if (n.tagName === "IFRAME" || n.childElementCount) {
+          timeline.dirty();
+          break;
+        }
       }
       for (const n of m.addedNodes) {
         if (n.tagName === "IFRAME") add(n);
@@ -214,7 +221,10 @@ export const mobileMarkup = `
   </div>
   <div class="lt-sub-status">会更改酒馆原生流式帧率，测试后请恢复。不会提高已有的低帧率。其他限帧扩展请先关闭。</div>
   <label class="lt-switch-label"><input type="checkbox" data-m="visual">滑动和流式期间减少动效与毛玻璃</label>
+  <label class="lt-switch-label"><input type="checkbox" data-m="extend">回复结束后再减效 2 秒（仅聊天外层）</label>
   <div class="lt-sub-status" data-m="shield"></div>
+  <label class="lt-switch-label" data-m="ownerLine"><input type="checkbox" data-m="owner">本次定位酒馆助手子脚本（打开角色前勾选）</label>
+  <div class="lt-sub-status" data-m="ownerStatus"></div>
   <div class="lt-sub-status">TT 生成测试会临时跟踪 iframe 创建和收尾监听器，可能影响计时。</div>
   <label class="lt-switch-label"><input type="checkbox" data-m="storage">本次测试统计存储读写（含已有写入包装，可能影响计时）</label>
   <div class="lt-sub-status" data-m="coverage"></div>
@@ -233,12 +243,14 @@ export const mobileMarkup = `
 
 function visualGuard(win, context) {
   const doc = win.document;
-  let style, scrolling, watchdog, abort, active = false;
+  let style, scrolling, watchdog, abort, hold, active = false, extend = false;
   const unbind = [];
   const on = () => { if (style && !style.isConnected) doc.head.appendChild(style); };
   const reset = () => {
     win.clearTimeout(scrolling);
     win.clearTimeout(watchdog);
+    win.clearTimeout(hold);
+    hold = null;
     active = false;
     style?.remove();
   };
@@ -272,17 +284,27 @@ function visualGuard(win, context) {
     }, { capture: true, passive: true, signal });
     win.addEventListener("pagehide", reset, { signal });
     const begin = () => {
+      if (hold != null) {
+        win.clearTimeout(hold);
+        hold = null;
+        active = false;
+      }
       if (active) return;
+      win.clearTimeout(watchdog);
       active = true;
       on();
       watchdog = win.setTimeout(reset, 600000);
     };
-    for (const name of ["STREAM_TOKEN_RECEIVED", "GENERATION_ENDED", "GENERATION_STOPPED", "CHAT_CHANGED"]) {
-      unbind.push(listen(ctx, name, name === "STREAM_TOKEN_RECEIVED" ? begin : reset));
-    }
+    const end = () => {
+      if (!active || !extend) return reset();
+      if (hold == null) hold = win.setTimeout(reset, 2000);
+    };
+    unbind.push(listen(ctx, "STREAM_TOKEN_RECEIVED", begin), listen(ctx, "GENERATION_ENDED", end),
+      listen(ctx, "GENERATION_STOPPED", reset), listen(ctx, "CHAT_CHANGED", reset));
     return true;
   }
-  return { enable, disable, enabled: () => Boolean(style) };
+  return { enable, disable, enabled: () => Boolean(style), extended: () => Boolean(style && extend),
+    setExtend(value) { extend = value; if (!value && hold != null) reset(); } };
 }
 
 function eventKey(ctx, name) {
@@ -324,9 +346,39 @@ function listenerSummary(tail) {
   if (!rows?.length) return "";
   const peak = key => rows.reduce((a,b) => (a[key] ?? -1) >= (b[key] ?? -1) ? a : b);
   const sync = peak("syncMs"), gap = peak("afterReturnMs");
+  const matched = [...rows, ...(tail.listeners.rendered || [])].filter(r => r.scriptSlot && localOwnerLabel(r));
+  const names = new Map(matched.map(r => [r.scriptSlot, localOwnerLabel(r)]));
+  const labels = Array.from(names).slice(0,8).map(([slot,name]) => slot + "「" + name + "」").join(" · ");
   return "消息接收 · 同步最长 #" + sync.index + " " + sync.syncMs + " ms" +
     (gap.afterReturnMs != null ? " · 返回后间隔最长 #" + gap.index + " " + gap.afterReturnMs + " ms" : "") +
-    (gap.afterReturnFrames != null ? "（期间 " + gap.afterReturnFrames + " 次帧回调）" : "");
+    (gap.afterReturnFrames != null ? "（期间 " + gap.afterReturnFrames + " 次帧回调）" : "") +
+    (gap.scriptSlot ? " · 脚本 " + gap.scriptSlot :
+      gap.origin === "helper" ? " · 酒馆助手，子脚本未定位" : "") +
+    (labels ? "\n本机脚本编号 · " + labels : "");
+}
+
+// Snapshot bucket lengths at phase boundaries, never per token. Keep the
+// same test markers installed throughout so the deltas are comparable.
+function listenerCounts(ctx) {
+  return tryRead(() => {
+    const events = ctx.eventSource.events;
+    if (!events || typeof events !== "object") return null;
+    const count = key => {
+      const bucket = events[eventKey(ctx, key)];
+      return Array.isArray(bucket) ? bucket.length : bucket == null ? 0 : null;
+    };
+    return { chunk: count("STREAM_TOKEN_RECEIVED"), received: count("MESSAGE_RECEIVED"),
+      rendered: count("CHARACTER_MESSAGE_RENDERED") };
+  });
+}
+
+function listenerChanges(counts) {
+  if (!counts?.start || !counts.finish) return "";
+  const labels = { chunk: "流式", received: "接收", rendered: "渲染" };
+  const changes = Object.keys(labels).filter(k => Number.isInteger(counts.start[k]) &&
+    Number.isInteger(counts.finish[k]) && counts.start[k] !== counts.finish[k]);
+  return changes.length ? "监听器数量变化 · " + changes.map(k => labels[k] + " " +
+    counts.start[k] + " → " + counts.finish[k]).join(" · ") : "";
 }
 
 function summary(h) {
@@ -348,11 +400,17 @@ function summary(h) {
     h.activeFpsAtFirstChunk != null && h.activeFpsAtFirstChunk !== h.fps ?
       "首块时设置变为 " + h.activeFpsAtFirstChunk + " FPS，本轮不宜对照。" : "",
     detail,
+    stage?.iframeTimeline?.[0]?.progress ? "首次新增 iframe +" + stage.iframeTimeline[0].observedAtMs +
+      " ms · 已收 " + stage.iframeTimeline[0].progress.chunks + " 块 · " +
+      ({ last: "末楼", earlier: "历史楼层" }[stage.iframeTimeline[0].position] || "楼层未知") : "",
+    h.parts.tail?.iframePeakObserved != null ? "收尾聊天区 iframe · 观测峰值 " + h.parts.tail.iframePeakObserved +
+      " · 结束 " + h.parts.tail.iframeLastObserved + (h.extendVisual ? " · 延长减效已选" : "") : "",
     h.shield ? "加速侠正则盾" + (h.shield.enabled ? (h.shield.hooked ? "已挂载" : "已开，挂载未确认") : "关闭") +
       " · 开测前已熔断 " + h.shield.tripped + " 条 · 本轮新增 " + (h.newTrips || 0) + " 条，拦截 " + (h.blocks || 0) + " 次" +
       (h.shieldChanged ? " · 盾状态变化，不宜对照" : "") : "",
     ioSummary(h, stage),
     listenerSummary(h.parts.tail),
+    listenerChanges(h.listenerCounts),
     h.after?.iframeAnimations != null && h.before?.iframeAnimations != null ?
       "运行动画 · 聊天区 " + h.before.hostAnimations + " → " + h.after.hostAnimations +
       " · 可读 iframe " + h.before.iframeAnimations + " → " + h.after.iframeAnimations +
@@ -379,7 +437,14 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
   let root, run, part, since, last, raf, pulse, deadline, tracker, observer, chat, startDispatch;
   let armed = false, saved = true, stopped = false, mounted = false;
   let requested = null, applyMessage = "";
-  let timeline, storageProbe, remaining = 0, lastChunk = null, baseline, lastTextMutation;
+  let timeline, storageProbe, owners, ownerExpiry, remaining = 0, lastChunk = null, baseline, lastTextMutation, lastTextChunks;
+  function stopOwners() {
+    if (!owners) return;
+    win.clearTimeout(ownerExpiry);
+    owners.stop();
+    owners = null;
+    win.removeEventListener("pagehide", stopOwners);
+  }
   const elapsed = () => Math.round(clock() - since);
   function shield() {
     const s = tryRead(() => regexShield?.snapshotStats?.());
@@ -418,8 +483,14 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     const backup = fps.saved();
     el("restore").textContent = "恢复原值" + (backup?.applied === fps.current() ? " " + backup.original : "");
     el("restore").disabled = busy || !backup || backup.applied !== fps.current();
-    for (const k of ["read", "stream", "apply", "visual", "target", "clear", "series", "storage"]) el(k).disabled = busy;
+    for (const k of ["read", "stream", "apply", "visual", "target", "clear", "series", "storage", "owner"]) el(k).disabled = busy;
     el("visual").checked = visual.enabled();
+    el("extend").disabled = busy || !visual.enabled();
+    el("extend").checked = visual.extended();
+    el("ownerLine").style.display = isTT(win) ? "" : "none";
+    el("owner").checked = Boolean(owners);
+    el("ownerStatus").textContent = owners ? "仅追踪新加载脚本，已关联 " + owners.status.linked +
+      " 次注册。名称仅在本页显示，复制时用编号。结束或 15 分钟后停止。" : "";
     el("coverage").textContent = "";
     if (!busy && el("storage").checked) {
       const missing = unavailableWrites(win);
@@ -446,6 +517,7 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     }
     if (previous && saved) store("-pending", null);
     if (read("-visual") === true) visual.enable();
+    visual.setExtend(read("-extend") === true);
   }
 
   function checkpoint() {
@@ -456,16 +528,19 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
   function switchPhase(name) {
     if (part) {
       if (observer) mutations(observer.takeRecords());
+      timeline?.flush();
       updateStats();
     }
     since = clock();
-    timeline?.phase(since);
+    if (run.listenerCounts) run.listenerCounts[name] = listenerCounts(context());
+    timeline?.phase(since, name);
     baseline = shield();
     lastTextMutation = null;
     run.phase = name;
     const transition = Boolean(part);
     part = run.parts[name] = { ...frameStats(), ms: 0, frames: 0, maxGap: 0, maxGapAtMs: null, stalls: 0,
       tokens: 0, scrolls: 0, changes: 0, tailBatches: 0, resizes: 0, dispatchSamples: 0, dispatchMs: 0, maxDispatchMs: 0 };
+    timeline?.flush();
     if (name === "tail") {
       part.events = [{ name: "ended", atMs: 0 }];
       if (lastChunk != null) part.lastChunkBeforeEndMs = Math.round(since - lastChunk);
@@ -516,7 +591,13 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
       part.tailBatches++;
       const at = elapsed();
       if (part.firstTextAtMs == null) part.firstTextAtMs = at;
-      if (lastTextMutation != null) part.maxTextGapMs = Math.max(part.maxTextGapMs || 0, at - lastTextMutation);
+      if (lastTextMutation != null && at - lastTextMutation > (part.maxTextGapMs || 0)) {
+        part.maxTextGapMs = at - lastTextMutation;
+        part.maxTextGapFromMs = lastTextMutation;
+        part.maxTextGapToMs = at;
+        part.chunksDuringTextGap = part.tokens - lastTextChunks;
+      }
+      lastTextChunks = part.tokens;
       part.lastTextAtMs = lastTextMutation = at;
     }
     if (part.iframeRebuilds && part.firstIframeAddAtMs == null)
@@ -527,6 +608,7 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     if (pulse != null) win.clearInterval(pulse);
     if (raf != null) win.cancelAnimationFrame(raf);
     if (observer) mutations(observer.takeRecords());
+    if (run?.listenerCounts) run.listenerCounts.finish = listenerCounts(context());
     timeline?.stop();
     timeline = null;
     storageProbe?.stop();
@@ -535,7 +617,9 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     tracker?.destroy();
     while (unbind.length) unbind.pop()();
     const again = remaining > 1 && (reason === "complete" || reason === "next") && run?.parts.stream && !stopped;
+    if (!again) stopOwners();
     if (run) {
+      if (run.helperTracking) run.helperTracking = { ...run.helperTracking };
       updateStats();
       run.reason = reason;
       if (reason === "complete" && run.kind === "stream" && !run.parts.stream) run.reason = "noStream";
@@ -550,7 +634,7 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     remaining = again ? remaining - 1 : 0;
     if (again) {
       start("stream", true);
-      if (!armed) remaining = 0;
+      if (!armed) { remaining = 0; stopOwners(); }
       return;
     }
     if (!stopped) {
@@ -587,8 +671,16 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
       }));
     }
     if (run.tt && kind === "stream") {
-      timeline = mobileTimeline(doc, () => part, clock, listenerSource);
-      timeline.phase(since);
+      const start = listenerCounts(context());
+      if (start) run.listenerCounts = { start };
+      if (owners) run.helperTracking = owners.status;
+      run.extendVisual = visual.extended();
+      timeline = mobileTimeline(doc, () => part, clock, listenerSource, owners, chat, () => {
+        const mes = context()?.chat?.at(-1)?.mes;
+        return typeof mes === "string" ? mes.length : null;
+      });
+      timeline.phase(since, run.phase);
+      timeline.flush();
       run.timeline = timeline.coverage;
     }
     tracker = frameTracker(chat, () => part, elapsed, timeline);
@@ -718,6 +810,20 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     root = node;
     el("series").onchange = () => render();
     el("storage").onchange = () => render();
+    el("owner").onchange = () => {
+      stopOwners();
+      if (!el("owner").checked || !isTT(win)) return render();
+      owners = tryRead(() => trackHelperOwners(win, context()?.eventSource));
+      if (!owners) return render("当前酒馆助手不支持脚本定位，仍可正常测试。");
+      win.addEventListener("pagehide", stopOwners);
+      ownerExpiry = win.setTimeout(() => { stopOwners(); render(); }, 900000);
+      render("请在脚本加载后点「测下一次生成」。已加载的脚本可能无法定位。");
+    };
+    el("extend").onchange = () => {
+      visual.setExtend(el("extend").checked);
+      saved = store("-extend", el("extend").checked);
+      render();
+    };
     el("target").onchange = () => { requested = null; applyMessage = ""; render(); };
     el("apply").onclick = () => {
       const target = el("target").value === "auto" ? suggestCap(history) : Number(el("target").value);
