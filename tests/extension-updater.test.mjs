@@ -224,3 +224,94 @@ test("createExtensionUpdater handles up_to_date, Git update, and ZIP non-git-rep
   assert.match(clRes.releaseNotes?.body || "", /脚本执事 v2/);
   assert.equal(ghApiCalled, false);
 });
+
+function fixture(channel = "main", type = "local") {
+  const requests = [];
+  const state = {
+    branch: channel, url: "https://github.com/jerinmiss620-web/Freesia-Turbo.git",
+    listed: true, commit: true, fail: false, generating: false, notes: true,
+  };
+  const win = {
+    SillyTavern: { getContext: () => ({ getRequestHeaders: () => ({ "X-CSRF-Token": "test" }),
+      streamingProcessor: state.generating }) },
+    fetch: async (url, opts) => {
+      const body = opts.body && JSON.parse(opts.body);
+      requests.push({ url, body, opts });
+      if (url === "/api/extensions/discover")
+        return Response.json(state.listed ? [{ name: "third-party/Freesia-Turbo", type }] : []);
+      if (url === "/api/extensions/version")
+        return Response.json({ currentBranchName: state.branch, remoteUrl: state.url, isUpToDate: false });
+      if (url === "/api/extensions/switch") {
+        if (state.fail) return new Response("denied", {status:403});
+        if (state.commit) state.branch = body.branch;
+        return new Response(null, {status:204});
+      }
+      if (url === "/api/extensions/update") return Response.json({isUpToDate: true});
+      if (url.includes("manifest.json")) return Response.json({version:"2.0.0"});
+      if (url.includes("CHANGELOG.md")) return new Response(state.notes ? "## v2.0.0\n- 渠道说明" : "");
+      throw new Error(url);
+    },
+  };
+  const api = createExtensionUpdater({ win, channel, currentVersion: "1.4.25",
+    moduleUrl: "http://tt.local/scripts/extensions/third-party/Freesia-Turbo/index.js" });
+  return { requests, state, api, writes: () => requests.filter(r => /\/(switch|update|delete|install)$/.test(r.url)) };
+}
+
+test("switch TT channels in place for local and global installs, confirm readback and require reload", async () => {
+  for (const [from, to, type] of [["main","tt-mobile-guard","global"],["tt-mobile-guard","main","local"]]) {
+    const f = fixture(from, type);
+    assert.equal(f.requests.length, 0);
+    const result = await f.api.switchChannel(to);
+    assert.equal(result.status, "updated");
+    assert.deepEqual(result.actions, ["reload"]);
+    assert.equal(f.requests.at(-1).url, "/api/extensions/version");
+    const [write] = f.writes();
+    assert.equal(write.url, "/api/extensions/switch");
+    assert.equal(write.opts.headers["X-CSRF-Token"], "test");
+    assert.deepEqual(write.body, { extensionName: "Freesia-Turbo", global: type === "global", branch: to });
+    await f.api.performUpdate(); await f.api.switchChannel(to);
+    assert.equal(f.writes().length, 1);
+  }
+});
+
+test("no writes for unknown target, absent install, foreign repo, unknown branch or active generation", async () => {
+  const f = fixture();
+  for (const b of ["main", "toString", "untrusted"]) await f.api.switchChannel(b);
+  assert.equal(f.requests.length, 0);
+  for (const overrides of [{ listed:false }, { url:"" }, { url:"https://github.com/other/Freesia-Turbo" },
+    { branch:"development" }, { generating:true }]) {
+    const g = fixture();
+    Object.assign(g.state, overrides);
+    assert.equal((await g.api.switchChannel("tt-mobile-guard")).status, "switch_failed");
+    assert.equal(g.writes().length, 0);
+  }
+});
+
+test("204 alone does not prove switch, concurrent clicks serialize, explicit errors are actionable", async () => {
+  const f = fixture();
+  f.state.fail = true;
+  const denied = await f.api.switchChannel("tt-mobile-guard");
+  assert.equal(denied.status, "switch_failed");
+  assert.match(denied.message, /403/);
+  f.state.fail = f.state.commit = false;
+  const pending = f.api.switchChannel("tt-mobile-guard");
+  assert.equal((await f.api.switchChannel("tt-mobile-guard")).status, "busy");
+  assert.equal((await pending).status, "reload_required");
+  assert.equal(f.writes().length, 2);
+});
+
+test("experimental checks isolate manifest, notes and zip; no stable release fallback or stale update", async () => {
+  const f = fixture("tt-mobile-guard");
+  const result = await f.api.checkForUpdate();
+  assert.equal(result.status, "update_available");
+  assert.match(result.releaseNotes.htmlUrl, /tt-mobile-guard\/CHANGELOG/);
+  assert.match(f.api.zipUrl, /tt-mobile-guard\.zip$/);
+  f.state.notes = false;
+  assert.equal(await f.api.fetchLatestReleaseNotes("2.0.0"), null);
+  const external = f.requests.filter(x => x.url.startsWith("https://"));
+  assert.ok(external.length >= 6 && external.every(x => x.url.includes("tt-mobile-guard/")));
+  f.state.branch = "main";
+  assert.equal((await f.api.performUpdate(result.extInfo)).status, "update_failed");
+  assert.equal((await f.api.checkAndUpdate()).status, "branch_mismatch");
+  assert.equal(f.writes().length, 0);
+});
