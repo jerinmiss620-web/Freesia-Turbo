@@ -139,8 +139,9 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       stats.mode = "tt";
       const writer = function (messageId, text) {
         if (messageId !== id || !sameMessage()) {
+          // A stale token must never render into a newly selected chat/swipe.
           restore();
-          return writerOriginal.apply(this, arguments);
+          return undefined;
         }
         stats.skippedFrames++;
         // Intentionally no formatting or DOM mutation.
@@ -148,7 +149,7 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       const progress = async function (messageId, text, isFinal) {
         if (!sameMessage() || messageId !== id) {
           restore();
-          return progressOriginal.apply(this, arguments);
+          return undefined;
         }
         if (isFinal === true) {
           stats.finalPasses++;
@@ -193,7 +194,7 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
     const progress = async function (messageId, text, isFinal) {
       if (!sameMessage() || messageId !== id) {
         restore();
-        return progressOriginal.apply(this, arguments);
+        return undefined;
       }
       if (isFinal === true) {
         stats.finalPasses++; stats.state = "completed";
@@ -208,7 +209,7 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       stats.state = "error";
       restore();
       const result = errorOriginal.apply(this, args);
-      if (p.result && sameMessage()) {
+      if (p.result && sameMessage(true)) {
         stats.abnormalFlushes++; stats.finalPasses++;
         void Promise.resolve().then(async () => {
           if (sameMessage()) await progressOriginal.call(p, id, text, true);
