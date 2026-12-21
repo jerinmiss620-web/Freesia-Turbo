@@ -101,3 +101,19 @@ test("inaccessible writes are reported separately and accessors never invoked", 
   assert.equal(probe.coverage.skipReasons.add, "missing");
   probe.stop();
 });
+
+test("separate only Turbo's own local heartbeat, retaining write totals and application rankings", () => {
+  const {win} = storageFixture(), part = {};
+  const probe = observeStorage(win,()=>part,"self-","private-pulse");
+  for (let i=0; i<23; i++) win.localStorage.setItem("private-pulse","x".repeat(618));
+  assert.equal(part.io.mostWritten,undefined);
+  win.localStorage.setItem("app","abc");
+  win.sessionStorage.setItem("private-pulse","b");
+  assert.equal(part.io.local.writes,24);
+  assert.equal(part.io.session.writes,1);
+  assert.equal(part.io.blackBoxWrites,23);
+  assert.equal(part.io.blackBoxChars,23*618);
+  assert.equal(part.io.mostWritten.chars,3);
+  assert.doesNotMatch(JSON.stringify(part),/private-pulse|abc/);
+  probe.stop();
+});

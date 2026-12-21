@@ -313,7 +313,8 @@ function ioSummary(h, stage) {
   const count = (n, ...keys) => keys.every(k => h.storage.methods.includes(k)) && !h.storage.displaced
     ? n : n ? "至少 " + n : "未知";
   return "网页存储读 " + count(local.reads + session.reads, "getItem") + "（含事件检查 " + io.traceReads + "）写 " +
-    count(local.writes + session.writes, "setItem") + " · 数据库读 " + count(idb.reads, "get", "getAll", "openCursor") +
+    count(local.writes + session.writes, "setItem") +
+    (io.blackBoxWrites ? "（含黑匣子心跳 " + io.blackBoxWrites + "）" : "") + " · 数据库读 " + count(idb.reads, "get", "getAll", "openCursor") +
     " 写 " + count(idb.writes, "put", "add") + growth +
     (errors ? " · 同步异常 " + errors + " 次" : "") + suffix;
 }
@@ -324,7 +325,8 @@ function listenerSummary(tail) {
   const peak = key => rows.reduce((a,b) => (a[key] ?? -1) >= (b[key] ?? -1) ? a : b);
   const sync = peak("syncMs"), gap = peak("afterReturnMs");
   return "消息接收 · 同步最长 #" + sync.index + " " + sync.syncMs + " ms" +
-    (gap.afterReturnMs != null ? " · 返回后间隔最长 #" + gap.index + " " + gap.afterReturnMs + " ms" : "");
+    (gap.afterReturnMs != null ? " · 返回后间隔最长 #" + gap.index + " " + gap.afterReturnMs + " ms" : "") +
+    (gap.afterReturnFrames != null ? "（期间 " + gap.afterReturnFrames + " 次帧回调）" : "");
 }
 
 function summary(h) {
@@ -362,7 +364,7 @@ function summary(h) {
   ].filter(Boolean).join("\n");
 }
 
-export function createMobileGuard({ win, context, copy, close, version, regexShield, listenerSource }) {
+export function createMobileGuard({ win, context, copy, close, version, regexShield, listenerSource, blackBoxKey }) {
   const doc = win.document, clock = () => win.performance.now();
   const fps = nativeFps(win, context), visual = visualGuard(win, context);
   const read = key => tryRead(() => JSON.parse(win.localStorage.getItem(KEY + key)));
@@ -607,7 +609,7 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     if (kind === "read") limit(20000, "complete");
     else limit(600000, "timeout");
     if (el("storage")?.checked) {
-      storageProbe = observeStorage(win, () => part, KEY + "-");
+      storageProbe = observeStorage(win, () => part, KEY + "-", blackBoxKey);
       run.storage = storageProbe.coverage;
     }
   }
@@ -688,6 +690,7 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
         const enter = () => {
           if (run?.phase !== "tail" || part.events.length >= 9 || open.has(name)) return;
           const e = { name, atMs: elapsed() };
+          timeline?.enter(name);
           part.events.push(e);
           open.set(name, e);
           if (part.events.length <= 3) checkpoint();

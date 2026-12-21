@@ -23,7 +23,7 @@ function counters() {
     errors: 0, quotaErrors: 0, syncMs: 0, maxSyncMs: 0 };
 }
 
-export function observeStorage(win, phase, ownPrefix) {
+export function observeStorage(win, phase, ownPrefix, blackBoxKey) {
   const local = safe(() => win.localStorage), session = safe(() => win.sessionStorage);
   const patches = [];
   const coverage = { local: Boolean(local), session: Boolean(session), methods: [], chained: [],
@@ -57,10 +57,18 @@ export function observeStorage(win, phase, ownPrefix) {
       return;
     }
     count.writes++;
+    // A separate, optional Turbo monitor writes a small pulse every 1.5 s.
+    // Keep it in API totals, but never rank it as an application payload.
+    const pulse = area === "local" && blackBoxKey && key === blackBoxKey;
+    if (pulse) io.blackBoxWrites = (io.blackBoxWrites || 0) + 1;
     if (area === "idb" || typeof value !== "string") return;
     const size = value.length;
     count.writeChars += size;
     count.largestWriteChars = Math.max(count.largestWriteChars, size);
+    if (pulse) {
+      io.blackBoxChars = (io.blackBoxChars || 0) + size;
+      return;
+    }
     if (typeof key !== "string" || key.length > 128) { io.truncated = true; return; }
     const id = area + "/" + key;
     let row = slots.get(id);

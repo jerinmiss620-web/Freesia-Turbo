@@ -1,7 +1,8 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.31)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.32)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
 import { createMobileGuard, mobileMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
+import { localRegistrationHint } from "./mobile-timeline.js";
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar } from "./blackhole-radar.js";
@@ -190,7 +191,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.31";
+  const VERSION = "1.4.32";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -4482,11 +4483,16 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
           listener !== vEngine.stEventHandler &&
           !state.regMetaByFn.has(listener)
         ) {
-          let caller = null;
+          let caller = null, mobileHint = "";
           try {
-            caller = parseStackCaller(new Error().stack);
+            const stack = new Error().stack;
+            caller = parseStackCaller(stack);
+            if (!caller && (WIN.__TAURITAVERN__ || WIN.__TAURITAVERN_HOST__) &&
+                (eventName === "message_received" || eventName === "character_message_rendered"))
+              mobileHint = localRegistrationHint(stack, WIN.location);
           } catch (_) {}
           state.regMetaByFn.set(listener, {
+            mobileHint,
             extLabel: caller?.extLabel || "",
             sourcePath: caller?.sourcePath || "",
             line: caller?.line || null,
@@ -11893,7 +11899,10 @@ button.lt-btn.danger {
   const HEAVY_REPLACE_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
 
   const mobileGuard = createMobileGuard({ win: WIN, regexShield, context: getSTContext, copy: copyTextSafe, close: closePanel, version: VERSION,
-    listenerSource: fn => state.regMetaByFn.get(fn)?.sourcePath });
+    blackBoxKey: STORAGE_KEY_BB_PULSE, listenerSource: fn => {
+      const meta = state.regMetaByFn.get(fn);
+      return meta?.sourcePath || meta?.mobileHint;
+    } });
 
   const bbEngine = {
     tracker: null,

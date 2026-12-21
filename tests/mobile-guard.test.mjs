@@ -1,3 +1,4 @@
+import { localRegistrationHint } from "../modules/mobile-timeline.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -458,8 +459,8 @@ test("TT missing dispatch capabilities and aborted generation safely fall back",
   const f = fixture(t), es = f.context().eventSource = new SerialBus();
   f.win.__TAURITAVERN__ = {};
   const g = f.mount(), create = f.doc.createElement;
-  Object.defineProperty(es,"emit",{value:es.emit,writable:false});
   g.start("stream");
+  Object.preventExtensions(es.events.message_received);
   await es.emit("generation_started"); await es.emit("stream_token_received");
   await es.emit("generation_ended"); await es.emit("message_received");
   await es.emit("switch");
@@ -520,4 +521,51 @@ test("write preview has no side effects and missing methods are not displayed as
   assert.match(f.controls.recent.textContent,/写入未覆盖 setItem\/put\/add/);
   assert.doesNotMatch(f.controls.recent.textContent,/写 0/);
   g.destroy(); f.clean();
+});
+
+test("TT ChatSurface pre-bound render dispatch measures 401 ms between callbacks including frames", async t => {
+  const f = fixture(t), es = f.context().eventSource = new SerialBus();
+  f.win.__TAURITAVERN__ = {};
+  const emit = es.emit, send = es.emit.bind(es), key = "character_message_rendered";
+  const hits = [];
+  function render(id) {
+    hits.push(id);
+    f.tick(4);
+    return Promise.resolve().then(() => { f.frame(16); f.frame(204); f.tick(181); });
+  }
+  es.on(key,render);
+  Object.defineProperty(es,"emit",{value:emit,writable:false});
+  const g = f.mount();
+  g.start("stream");
+  await send("generation_started"); await send("stream_token_received");
+  await send("generation_ended");
+  const inspectionCopy = es.events[key].slice();
+  await send(key, 8);
+  const second = es.events[key].slice();
+  assert.deepEqual(inspectionCopy,second);
+  assert.equal(inspectionCopy[1],render);
+  assert.equal(Object.hasOwn(es.events[key],"slice"),false);
+  assert.equal(es.emit,emit);
+  assert.deepEqual(hits,[8]);
+  f.tick(5000);
+  const r = g.results()[0], row = r.parts.tail.listeners.rendered[0];
+  assert.equal(r.timeline.events.rendered,"sampled");
+  assert.equal(row.syncMs,4);
+  assert.equal(row.afterReturnMs,401);
+  assert.equal(row.afterReturnFrames,2);
+  assert.equal(row.lastFrameAtMs,224);
+  assert.equal(Object.hasOwn(es.events.message_received,"slice"),false);
+  assert.deepEqual(es.events[key],[render]);
+  g.destroy(); f.clean();
+});
+
+test("WebKit registration hints require matching scheme and host without exposing raw paths", () => {
+  const location = { protocol:"tauri:", host:"localhost" };
+  const head = "wrapped@tauri://localhost/scripts/extensions/third-party/Freesia-Turbo/modules/turbo-suite.js:1:1\n";
+  const stack = "hook@tauri://localhost/scripts/extensions/third-party/js-slash-runner/chunk.js?x=secret:23:4";
+  assert.equal(localRegistrationHint(head + stack,location),"helper");
+  assert.equal(localRegistrationHint(head + stack.replace("js-slash-runner","secret"),location),"extension");
+  assert.equal(localRegistrationHint(head + stack.replace("tauri:", "other:"),location),"");
+  assert.equal(localRegistrationHint(head + stack.replace("localhost/", "localhost.evil/"),location),"");
+  assert.equal(localRegistrationHint(head + "hook@tauri://localhost/script.js:5:1",location),"host");
 });

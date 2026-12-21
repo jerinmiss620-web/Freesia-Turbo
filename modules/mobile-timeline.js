@@ -27,12 +27,35 @@ function intercept(target, key, build, status) {
 const ids = new WeakMap();
 let nextId = 0;
 const round = n => Math.round(n * 100) / 100;
+
+// The normal registration parser handles HTTP(S). For TT WebKit custom
+// schemes, match the exact local scheme and host, never a shared null origin.
+// Only keep a broad hint. No URL, stack or arbitrary extension label is saved.
+export function localRegistrationHint(stack, location) {
+  if (!location?.host || !location.protocol || /^https?:$/.test(location.protocol)) return "";
+  const prefix = location.protocol + "//" + location.host + "/";
+  for (const line of String(stack || "").split("\n")) {
+    const start = line.indexOf(prefix);
+    if (start < 0 || (start && !/[@(\s]/.test(line[start - 1]))) continue;
+    const path = line.slice(start + prefix.length).split(/[?#:]/, 1)[0];
+    if (/^scripts\/extensions\/third-party\/Freesia-Turbo\//i.test(path) ||
+        /^(lib\/eventemitter|.*\/turbo-suite)\.js$/i.test(path)) continue;
+    if (/^scripts\/extensions\/third-party\/(js-slash-runner|tavern[_-]?helper)\//i.test(path)) return "helper";
+    if (path.startsWith("scripts/extensions/third-party/")) return "extension";
+    if (path.startsWith("scripts/extensions/")) return "builtin";
+    if (path === "script.js" || path.startsWith("scripts/")) return "host";
+    return "";
+  }
+  return "";
+}
+
 function identify(fn, lookup) {
   if (!ids.has(fn)) ids.set(fn, ++nextId);
   let source = "";
   try { source = lookup?.(fn) || ""; } catch {}
   // Export a coarse registration hint only, never extension paths or function text.
-  const origin = /^third-party\/(js-slash-runner|tavern[_-]?helper)\//i.test(source) ? "helper" :
+  const origin = ["helper", "extension", "builtin", "host"].includes(source) ? source :
+    /^third-party\/(js-slash-runner|tavern[_-]?helper)\//i.test(source) ? "helper" :
     /^third-party\//.test(source) ? "extension" : /^extensions\//.test(source) ? "builtin" :
     /^(scripts\/|script\.js:)/.test(source) ? "host" : "unknown";
   return { id: ids.get(fn), origin };
@@ -58,7 +81,7 @@ export function mobileTimeline(doc, part, time, lookup) {
     }, coverage);
     if (restore) { undo.push(restore); coverage.creators.push(name); }
   }
-  let base = time();
+  let base = time(), frameCount = 0, frameTime;
   function add(node) {
     const p = part();
     if (!active || !p || observed.has(node)) return;
@@ -80,6 +103,8 @@ export function mobileTimeline(doc, part, time, lookup) {
     if (active && entry && entry.row.loadAtMs == null) entry.row.loadAtMs = round(time() - entry.base);
   }
   function frame(now) {
+    frameCount++;
+    frameTime = now;
     for (const entry of pending) entry.row.nextFrameAtMs = round(now - entry.base);
     pending.length = 0;
   }
@@ -91,9 +116,12 @@ export function mobileTimeline(doc, part, time, lookup) {
     const { first, last, name } = group;
     if (!Array.isArray(copy) || copy[0] !== first || copy.at(-1) !== last) return copy;
     const output = [...copy];
-    let previous, returned;
+    let previous, returned, returnedFrame;
     const close = at => {
-      if (previous) previous.afterReturnMs = round(at - returned);
+      if (!previous) return;
+      previous.afterReturnMs = round(at - returned);
+      previous.afterReturnFrames = frameCount - returnedFrame;
+      if (previous.afterReturnFrames) previous.lastFrameAtMs = round(frameTime - base);
     };
     const rows = [];
     for (let i = 1; i < copy.length; i++) {
@@ -115,6 +143,7 @@ export function mobileTimeline(doc, part, time, lookup) {
         finally {
           running = outer;
           returned = time();
+          returnedFrame = frameCount;
           if (active) {
             row.syncMs = round(returned - start);
             previous = row;
@@ -123,47 +152,58 @@ export function mobileTimeline(doc, part, time, lookup) {
         }
       };
     }
-    const p = part();
-    (p.listeners ??= {})[name] = rows;
+    // The first marker is already executing. Only modify the private dispatch
+    // copy TT is iterating, never the registered callbacks or inspection copies.
+    for (let i = 1; i < output.length; i++) copy[i] = output[i];
+    (part().listeners ??= {})[name] = rows;
     coverage.events[name] = "sampled";
-    return output;
+  }
+
+  const captures = new Map();
+  function enter(name) {
+    const take = captures.get(name);
+    if (!take) return;
+    captures.delete(name);
+    coverage.events[name] = "groupOnly";
+    try { take(); } catch { /* leave group measurements available */ }
   }
   function tail(es, groups) {
-    const targets = new Map(groups.map(group => [group.key, group]));
-    for (const group of groups) coverage.events[group.name] = "unavailable";
-    if (!groups.length || !es?.events) return;
-    // Only during the tail and the first emit per target. Restore slice
-    // before TT invokes even the first listener. Never patch Array.prototype.
-    const restore = intercept(es, "emit", emit => function (...args) {
-      const group = this === es && targets.get(args[0]);
-      if (!group) return Reflect.apply(emit, this, args);
-      targets.delete(args[0]);
-      coverage.events[group.name] = "groupOnly";
-      let reset;
+    // TT binds emit during ChatSurface construction, before extensions load.
+    // Observe the two instance buckets, without reassigning emit. An unrelated
+    // slice remains intact unless the first marker runs synchronously in TT.
+    for (const group of groups) {
+      const { key, name, first, last } = group;
+      coverage.events[name] = "unavailable";
       try {
-        const bucket = es.events[args[0]];
-        if (Array.isArray(bucket) && !Object.hasOwn(bucket, "slice") && bucket.length <= 130) {
-          reset = intercept(bucket, "slice", slice => function (...params) {
-            const copy = Reflect.apply(slice, this, params);
-            if (this !== bucket || params.length || copy === bucket) return copy;
-            reset?.();
-            try { return instrument(copy, group); } catch { return copy; }
-          }, coverage);
-        }
-      } catch { /* keep original dispatch */ }
-      try { return Reflect.apply(emit, this, args); }
-      finally { reset?.(); }
-    }, coverage);
-    if (restore) {
-      undo.push(restore);
-      for (const group of groups) coverage.events[group.name] = "unseen";
+        const bucket = es.events?.[key];
+        if (!Array.isArray(bucket) || Object.hasOwn(bucket, "slice") || bucket.length > 130) continue;
+        let candidate;
+        const reset = intercept(bucket, "slice", slice => function (...args) {
+          const copy = Reflect.apply(slice, this, args);
+          if (this === bucket && !args.length && copy !== bucket && Array.isArray(copy) &&
+              copy.length <= 130 && copy[0] === first && copy.at(-1) === last) {
+            candidate = copy;
+            queueMicrotask(() => { if (candidate === copy) candidate = null; });
+          }
+          return copy;
+        }, coverage);
+        if (!reset) continue;
+        undo.push(reset);
+        coverage.events[name] = "unseen";
+        captures.set(name, () => {
+          reset();
+          if (candidate && !Object.isFrozen(candidate)) instrument(candidate, group);
+          candidate = null;
+        });
+      } catch { /* no bucket access, keep the existing first/last timers */ }
     }
   }
-  return { coverage, add, load, frame, tail, phase(start) { base = start; },
+  return { coverage, add, load, frame, tail, enter, phase(start) { base = start; },
     stop() {
       active = false;
       while (undo.length) undo.pop()();
       pending.length = 0;
+      captures.clear();
       part = lookup = null;
     } };
 }
