@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.28) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.34) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -12,7 +12,7 @@ import { createTurboSuite } from "./modules/turbo-suite.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.28";
+const VERSION = "1.4.34";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -331,7 +331,7 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="打开背景面板时并发预取文件夹列表"><input type="checkbox" class="ft-d-bg-parallel"><span>🚀 背景图库预加载</span></label>
           <label class="checkbox_label" title="空闲时只读预热 MVU 外链进 HTTP 缓存，不执行代码"><input type="checkbox" class="ft-d-mvu-preload"><span>🔥 MVU 框架提前预热</span></label>
           <label class="checkbox_label" title="自动清理已卸载旧扩展遗留在 disabledExtensions 的残留记录"><input type="checkbox" class="ft-d-extclean"><span>🧹 自动清理已卸载旧扩展残留</span></label>
-          <label class="checkbox_label" title="切换角色卡时自动静默预检高危正则或高危脚本"><input type="checkbox" class="ft-d-charpf"><span>🚨 切角色卡自动防雷预检</span></label>
+          <label class="checkbox_label" title="切换角色时检查源码线索，仅提示，不修改正则或脚本"><input type="checkbox" class="ft-d-charpf"><span>🔎 切换角色时自动静态体检</span></label>
           <label class="checkbox_label" title="流式崩溃监测：极轻量记录异常前最后一个卡顿来源"><input type="checkbox" class="ft-d-blackbox"><span>🛫 崩溃记录监测（极轻量）</span></label>
         </div>
       </div>
@@ -462,7 +462,7 @@ function mountExtensionsSettingsDrawer() {
       action: "切换",
       targetLabel: "切换到" + CHANNELS[OTHER_CHANNEL] + "？",
       releaseNotes: { body: (CHANNEL === "main"
-        ? "TT 实验版包含尚在测试的移动端防护，可能不稳定。"
+        ? "TT 实验版提供脚本定位、存储读写统计等进阶测试，可能影响计时。"
         : "切回正式版后将不再加载实验功能。如果调整过流式帧率，请先恢复原值。") +
         "酒馆会在当前安装目录切换分支，以后跟随所选渠道更新。切换后请刷新页面。" },
       onConfirm: async () => {

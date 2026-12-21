@@ -16,6 +16,7 @@ import {
   buildExecutionState,
   classifyScriptRisks,
 } from "./blackhole-risk-classifier.js";
+import { helperStreaming, managedChat, isTT } from "./mobile-guard.js";
 import { analyzeRegexPatternReDoS } from "./regex-shield.js";
 
 export const HEAVY_REPLACE_TAG_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
@@ -103,43 +104,41 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
 
   if (repStr.length >= 45000) {
     score += 2;
-    tags.push(`超大替换HTML(${(repStr.length / 1024).toFixed(0)}KB)`);
-    reasons.push(`单楼替换内容高达 ${(repStr.length / 1024).toFixed(1)} KB`);
+    tags.push(`超长替换模板`);
   } else if (repStr.length >= 15000) {
     score += 1;
-    tags.push(`重型替换HTML(${(repStr.length / 1024).toFixed(0)}KB)`);
-    reasons.push(`单楼替换内容 ${(repStr.length / 1024).toFixed(1)} KB`);
+    tags.push(`长替换模板`);
   }
 
   if (rafAnalysis.loopCount > 0 && (rafAnalysis.highImpactCount > 0 || rafAnalysis.unconditionalWakeCount > 0 || hasCanvas)) {
     score += 3;
-    tags.push(hasCanvas ? "每楼永动Canvas+rAF动画" : "每楼持续rAF循环");
-    reasons.push("每楼前端内嵌无限 requestAnimationFrame 循环（离屏或未暂停仍持续重绘）");
+    tags.push(hasCanvas ? "Canvas 与 rAF 循环" : "rAF 循环");
+    reasons.push("代码中有 requestAnimationFrame 循环，是否持续运行需实测");
   }
   if (backdrop.declaredCount >= 3) {
     score += 2;
     tags.push(`多处毛玻璃(${backdrop.declaredCount})`);
-    reasons.push(`单楼含 ${backdrop.declaredCount} 处 backdrop-filter，多层叠放极易耗尽移动端 GPU 合成内存`);
+    reasons.push(`替换模板中有 ${backdrop.declaredCount} 处 backdrop-filter 声明，实际生效数量未知`);
   } else if (backdrop.declaredCount > 0) {
     score += 1;
     tags.push(`毛玻璃(${backdrop.declaredCount})`);
   }
   if (moAnalysis.declaredCount >= 2 || intervalAnalysis.declaredTotal >= 1) {
     score += 2;
-    tags.push(`每楼Observer(${moAnalysis.declaredCount})/定时器(${intervalAnalysis.declaredTotal})`);
+    tags.push(`Observer(${moAnalysis.declaredCount})/定时器(${intervalAnalysis.declaredTotal})`);
     reasons.push(
-      `每楼单独创建 ${moAnalysis.declaredCount} 个 MutationObserver 与 ${intervalAnalysis.declaredTotal} 个 setInterval`
+      `模板中声明了 ${moAnalysis.declaredCount} 个 MutationObserver 与 ${intervalAnalysis.declaredTotal} 个 setInterval`
     );
   }
   if (hasScript && (infiniteAnimCount >= 3 || keyframesCount >= 10)) {
     score += 1;
-    tags.push(`高频无限CSS动画(${infiniteAnimCount}处)`);
-    reasons.push(`含 ${keyframesCount} 个 @keyframes 与 ${infiniteAnimCount} 处 infinite 动画`);
+    tags.push(`CSS 动画声明`);
+    reasons.push(`含 ${keyframesCount} 个 @keyframes 与 ${infiniteAnimCount} 处 infinite 关键词`);
   }
   if (hasAudioObj || hasNetworkAutoFetch) {
     score += 1;
-    tags.push("挂载即创建音频/外部请求");
-    reasons.push("渲染挂载后自动发起外部网络请求或创建 Audio/AudioContext");
+    tags.push("音频或请求代码");
+    reasons.push("含网络请求或音频相关代码，是否执行需实测");
   }
   if (fonts.hasExternalFont) {
     tags.push(`外链字体(${fonts.cdnUrls.length})`);
@@ -233,7 +232,7 @@ export function extractCharacterTavernHelperScripts(charObj) {
 /**
  * 综合体检当前激活角色卡的配套正则、脚本与运行环境风险（纯只读，<5ms）。
  */
-export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, vListEnabled = false, regexShieldEnabled = false } = {}) {
+export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, managed = false, tt = false, vListEnabled = false, regexShieldEnabled = false } = {}) {
   const chid = ctx?.characterId;
   const charObj = chid !== undefined && chid !== null ? ctx?.characters?.[chid] : null;
   if (!charObj) {
@@ -342,11 +341,7 @@ export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, vLis
     }
   }
 
-  const extSet = ctx?.extensionSettings || {};
-  const thAllowStreaming = Boolean(
-    extSet.tavern_helper?.render?.enabled !== false &&
-    extSet.tavern_helper?.render?.allow_streaming
-  );
+  const thAllowStreaming = helperStreaming(ctx, managed);
 
   const items = [];
   let highCount = 0;
@@ -358,7 +353,7 @@ export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, vLis
     items.push({
       kind: "regex",
       level: r.riskLevel,
-      title: `正则「${r.name}」(${(r.replaceLength / 1024).toFixed(1)}KB)`,
+      title: `正则「${r.name}」· 替换模板 ${r.replaceLength} 字符`,
       tags: r.tags,
       detail: r.reasons.join("；") || "含有重型前端渲染或回溯线索",
     });
@@ -370,7 +365,7 @@ export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, vLis
     items.push({
       kind: "script",
       level: s.level,
-      title: `脚本「${s.name}」(${(s.chars / 1024).toFixed(1)}KB)`,
+      title: `脚本「${s.name}」· 源码 ${s.chars} 字符`,
       tags: s.tags,
       detail:
         s.isRemoteLoader && s.resolvedChars === s.chars
@@ -388,15 +383,18 @@ export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, vLis
       level: "high",
       title: "⚠️ 酒馆助手「流式前端渲染」与重型正则同时开启",
       tags: ["高危崩溃放大器"],
-      detail: "AI 流式吐字期间每输出几个字就会反复销毁重建整楼 HTML/Canvas/Observer，极易把浏览器显存或内存直接打崩重启！",
+      detail: "检测到允许流式渲染的设置，实际开销请用「测下一次生成」检查。",
     });
   }
 
   const recommendations = [];
-  if (hasHeavyRegex && !vListEnabled) {
-    recommendations.push("建议开启「🧬 聊天 DOM 虚拟化」，离屏旧楼层的动画、Observer 与毛玻璃会随 DOM 休眠一并释放，显著降低崩溃重启概率。");
+  if ((tt || managed) && hasHeavyRegex) {
+    recommendations.push("保留 TT 原生防护。卡片模板可以自带毛玻璃和动画，即使酒馆主题未使用这些效果。");
   }
-  if (regexRisks.some((r) => r.redos) && !regexShieldEnabled) {
+  if (hasHeavyRegex && !vListEnabled && !managed && !tt) {
+    recommendations.push("历史楼层较多时，可单独对照「聊天 DOM 虚拟化」。只有一楼时请优先测滑动。");
+  }
+  if (!tt && !managed && regexRisks.some((r) => r.redos) && !regexShieldEnabled) {
     recommendations.push("建议开启「🛡️ 正则防卡死与加速盾」，防止复杂非锚定正则在流式阶段卡死主线程。");
   }
   if (hasStreamingMultiplier) {
@@ -523,32 +521,33 @@ export function createCharacterPreflightController({
       "padding:14px", "box-sizing:border-box",
     ].join(";");
 
-    const needVList = !getVListEnabled() && report.regexRisks.some((r) => r.heavyHtml);
-    const needRegexShield = !getRegexShieldEnabled() && report.regexRisks.some((r) => r.redos);
-    const highBadge = report.hasHighRisk ? "高危性能黑洞预警" : "中度负载体检提示";
+    const nativeTT = isTT(WIN) || managedChat(WIN);
+    const needVList = !nativeTT && !getVListEnabled() && report.regexRisks.some((r) => r.heavyHtml);
+    const needRegexShield = !nativeTT && !getRegexShieldEnabled() && report.regexRisks.some((r) => r.redos);
+    const highBadge = "角色卡静态体检";
 
     overlay.innerHTML = `
       <div style="width:min(520px,100%);max-height:85vh;display:flex;flex-direction:column;border-radius:14px;border:1px solid var(--SmartThemeQuoteColor,#4a76a8);background:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);color:var(--SmartThemeBodyColor,#f4f4f5);box-shadow:0 12px 36px rgba(0,0,0,.48);font-family:var(--mainFontFamily,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);font-size:13px;line-height:1.5;overflow:hidden;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 14px;border-bottom:1px solid rgba(127,127,127,.22);font-weight:700;">
-          <span>🚨 ${escHtml(highBadge)} · 角色「${escHtml(report.charName)}」</span>
+          <span>🔎 ${escHtml(highBadge)} · 「${escHtml(report.charName)}」</span>
           <button type="button" class="ft-pf-close" style="background:none;border:0;color:inherit;cursor:pointer;font-size:16px;line-height:1;padding:2px 6px;" title="关闭">✕</button>
         </div>
         <div style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:9px;">
           <div style="font-size:12.5px;opacity:.92;">
-            加速侠刚对当前角色卡的配套正则（${report.stats.regexTotal} 条）与角色脚本（${report.stats.scriptTotal} 个）完成了快速体检，发现以下可能导致掉帧、内存暴涨或浏览器崩溃重启的项目：
+            <b>本次体检未熔断或停用任何正则。</b> 加速侠正则盾${getRegexShieldEnabled() ? "已开启" : "已关闭"}。<br>卡内有 ${report.stats.regexTotal} 条正则、${report.stats.scriptTotal} 个脚本。下方颜色表示代码排查优先级，实际运行情况请用「测下一次生成」查看。
           </div>
           <div style="display:flex;flex-direction:column;gap:6px;">
             ${report.items.map((it) => `
               <div style="padding:7px 9px;border-radius:9px;background:rgba(127,127,127,.12);border-left:3px solid ${it.level === "high" ? "#ef4444" : "#f59e0b"};">
                 <div style="font-weight:700;font-size:12.5px;">${it.level === "high" ? "🔴" : "🟡"} ${escHtml(it.title)}</div>
-                ${it.tags.length ? `<div style="font-size:11.5px;opacity:.85;margin-top:2px;">特征：${escHtml(it.tags.join(" · "))}</div>` : ""}
+                ${it.tags.length ? `<div style="font-size:11.5px;opacity:.85;margin-top:2px;">源码线索 · ${escHtml(it.tags.join(" · "))}</div>` : ""}
                 <div style="font-size:12px;opacity:.88;margin-top:2px;">${escHtml(it.detail)}</div>
               </div>
             `).join("")}
           </div>
           ${report.recommendations.length ? `
             <div style="padding:8px 10px;border-radius:9px;background:rgba(127,127,127,.10);font-size:12px;">
-              <div style="font-weight:700;margin-bottom:4px;">🛡️ 加速侠护航建议：</div>
+              <div style="font-weight:700;margin-bottom:4px;">排查建议</div>
               ${report.recommendations.map((tip) => `<div style="margin-top:2px;">• ${escHtml(tip)}</div>`).join("")}
             </div>
           ` : ""}
@@ -597,6 +596,7 @@ export function createCharacterPreflightController({
     const ctx = getSTContext(WIN);
     const report = inspectCharacterCardBundle(ctx, {
       resolvedRemoteMap,
+      managed: managedChat(WIN), tt: isTT(WIN),
       vListEnabled: Boolean(getVListEnabled()),
       regexShieldEnabled: Boolean(getRegexShieldEnabled()),
     });

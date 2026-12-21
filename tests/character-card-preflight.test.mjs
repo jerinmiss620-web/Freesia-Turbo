@@ -261,6 +261,18 @@ test("inspectCharacterCardBundle and preflight controller warn on high-risk card
   assert.equal(doc.getElementById("freesia-turbo-preflight-modal"), null);
 
   ctrl.destroy();
+  win.__TAURITAVERN_HOST__ = {};
+  const tt = createCharacterPreflightController({ win, doc, setRegexShieldEnabled() { assert.fail("TT shield override"); },
+    setVListEnabled() { assert.fail("TT vlist override"); } });
+  const staticReport = tt.scanCurrentCharacter({ showPopup: true });
+  const ttModal = doc.getElementById("freesia-turbo-preflight-modal");
+  assert.ok(staticReport.hasHighRisk);
+  assert.match(ttModal.innerHTML, /角色卡静态体检/);
+  assert.match(ttModal.innerHTML, /本次体检未熔断或停用任何正则/);
+  assert.match(ttModal.innerHTML, /加速侠正则盾已关闭/);
+  assert.doesNotMatch(ttModal.innerHTML, /ft-pf-regex|ft-pf-vlist|建议开启|极易耗尽/);
+  assert.equal(ctx.characters[0].data.extensions.regex_scripts[0].disabled, false);
+  tt.destroy();
   assert.equal(listeners.get("chat_id_changed")?.size || 0, 0);
 });
 

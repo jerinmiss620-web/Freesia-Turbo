@@ -1,6 +1,7 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.28)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.34)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
 
+import { createMobileGuard, mobileMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar } from "./blackhole-radar.js";
@@ -189,7 +190,7 @@ export function createTurboSuite({ regexShield, uiBoost, editorPerf, libraryBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.28";
+  const VERSION = "1.4.34";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -11891,7 +11892,10 @@ button.lt-btn.danger {
   const REDOS_RISK_RE = /(\([^)]*[*+][^)]*\)\s*[*+{])|(\.\*[^)]*\.\*[^)]*\.\*)|(\[\\s\\S\]\*[^)]*\[\\s\\S\]\*)|(\(\?:[^)]*[*+][^)]*\)[*+])/;
   const HEAVY_REPLACE_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
 
+  const mobileGuard = createMobileGuard({ win: WIN, regexShield, context: getSTContext, copy: copyTextSafe, close: closePanel, version: VERSION });
+
   const bbEngine = {
+    tracker: null,
     installed: false,
     streaming: false,
     phase: "disabled",
@@ -12027,10 +12031,8 @@ button.lt-btn.danger {
     } catch (_) {}
 
     const extSet = ctx?.extensionSettings || {};
-    const thAllowStreaming = Boolean(
-      extSet.tavern_helper?.render?.enabled !== false &&
-      extSet.tavern_helper?.render?.allow_streaming
-    );
+    const managed = managedChat(WIN);
+    const thAllowStreaming = helperStreaming(ctx, managed);
     const lwbRender = Boolean(
       extSet.LittleWhiteBox?.enabled !== false &&
       extSet.LittleWhiteBox?.renderEnabled !== false &&
@@ -12084,7 +12086,7 @@ button.lt-btn.danger {
       counts,
       redosRisks: redosRisks.slice(0, 10),
       heavyHtmlRisks: heavyHtmlRisks.slice(0, 10),
-      thAllowStreaming,
+      thAllowStreaming, managed,
       lwbRender,
       streamListeners,
       totalStreamListeners,
@@ -12216,12 +12218,15 @@ button.lt-btn.danger {
     const chatEl = DOC.getElementById("chat");
     if (!chatEl || typeof WIN.MutationObserver !== "function") return;
 
+    bbEngine.tracker?.destroy();
+    bbEngine.tracker = frameTracker(chatEl, () => bbEngine.pulse);
     bbEngine.mesObserver = new WIN.MutationObserver((mutations) => {
       if (!bbEngine.streaming || !bbEngine.pulse) return;
       const tMo0 = safePerfNow();
       bbEngine.sessionMetrics.moCallbacks += 1;
       const p = bbEngine.pulse;
       for (let i = 0; i < mutations.length; i++) {
+        bbEngine.tracker.record(mutations[i]);
         const added = mutations[i].addedNodes;
         if (!added || added.length === 0) continue;
         p.domMutations += 1;
@@ -12229,13 +12234,9 @@ button.lt-btn.danger {
           const n = added[j];
           if (!n || n.nodeType !== 1) continue;
           const tag = n.tagName;
-          if (tag === "IFRAME") {
-            p.iframeRebuilds += 1;
-          } else if (tag === "STYLE") {
+          if (tag === "STYLE") {
             p.styleRebuilds += 1;
           } else if (n.childElementCount > 0) {
-            const ic = n.getElementsByTagName("iframe").length;
-            if (ic > 0) p.iframeRebuilds += ic;
             const sc = n.getElementsByTagName("style").length;
             if (sc > 0) p.styleRebuilds += sc;
           }
@@ -12255,7 +12256,7 @@ button.lt-btn.danger {
         bbEngine.sessionMetrics.moCallbackMaxMs = "unavailable";
       }
     });
-    bbEngine.mesObserver.observe(chatEl, { childList: true, subtree: true });
+    bbEngine.mesObserver.observe(chatEl, frameOptions);
   }
 
   function startBlackBoxRafLoop() {
@@ -12329,6 +12330,8 @@ button.lt-btn.danger {
       bbEngine.mesObserver = null;
     }
 
+    bbEngine.tracker?.destroy();
+    bbEngine.tracker = null;
     if (bbEngine.startMeta && bbEngine.pulse) {
       state.lastGenHealth = {
         ...bbEngine.startMeta,
@@ -12417,7 +12420,7 @@ button.lt-btn.danger {
         iframeCount: chatEl ? chatEl.getElementsByTagName("iframe").length : 0,
         styleCount: chatEl ? chatEl.getElementsByTagName("style").length : 0,
         domMutations: 0,
-        iframeRebuilds: 0,
+        ...frameStats(),
         styleRebuilds: 0,
         heapPeakMB: mem,
         heapLastMB: mem,
@@ -12491,9 +12494,9 @@ button.lt-btn.danger {
       crashType = "⚠️ 检测到未正常退出标记的异常中断（原因未明：仅缺失正常退出信号，缺少内存/冻结/JS 报错证据，不能定性为 OOM）";
     }
 
-    if (merged.iframeRebuilds >= 8 || (risks.thAllowStreaming && merged.iframeCount > 0)) {
+    if (merged.iframeRebuilds >= 8 || merged.repeatLoads >= 4 || merged.iframeWrites >= 8) {
       suspects.push(
-        `【高嫌疑 · 高频 iframe 重建】流式期间 iframe 卡片被反复重建 ${merged.iframeRebuilds} 次（当前 ${merged.iframeCount} 个 iframe）${risks.thAllowStreaming ? "，且酒馆助手开启了「流式渲染卡片」" : ""} → 持续推高渲染与显存压力`
+        `【iframe 活动频繁】新观察到 ${merged.iframeRebuilds ?? 0} 个节点，同节点重复加载 ${merged.repeatLoads ?? "未知"} 次，来源属性变更 ${merged.iframeWrites ?? "未知"} 次。节点移动或属性变更不一定触发文档重载。`
       );
     }
 
@@ -12528,7 +12531,7 @@ button.lt-btn.danger {
 
     if ((risks.backdropCount || 0) >= 4) {
       suspects.push(
-        `【中嫌疑 · GPU 图层显存过载】最近楼层抽样检测到 ${risks.backdropCount} 处毛玻璃(backdrop-filter)，流式重排易撑爆移动端 GPU 显存`
+        `【界面特效】最近楼层抽样检测到 ${risks.backdropCount} 处毛玻璃(backdrop-filter)，可尝试减少特效后对照`
       );
     }
 
@@ -12544,12 +12547,12 @@ button.lt-btn.danger {
       const sList = Object.entries(risks.streamListeners || {})
         .map(([ev, arr]) => `${describeEventShort(ev)}×${arr.length}`)
         .join("、");
-      suspects.push(`【中嫌疑 · 流式高频监听过多】共 ${risks.totalStreamListeners} 个流式期监听器（${sList}）`);
+      suspects.push(`【流式监听数量】共 ${risks.totalStreamListeners} 个流式期监听器（${sList}）`);
     }
 
     if ((merged.errors || []).length > 0) {
       const lastErr = merged.errors[merged.errors.length - 1];
-      suspects.push(`【崩前 JS 报错】${lastErr.message}${lastErr.source ? ` (${lastErr.source})` : ""}`);
+      suspects.push(`【最近 JS 报错】${lastErr.message}${lastErr.source ? ` (${lastErr.source})` : ""}`);
     }
 
     if (suspects.length === 0) {
@@ -12612,12 +12615,12 @@ button.lt-btn.danger {
       saveStoredJson(STORAGE_KEY_BB_CRASH, report);
       removeStoredKey(STORAGE_KEY_BB_START);
       removeStoredKey(STORAGE_KEY_BB_PULSE);
-      log("⚠️ 崩溃监测检出上次 AI 流式传输中途发生异常进程终止！", report.suspects);
+      log("⚠️ 上次流式生成未记录到结束，原因未确定。", report.suspects);
 
       WIN.setTimeout(() => {
         try {
           WIN.toastr?.warning(
-            "检测到上次 AI 传输中途异常进程终止（未触发正常退出）！已生成验尸报告，打开「Freesia 加速侠」查看。",
+            "上次流式生成没有正常结束记录，原因尚未确定。可在加速侠的黑匣子中查看报告。",
             "流式崩溃监测",
             { timeOut: 8000 }
           );
@@ -12790,10 +12793,10 @@ button.lt-btn.danger {
       "## 崩前最后一次轻量心跳快照",
       `- 流式持续：${fmtShort(c.durationMs)} · 收到 Token 事件：${c.tokenCount || 0} 次`,
       `- JS 堆内存：开始 ${c.heapStartMB ?? "N/A"} MB → 峰值 ${c.heapPeakMB ?? "N/A"} MB → 崩前 ${c.heapLastMB ?? "N/A"} MB${c.memDelta !== null ? ` (${c.memDelta >= 0 ? "+" : ""}${c.memDelta} MB)` : ""}`,
-      `- 楼层与高频重建：总楼层 ${c.totalFloors ?? "-"} · 实装 ${c.mountedMesLast ?? "-"} 楼 · iframe ${c.iframeCount ?? 0} 个（重建 ${c.iframeRebuilds ?? 0} 次）· style 重建 ${c.styleRebuilds ?? 0} 次 · DOM 变动 ${c.domMutations ?? 0} 次`,
+      `- 楼层与高频重建：总楼层 ${c.totalFloors ?? "-"} · 实装 ${c.mountedMesLast ?? "-"} 楼 · iframe ${c.iframeCount ?? 0} 个（新增 ${c.iframeRebuilds ?? 0} 个、移动 ${c.iframeMoves ?? "-"} 次、来源变更 ${c.iframeWrites ?? "-"} 次、加载 ${c.iframeLoads ?? "-"} 次、重复加载 ${c.repeatLoads ?? "-"} 次）· style 重建 ${c.styleRebuilds ?? 0} 次 · DOM 变动 ${c.domMutations ?? 0} 次`,
       `- 前台主线程冻结：单帧最长 ${fmtShort(c.maxFrameGapMs)} · ≥250ms 冻结 ${c.freezeCount ?? 0} 次（后台节流样本 ${c.bgThrottleSamples ?? 0} 次，已排除）`,
       `- 探针自身开销：RAF ${c.probeMetrics?.rafFrames ?? "unavailable"}帧/${c.probeMetrics?.rafCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.rafCallbackMaxMs ?? "unavailable"}ms) · MO ${c.probeMetrics?.moCallbacks ?? "unavailable"}次/${c.probeMetrics?.moCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.moCallbackMaxMs ?? "unavailable"}ms) · 心跳 ${c.probeMetrics?.pulseFlushes ?? "unavailable"}次/${c.probeMetrics?.pulseFlushTotalMs ?? "unavailable"}ms`,
-      `- 生效显示正则：全局 ${risks.counts?.global ?? 0} 条 / 角色卡自带 ${risks.counts?.character ?? 0} 条 / 预设自带 ${risks.counts?.preset ?? 0} 条 | 助手流式渲染=${risks.thAllowStreaming ? "开" : "关"} | 小白X渲染=${risks.lwbRender ? "开" : "关"} | 抽样毛玻璃=${risks.backdropCount ?? 0} 处`,
+      `- 生效显示正则：全局 ${risks.counts?.global ?? 0} 条 / 角色卡自带 ${risks.counts?.character ?? 0} 条 / 预设自带 ${risks.counts?.preset ?? 0} 条 | 助手流式设置=${risks.managed ? "TT 托管，未推断生效" : risks.thAllowStreaming ? "开启，运行状态待核实" : "未检测到开启"} | 小白X渲染=${risks.lwbRender ? "开" : "关"} | 抽样毛玻璃=${risks.backdropCount ?? 0} 处`,
     ];
 
     if ((risks.redosRisks || []).length > 0) {
@@ -12857,7 +12860,7 @@ button.lt-btn.danger {
 
     if (status) {
       if (bbEngine.streaming && bbEngine.pulse) {
-        status.textContent = `流式采集中 · Token ${bbEngine.pulse.tokenCount} 次 · 最长帧冻结 ${fmtShort(bbEngine.pulse.maxFrameGapMs)} · iframe重建 ${bbEngine.pulse.iframeRebuilds} 次`;
+        status.textContent = `流式采集中 · Token ${bbEngine.pulse.tokenCount} 次 · 最长帧冻结 ${fmtShort(bbEngine.pulse.maxFrameGapMs)} · iframe 新增 ${bbEngine.pulse.iframeRebuilds} 次`;
       } else if (!state.blackboxEnabled) {
         status.textContent = "关闭状态（零后台开销 · 无 RAF/心跳/DOM监听）";
       } else if (state.lastGenHealth) {
@@ -12882,11 +12885,11 @@ button.lt-btn.danger {
           .join("");
 
         crashArea.innerHTML = `
-          <div class="lt-crash-title">🚨 捕获到上次 AI 传输异常重启（${esc(c.startedTimeStr || "-")} · ${esc(c.charName || "-")}）</div>
+          <div class="lt-crash-title">🚨 上次流式生成未记录到结束（${esc(c.startedTimeStr || "-")} · ${esc(c.charName || "-")}）</div>
           <div style="font-size:12px;">${esc(c.crashType)}</div>
           <div class="lt-crash-suspects">${suspectsHtml}</div>
           <div style="font-size:12px;opacity:.88;">
-            持续 ${fmtShort(c.durationMs)} · 实装 ${c.mountedMesLast ?? "-"} 楼 · iframe重建 ${c.iframeRebuilds ?? 0} 次 · 最长冻结 ${fmtShort(c.maxFrameGapMs)}${c.heapPeakMB !== null ? ` · 峰值堆 ${c.heapPeakMB}MB` : ""}
+            持续 ${fmtShort(c.durationMs)} · 实装 ${c.mountedMesLast ?? "-"} 楼 · iframe 新增 ${c.iframeRebuilds ?? 0} 次 · 最长冻结 ${fmtShort(c.maxFrameGapMs)}${c.heapPeakMB !== null ? ` · 峰值堆 ${c.heapPeakMB}MB` : ""}
           </div>
           <div class="lt-row" style="margin-top:4px;">
             <button type="button" class="lt-btn primary lt-bb-copy-report" style="flex:1;">复制崩溃验尸报告</button>
@@ -12921,7 +12924,7 @@ button.lt-btn.danger {
       } else {
         riskArea.style.display = "block";
         const warnings = [];
-        if (r.thAllowStreaming) warnings.push("⚠️ 酒馆助手已开启「流式渲染卡片」（手机/长聊极易触发崩溃重启）");
+        if (r.thAllowStreaming) warnings.push("酒馆助手配置允许流式渲染，可对照实际 iframe 加载频率。");
         if (r.redosRisks.length > 0) {
           warnings.push(
             `⚠️ 发现 ${r.redosRisks.length} 条高危回溯正则：${r.redosRisks.slice(0, 4).map((x) => `${x.scope}「${x.name}」`).join("、")}`
@@ -14069,13 +14072,13 @@ button.lt-btn.danger {
     const badge = root.querySelector(".lt-charpf-badge");
     if (badge) {
       if (rep?.hasCharacter && rep.hasHighRisk) {
-        badge.textContent = "发现高危黑洞";
+        badge.textContent = "建议优先检查";
         badge.classList.add("on");
       } else if (rep?.hasCharacter && rep.hasMediumRisk) {
-        badge.textContent = "中度负载";
+        badge.textContent = "有源码线索";
         badge.classList.toggle("on", Boolean(snap.prefs?.autoWarnOnSwitch));
       } else if (rep?.hasCharacter) {
-        badge.textContent = "当前卡正常";
+        badge.textContent = "未发现线索";
         badge.classList.toggle("on", Boolean(snap.prefs?.autoWarnOnSwitch));
       } else {
         badge.textContent = snap.prefs?.autoWarnOnSwitch ? "监听中" : "未开启";
@@ -14087,15 +14090,15 @@ button.lt-btn.danger {
     if (status) {
       if (!rep) {
         status.textContent = snap.prefs?.autoWarnOnSwitch
-          ? "已开启切角色高危自动弹窗预警（同卡只提醒一次）；也可随时点上方按钮立即体检当前角色卡。"
-          : "关闭状态（默认不主动弹窗）；可勾选切卡预警，或点上方按钮立即扫描当前角色卡配套正则与脚本。";
+          ? "切换角色时自动检查源码，仅提示，不修改正则和脚本。"
+          : "自动体检已关闭，可手动查看正则和脚本中的性能线索。";
       } else if (!rep.hasCharacter) {
         status.textContent = "当前未打开具体角色卡（处于主页或群聊中）。";
       } else if (rep.items.length === 0) {
         status.textContent = `角色「${rep.charName}」体检通过（正则 ${rep.stats.regexTotal} 条 · 脚本 ${rep.stats.scriptTotal} 个），暂未发现重型渲染或黑盒风险。`;
       } else {
         status.textContent =
-          `角色「${rep.charName}」检出 ${rep.items.length} 项风险（${rep.hasHighRisk ? "高危" : "中度"}）：` +
+          `角色「${rep.charName}」有 ${rep.items.length} 项静态线索，体检未熔断正则。` +
           rep.items.slice(0, 3).map((x) => x.title).join("、");
       }
     }
@@ -14404,6 +14407,7 @@ button.lt-btn.danger {
     panel.style.setProperty("display", "flex", "important");
     setActiveTab("bench", false);
     layoutPanel(panel);
+    mobileGuard.render();
     renderPanelData();
     syncRunButtons();
 
@@ -15453,9 +15457,10 @@ button.lt-btn.danger {
           <!-- ═══ 标签页 2：性能优化 ═══ -->
           <div class="lt-tab-pane" data-pane="boost">
             <div class="lt-info-tip">
-              所有优化均纯前端运行、零修改酒馆核心、默认全部关闭，关闭即还原原生行为。
+              优化默认关闭。移动端帧率使用酒馆原生设置，测试后可点「恢复原值」。
             </div>
             <div class="lt-info-tip lt-overlap-banner" style="display:none;"></div>
+            ${mobileMarkup}
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
@@ -15688,9 +15693,9 @@ button.lt-btn.danger {
             ${charPreflight ? `
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
-                <label class="lt-switch-label" title="开启后在切换到角色卡时自动体检自带正则与脚本（查每楼 rAF/Canvas 动画、多处毛玻璃、多路 Observer、远程脚本黑盒及流式渲染冲突），命中高危时弹窗预警并提供一键开启 DOM 虚拟化救援（默认关闭，同卡会话内只提醒一次）">
+                <label class="lt-switch-label" title="切换角色时检查模板和脚本源码。发现需优先排查的线索时弹窗，不修改或熔断正则。">
                   <input type="checkbox" class="lt-charpf-auto-chk">
-                  <span>🚨 切角色卡高危黑洞预警弹窗（正则/脚本预检）</span>
+                  <span>🔎 切换角色时自动静态体检</span>
                 </label>
                 <span class="lt-badge-pill lt-charpf-badge">未开启</span>
               </div>
@@ -15702,9 +15707,9 @@ button.lt-btn.danger {
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
-                <label class="lt-switch-label" title="纯检测模式：不存任何正文草稿，流式期间仅每 1.5s 写入 ~250B 数值心跳；崩后自动定位异常重启凶手">
+                <label class="lt-switch-label" title="独立诊断，记录生成期卡顿与 iframe 活动。导出前请检查角色名等信息。">
                   <input type="checkbox" class="lt-bb-chk" ${state.blackboxEnabled ? "checked" : ""}>
-                  <span>🛫 流式崩溃监测（极轻量 · 仅抓凶手）</span>
+                  <span>🛫 流式崩溃监测（黑匣子）</span>
                 </label>
                 <span class="lt-badge-pill lt-bb-badge ${state.blackboxEnabled ? "on" : ""}">${state.blackboxEnabled ? "监测中" : "未开启"}</span>
               </div>
@@ -15976,6 +15981,7 @@ button.lt-btn.danger {
       });
     });
 
+    mobileGuard.mount(root.querySelector(".lt-mobile"));
     const bbChk = root.querySelector(".lt-bb-chk");
     if (bbChk) {
       bbChk.checked = state.blackboxEnabled;
@@ -16531,7 +16537,7 @@ button.lt-btn.danger {
         } else if (rep.items.length === 0) {
           setStatus(`角色「${rep.charName}」配套正则与脚本未发现重型或黑盒风险`, "done");
         } else {
-          setStatus(`角色「${rep.charName}」共检出 ${rep.items.length} 项风险`, rep.hasHighRisk ? "err" : "done");
+          setStatus(`角色「${rep.charName}」有 ${rep.items.length} 项静态线索，体检未熔断正则`, "done");
         }
       });
     }
@@ -16758,6 +16764,7 @@ button.lt-btn.danger {
     setMinimized(false);
     panel.style.setProperty("display", "flex", "important");
     layoutPanel(panel);
+    mobileGuard.render();
     renderPanelData();
     syncRunButtons();
     updateAvatarCacheUi();
@@ -16824,6 +16831,7 @@ button.lt-btn.danger {
     state.presetBoostEnabled = false;
     presetEngine.stop();
     clearTokenizerCache();
+    mobileGuard.destroy();
     uninstallBlackBoxHooks();
     removeAllListenerShieldHooks();
     removeEventRegTracker();
@@ -16850,6 +16858,7 @@ button.lt-btn.danger {
         if (!state.cleaned && state.shieldRules.length > 0) ensureListenerShieldGuard();
       }, 2000);
     }
+    mobileGuard.boot();
     checkPreviousCrashOnBoot();
     if (state.blackboxEnabled) {
       if (!installBlackBoxHooks()) {
