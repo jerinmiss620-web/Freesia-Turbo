@@ -1,5 +1,4 @@
 // Run: node --test tests/fake-stream-display.test.mjs
-// The repository uses browser ESM without package.json "type": "module".
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -7,111 +6,186 @@ import { readFile } from "node:fs/promises";
 const source = await readFile(new URL("../modules/fake-stream-display.js", import.meta.url), "utf8");
 const { createFakeStreamDisplay } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
 
-function makeHarness(type = "normal") {
-  const listeners = new Map(), calls = [], chat = [{ mes: "..." }];
+function makeHarness(mode = "tt", type = "normal") {
+  const calls = [], chat = [{ mes: "...", swipe_id: 0 }];
+  const listeners = new Map();
   const eventSource = {
     on(event, cb) {
       if (!listeners.has(event)) listeners.set(event, new Set());
       listeners.get(event).add(cb);
       return () => listeners.get(event)?.delete(cb);
     },
-    emit(event) { for (const cb of listeners.get(event) || []) cb(); },
+    emit(event) { for (const cb of listeners.get(event) ?? []) cb(); },
     count(event) { return listeners.get(event)?.size ?? 0; },
   };
-  class Processor {
-    constructor() { this.messageId = 0; this.type = type; this.result = ""; this.continueMessage = ""; this.errorCount = 0; }
-    async onProgressStreaming(id, value, isFinal) {
-      // ST's native callback calls messageFormatting( before writing to the DOM.
-      calls.push({ id, value, isFinal });
-      chat[id].mes = value;
+  // Names and call shape intentionally correspond to TT v2.5.1 public source.
+  const chatSurface = { getMessageElement: id => id === 0 ? {} : null };
+  const writeStreamingMesText = (el, content, block, opts) => calls.push({ kind: "preview", text: block });
+  const messageFormatting = text => text;
+  const replaceTransientMesTextHtmlWithRuntimePolicy = (dom, html) => calls.push({ kind: "final", text: html });
+
+  class TTProcessor {
+    constructor() {
+      this.messageId = 0; this.type = type; this.result = ""; this.continueMessage = "";
+      this.messageDom = {}; this.isFinished = false; this.isStopped = false;
+      this.reasoningCount = 0; this.errorCount = 0; this.stoppedCount = 0;
+      this.writeMesText = (messageId, text) => {
+        const element = chatSurface.getMessageElement(messageId);
+        if (!element) return;
+        writeStreamingMesText(element, null, text, { fadeIn: false });
+      };
     }
+    async onProgressStreaming(messageId, text, isFinal) {
+      chat[messageId].mes = text;
+      this.reasoningCount++;
+      if (isFinal) {
+        replaceTransientMesTextHtmlWithRuntimePolicy(this.messageDom, messageFormatting(text));
+      } else {
+        this.writeMesText(messageId, text);
+      }
+    }
+    onStopStreaming() { this.isFinished = true; this.stoppedCount++; }
+    async onErrorStreaming() {
+      this.isStopped = true; this.errorCount++;
+      calls.push({ kind: "error-finalization", text: chat[this.messageId].mes });
+    }
+  }
+  class STProcessor {
+    constructor() {
+      this.messageId = 0; this.type = type; this.result = ""; this.continueMessage = "";
+      this.messageTextDom = { innerHTML: "" }; this.isFinished = false;
+      this.stoppedCount = 0; this.errorCount = 0;
+    }
+    async onProgressStreaming(messageId, text, isFinal) {
+      this.messageTextDom.innerHTML = messageFormatting(text);
+      chat[messageId].mes = text;
+      calls.push({ kind: "st", text, isFinal });
+    }
+    onStopStreaming() { this.isFinished = true; this.stoppedCount++; }
     onErrorStreaming() { this.errorCount++; }
   }
-  let current = null;
-  const ctx = { chat, eventSource, eventTypes: { STREAM_TOKEN_RECEIVED: "stream_token_received" },
-    get streamingProcessor() { return current; } };
-  const store = { value: false, get() { return this.value; }, set(key, next) { this.value = next; } };
-  const controller = createFakeStreamDisplay({ getContext: () => ctx, settingsStore: store });
-  const p = new Processor();
-  return { controller, p, ctx, chat, calls, eventSource, store, start() {
-    current = p;
-    eventSource.emit("stream_token_received");
-  }, setProcessor(proc) { current = proc; } };
+  const p = mode === "tt" ? new TTProcessor() : new STProcessor();
+  let processor = null;
+  const context = { chat, eventSource, eventTypes: { STREAM_TOKEN_RECEIVED: "stream_token_received" },
+    get streamingProcessor() { return processor; } };
+  const storage = { value: false, get() { return this.value; }, set(k, value) { this.value = value; } };
+  const controller = createFakeStreamDisplay({ getContext: () => context, settingsStore: storage });
+  return { p, calls, chat, controller, eventSource, context,
+    start() { processor = p; eventSource.emit("stream_token_received"); },
+    clear() { processor = null; },
+    setProcessor(value) { processor = value; },
+  };
 }
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
-test("disabled by default; native behavior untouched", async () => {
+test("default OFF; does not affect native TT preview", async () => {
   const h = makeHarness();
-  assert.equal(h.controller.snapshot().enabled, false);
-  h.controller.boot();
-  h.start();
+  h.controller.boot(); h.start();
   await h.p.onProgressStreaming(0, "native", false);
-  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls.filter(x => x.kind === "preview").length, 1);
 });
 
-test("streaming transport is untouched; intermediate formatting skipped, one final pass", async () => {
+test("TT v2.5.1: keeps canonical chat/reasoning updates, removes preview formatting only", async () => {
   const h = makeHarness();
   assert.equal(h.controller.setEnabled(true), true);
   h.start();
   assert.equal(h.controller.snapshot().active, true);
+  assert.match(h.controller.snapshot().reason, /TT/);
   h.p.result = "part";
-  await h.p.onProgressStreaming(0, "part");
+  await h.p.onProgressStreaming(0, "part", false);
   h.p.result = "complete";
-  await h.p.onProgressStreaming(0, "complete");
-  assert.equal(h.calls.length, 0);
-  assert.equal(h.p.result, "complete");
-  await h.p.onProgressStreaming(0, "complete", true);
-  assert.deepEqual(h.calls.map(x => x.value), ["complete"]);
+  await h.p.onProgressStreaming(0, "complete", false);
   assert.equal(h.chat[0].mes, "complete");
+  assert.equal(h.p.reasoningCount, 2);
+  assert.equal(h.calls.filter(x => x.kind === "preview").length, 0);
+  await h.p.onProgressStreaming(0, "complete", true);
+  assert.equal(h.calls.filter(x => x.kind === "final").length, 1);
   assert.equal(h.controller.snapshot().lastResult.skippedFrames, 2);
   assert.equal(h.controller.snapshot().lastResult.finalPasses, 1);
+  assert.equal(h.controller.snapshot().lastResult.mode, "tt");
   assert.equal(Object.hasOwn(h.p, "onProgressStreaming"), false);
+  assert.equal(Object.hasOwn(h.p, "writeMesText"), true);
 });
 
-test("native stop/final processing materializes buffered partial reply", async () => {
+test("TT: stop retains partial output and native stop remains synchronous", async () => {
   const h = makeHarness(); h.controller.setEnabled(true); h.start();
   h.p.result = "partial";
   await h.p.onProgressStreaming(0, "partial", false);
-  await h.p.onProgressStreaming(0, "partial", true);
-  assert.equal(h.chat[0].mes, "partial");
+  assert.equal(h.p.onStopStreaming(), undefined);
+  assert.equal(h.p.stoppedCount, 1);
+  await tick();
+  assert.equal(h.calls.filter(x => x.kind === "final").length, 1);
+  assert.equal(h.calls.find(x => x.kind === "final").text, "partial");
+  assert.equal(h.controller.snapshot().lastResult.state, "stopped");
 });
 
-test("abnormal network error unlocks natively and restores partial reply", async () => {
+test("TT: native async error finalization gets all buffered text", async () => {
   const h = makeHarness(); h.controller.setEnabled(true); h.start();
-  h.p.result = "partial";
-  await h.p.onProgressStreaming(0, "partial", false);
-  h.p.onErrorStreaming();
-  await Promise.resolve(); await Promise.resolve();
+  h.p.result = "par";
+  await h.p.onProgressStreaming(0, "par", false);
+  h.p.result = "partial-last-chunk";
+  await h.p.onErrorStreaming();
   assert.equal(h.p.errorCount, 1);
-  assert.equal(h.chat[0].mes, "partial");
-  assert.equal(h.controller.snapshot().lastResult.abnormalFlushes, 1);
+  assert.equal(h.calls.find(x => x.kind === "error-finalization").text, "partial-last-chunk");
+  assert.equal(h.controller.snapshot().lastResult.state, "error");
+  assert.equal(h.calls.filter(x => x.kind === "final").length, 1);
 });
 
-test("turning off mid-generation immediately restores native handler", async () => {
+test("TT: changing swipe during stop prevents delayed overwrite of a different swipe", async () => {
+  const h = makeHarness("tt", "swipe"); h.controller.setEnabled(true); h.start();
+  h.p.result = "old swipe";
+  await h.p.onProgressStreaming(0, "old swipe", false);
+  h.p.onStopStreaming();
+  h.chat[0].swipe_id = 1;
+  await tick();
+  assert.equal(h.calls.filter(x => x.kind === "final").length, 0);
+});
+
+test("TT: unsupported writer or existing third-party override falls back native", async () => {
+  const h = makeHarness(); h.p.writeMesText = () => h.calls.push({ kind: "other" });
+  h.controller.setEnabled(true); h.start();
+  assert.equal(h.controller.snapshot().active, false);
+  const x = makeHarness(); x.p.onProgressStreaming = async function otherExtension() {};
+  x.controller.setEnabled(true); x.start();
+  assert.equal(x.controller.snapshot().active, false);
+});
+
+test("ST: intermediate formatting suppressed, native finalization preserved", async () => {
+  const h = makeHarness("st"); h.controller.setEnabled(true); h.start();
+  h.p.result = "one"; await h.p.onProgressStreaming(0, "one", false);
+  h.p.result = "finished"; await h.p.onProgressStreaming(0, "finished", true);
+  assert.equal(h.calls.filter(x => x.kind === "st").length, 1);
+  assert.equal(h.chat[0].mes, "finished");
+  assert.equal(h.controller.snapshot().lastResult.mode, "st");
+});
+
+test("ST: stop path materializes received buffered content", async () => {
+  const h = makeHarness("st"); h.controller.setEnabled(true); h.start();
+  h.p.result = "partial"; await h.p.onProgressStreaming(0, "partial", false);
+  h.p.onStopStreaming(); await tick();
+  assert.equal(h.chat[0].mes, "partial");
+});
+
+test("TT: disabling mid-generation immediately restores writer and method hooks", async () => {
   const h = makeHarness(); h.controller.setEnabled(true); h.start();
   h.controller.setEnabled(false);
   assert.equal(h.controller.snapshot().active, false);
   await h.p.onProgressStreaming(0, "native again", false);
-  assert.equal(h.chat[0].mes, "native again");
+  assert.equal(h.calls.filter(x => x.kind === "preview").length, 1);
+  assert.equal(Object.hasOwn(h.p, "onProgressStreaming"), false);
   assert.equal(h.eventSource.count("stream_token_received"), 0);
 });
 
-test("pre-existing extension override and impersonation are not patched", () => {
-  const a = makeHarness(); a.p.onProgressStreaming = async function otherExtension() {};
-  a.controller.setEnabled(true); a.start();
-  assert.equal(a.controller.snapshot().active, false);
-  const b = makeHarness("impersonate");
-  b.controller.setEnabled(true); b.start();
-  assert.equal(b.controller.snapshot().active, false);
+test("does not intercept impersonation and rejects enabling halfway through a generation", () => {
+  const h = makeHarness("tt", "impersonate");
+  h.controller.setEnabled(true); h.start();
+  assert.equal(h.controller.snapshot().active, false);
+  const x = makeHarness();
+  x.setProcessor(x.p);
+  assert.equal(x.controller.setEnabled(true), false);
 });
 
-test("reject enabling mid-generation; no mutation", () => {
-  const h = makeHarness();
-  h.setProcessor(h.p);
-  assert.equal(h.controller.setEnabled(true), false);
-  assert.equal(h.controller.snapshot().enabled, false);
-});
-
-test("destroy detaches event handlers and restores native methods", () => {
+test("destroy detaches hooks and listeners without touching new owners", () => {
   const h = makeHarness(); h.controller.setEnabled(true); h.start();
   h.controller.destroy();
   assert.equal(h.eventSource.count("stream_token_received"), 0);
