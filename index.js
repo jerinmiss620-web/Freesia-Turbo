@@ -139,7 +139,7 @@ function syncSettingsDrawer() {
   if (fakeStatus) {
     const snap = fakeStream?.snapshot();
     const prior = snap?.lastResult;
-    fakeStatus.textContent = (snap?.reason || "尚未初始化") + (prior ? ` · 最近跳过 ${prior.skippedFrames} 次中间刷新，最终渲染 ${prior.finalPasses} 次` : "");
+    fakeStatus.textContent = (snap?.reason || "尚未初始化") + (prior ? ` · 正文跳过 ${prior.skippedFrames} 次 · 思考预览跳过 ${prior.skippedReasoningDom ?? 0} 次 · 最终正文渲染 ${prior.finalPasses} 次` : "");
   }
   const onCount = [
     st.avatar,
