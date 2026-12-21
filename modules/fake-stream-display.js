@@ -23,6 +23,9 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       else delete h.p.onErrorStreaming;
     }
     lastResult = { ...h.stats };
+    reason = h.stats.state === "completed" ? "本轮完成，等待下一次流式生成" :
+             h.stats.state === "error" ? "生成异常：已尝试显示接收的部分回复" :
+             "已恢复酒馆原生显示";
     notify();
   }
   function unbind() {
@@ -36,7 +39,7 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
     } catch (_) {}
   }
   function attach() {
-    if (!enabled || disposed) return;
+    if (!enabled || disposed || active) return;
     const ctx = context(), p = ctx?.streamingProcessor;
     if (!p || typeof p !== "object" || active?.p === p || seen.has(p)) return;
     seen.add(p);
