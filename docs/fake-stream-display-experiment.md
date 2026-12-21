@@ -1,32 +1,54 @@
-# 假流式显示 · 原生流式接收 + 最终一次渲染（实验）
+# 假流式显示 · TT 2.5.1 兼容实验
 
-**状态：独立实验分支，未发布 Stable / TT 实验渠道，默认关闭。** 基于 Freesia Turbo main 1.4.34。开发用原生 ST 的 `StreamingProcessor` 实现做过源码核对；尚未在 ST Windows、ST iPhone 或 TT 2.5.1 实机验证。
+**状态：PR #8（Draft），未合并，不影响 Stable 或 TT 实验渠道，默认关闭。**
+基于 Freesia Turbo main v1.4.34；已核对 TauriTavern **v2.5.1** 的 `src/script.js` 与 `src/scripts/reasoning.js`，尚无 ST/TT 实机验证。
 
-## 要实现什么
+## 核心机制
 
-- 保留 API 的 `stream: true`、SSE 接收、停止按钮、原生流式 token 事件、推理数据、工具调用和响应状态。
-- 只在 **能够识别原生实现时**，将 `StreamingProcessor.onProgressStreaming()` 的中途调用略过；正常完成、手动停止及工具调用的最终处理仍调用原生方法，执行正则/Markdown/消息 DOM 格式化。
-- 生成期间消息正文可以停留在原生「...」初始占位；不要误认请求没有发送。此实验并未新增逐字动画或频繁状态轮询。
-- 只挂钩当前 **实例**；不污染全局原型、不替换 `fetch` 或 SSE，不修改 TT/ST 核心源文件。禁用、扩展卸载时清理自己的钩子。
-- 正常完成计数 `skippedFrames` 只代表**跳过该原生方法的中间显示调用次数**，不等于免除所有正则调用或全站长任务。其他扩展的流式事件仍照常触发。
+保留 `stream:true` 网络传输，不接管 API、`fetch` 或 SSE。
+通过 `STREAM_TOKEN_RECEIVED` 检测当前 `streamingProcessor`。只对已识别且未被其他扩展接管的**当前实例**安装钩子。实例结束/关闭功能/销毁时恢复原生方法。
 
-## 兼容与限制
+### TT v2.5.1：兼容路径（本次新增）
 
-ST 已检查的 `public/script.js` 在流式循环中先接收 `text` 并发出 `STREAM_TOKEN_RECEIVED`，后限帧调用 `onProgressStreaming`。该方法内调用 `messageFormatting`，结尾正常执行 `onProgressStreaming(..., true)`。
+TT 2.5 已有分块增量渲染器，但 `onProgressStreaming()` 仍在中间调用 `this.writeMesText(messageId, processedText)`，其内部的 `createStreamingMessageFormatter()` 在文字增长时会重新执行对应正则。
 
-本实验要求处理器方法源码含 `messageFormatting(`、支持 `onErrorStreaming`、能访问消息实例且没有其他扩展的同名实例覆盖。识别失败时不接管，自动保持原生显示。TT 2.5.1 如与 ST 不同，**可能直接回退原生行为**；这不是 TT 已获支持的证据。
+因此采用**比 ST 更保守**的接入点：
+1. 仅把当前实例的 `writeMesText()` 替换为无 DOM 写入的轻量方法，中途不执行正文预览正则、Markdown 和 HTML 写入。
+2. **保留** TT 原生 `onProgressStreaming()` 在每次节流帧的 chat.mes、思考状态、swipe、计时和元数据更新。
+3. 完成/工具调用时依然执行原生 `onProgressStreaming(..., true)`，正常渲染完整内容，再走 TT `finishContent` 生命周期。
+4. 手动停止时恢复原生钩子、安排一次原生 final 回填，仍保持 `onStopStreaming()` 的同步返回语义；更换聊天或 swipe 后不再进行旧回复异步回写。
+5. 异常结束时先使用 TT 原生 final 方法补齐最后尚未提交的文本，然后调用 TT 原生 **异步** `onErrorStreaming()` 完成事件及 content finalization；不把异步处理误当作 ST 同步方法。
+6. 校验 TT 原生方法源码形状（`writeStreamingMesText`、`chatSurface.getMessageElement`、final policy）后才启用。未匹配直接回退原生渲染；不做“渲完再隐藏”的无效优化。
 
-由于推理框、第三方扩展监听及原生中间数据处理也可能依赖原方法，该方案目前**仅证明了可插桩且单元模拟路径可用**，尚不能确认复杂预设/TT 实机的功能兼容性。出于安全考虑，暂不发布正式版。
+### ST 兼容路径
 
-504 提醒：网络流式传输依旧，仍可能受上游或中间代理的空闲超时影响；这是前端显示优化，不能保证完全避免 504。灾难性回溯在最终完整正则运行时仍可能发生，正则盾不能因此被关闭。
+ST 没有 TT 的 `writeMesText` 接入点。对于可识别的 ST 原生方法，实验继续略过中间的 `onProgressStreaming`，最终统一调用原生方法。新增停止时部分回复回填与 chat/swipe 身份检查。
 
-## 手动验收步骤（各端分别）
+## **仍未解决的风险**
 
-1. 进入实验分支，打开「扩展 → Freesia Turbo · 加速侠」，确认「🧪 假流式显示（实验）」默认关闭。
-2. 先保持关闭，记录同预设/同卡的流式生成情况。结束后开启实验，重新生成近似长度回复。
-3. 确认网络仍持续流式接收（可查看网络请求或 token 事件），页面中间不反复渲染，最终内容/正则/Markdown 与关闭时一致。
-4. 分别执行「停止生成」、断网后部分回复恢复、继续生成、重新生成、切换 swipe、思考输出、工具调用、切换聊天。
-5. 检查计数 `skippedFrames > 0`、`finalPasses` 合理且停止/最终消息不丢失。关闭后再生成，原生流式显示恢复。
-6. 若显示「内部接口不匹配」，表示该平台不可接管；**不要改为事后隐藏 DOM**，那无法达到降低正则处理次数的目的。
+- **思考区不是正文。** TT 的 `ReasoningHandler.updateReasoning()` 仍可能逐帧运行 REASONING 正则，`updateDom()` 也可能格式化思考内容。此实验**目前只切断 TT 正文预览的重复计算**，不会消除思考区、TavernHelper 或其他扩展自己的流式渲染。不能把它宣传成彻底避免所有正则计算。
+- **最终一次完整正则可能卡死。** 病态 ReDoS、巨型 HTML/iframe、WebKit OOM 仍可能让 TT 闪退。本功能不替代加速侠正则盾或危险卡检测。
+- **多插件依赖。** 其他扩展若订阅每块 `STREAM_TOKEN_RECEIVED` 自行重渲，仍会继续执行；本实验不拦截或压制它们的事件。
+- **兼容风险。** TT 2.5.1 的方法不是公开稳定 API，TT 2.3/2.4/后续构建可能失配。安全回退即视为**未生效**，不是性能测试通过。
+- 停止/断线可能触发一次昂贵的最终渲染；在编辑、切卡和自动 swipe 等并发情况下，必须继续实机验证无旧文本回写。
+- API 超时依赖上游与代理实际发送数据；`stream: true` 不保证一定不会发生 504。
 
-自动化：`node --test tests/fake-stream-display.test.mjs`。自动化仅验证模拟接口，不代表 TT/ST 实机验收。
+## 源码核对和自动化
+
+- TT 标签 `v2.5.1`：`src/script.js` 的 `StreamingProcessor`、`createStreamingMesTextWriter()` 和 `ReasoningHandler`。
+- 已用 TT v2.5.1 原始源代码静态确认适配识别条件：正文写入、原生最终渲染、writer 内部调用、思考处理路径均存在。
+- 已执行 **11/11** 项 JavaScript 模拟单元用例（实际提交代码），包括 TT 原生状态保留、一次最终渲染、停止回填、异步 error、旧 swipe 隔离、降级回退、ST 原生回归、关闭及销毁恢复。**这是模拟测试，不等于 iPhone WebView 实机验证。**
+- 仓库附带 Node 用例：`node --test tests/fake-stream-display.test.mjs`；测试文件已提交，尚未在仓库 Node CI 中运行。
+
+## TT 2.5.1 实机验收矩阵
+
+仅在可恢复的测试数据/角色卡环境试用，不应先交给高频闪退用户。
+
+1. 开关 OFF 同卡/同预设录一次 60–120s 流式生成的正文 DOM 刷新次数、内存与长任务；ON 再对照。两轮都保持 `stream:true`。
+2. 确认状态为「TT 专用假流式生效」，且 `skippedFrames > 0`；若显示不兼容，就是原生模式，不能用于比较提速。
+3. 比对最终正则/Markdown/思考/多 swipe/HTML 卡内容与 OFF 完全一致。
+4. 逐项测**手动停止、网络错误、继续生成、重生成、自动 swipe、工具调用、切换聊天和前后台切换**。检查不丢字、不串楼、不丢 metadata。
+5. 对强制长思考模型单独测 reasoning 区耗时，区分**正文预览**与**思考正则**。如果剩余卡顿主要来自 reasoning，另立安全方案，不擅自跳过其状态处理。
+6. 如果有 TavernHelper `render.allow_streaming` 或其他逐 token 执行脚本，先记录其状态并按单一变量切换对比，避免把它们的重绘归因于 TT 本体。
+
+**发布门禁：** ST Windows、ST iPhone、TT 2.5.1 至少各一轮核心路径，以及一轮停止/断线；报告完整且无丢消息后才能考虑发布；目前 PR 必须保持 Draft。
