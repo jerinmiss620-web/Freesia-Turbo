@@ -22,6 +22,19 @@ function makeHarness(mode = "tt", type = "normal") {
   const chatSurface = { getMessageElement: id => id === 0 ? {} : null };
   const writeStreamingMesText = (el, content, block, opts) => calls.push({ kind: "preview", text: block });
   const messageFormatting = text => text;
+  const createStreamingMessageFormatter = () => text => [text];
+  class MockReasoningHandler {
+    constructor() { this.messageReasoningContentDom = {}; }
+    updateDom(messageId, { final = false } = {}) {
+      if (final) {
+        calls.push({ kind: "reasoning-final", messageId });
+      } else {
+        const format = createStreamingMessageFormatter();
+        this.messageReasoningContentDom.html = messageFormatting(format("reason")[0]);
+        calls.push({ kind: "reasoning-preview", messageId });
+      }
+    }
+  }
   const replaceTransientMesTextHtmlWithRuntimePolicy = (dom, html) => calls.push({ kind: "final", text: html });
 
   class TTProcessor {
@@ -29,6 +42,7 @@ function makeHarness(mode = "tt", type = "normal") {
       this.messageId = 0; this.type = type; this.result = ""; this.continueMessage = "";
       this.messageDom = {}; this.isFinished = false; this.isStopped = false;
       this.reasoningCount = 0; this.errorCount = 0; this.stoppedCount = 0;
+      this.reasoningHandler = new MockReasoningHandler();
       this.writeMesText = (messageId, text) => {
         const element = chatSurface.getMessageElement(messageId);
         if (!element) return;
@@ -38,6 +52,7 @@ function makeHarness(mode = "tt", type = "normal") {
     async onProgressStreaming(messageId, text, isFinal) {
       chat[messageId].mes = text;
       this.reasoningCount++;
+      this.reasoningHandler.updateDom(messageId, { final: Boolean(isFinal) });
       if (isFinal) {
         replaceTransientMesTextHtmlWithRuntimePolicy(this.messageDom, messageFormatting(text));
       } else {
@@ -98,13 +113,18 @@ test("TT v2.5.1: keeps canonical chat/reasoning updates, removes preview formatt
   assert.equal(h.chat[0].mes, "complete");
   assert.equal(h.p.reasoningCount, 2);
   assert.equal(h.calls.filter(x => x.kind === "preview").length, 0);
+  assert.equal(h.calls.filter(x => x.kind === "reasoning-preview").length, 0);
   await h.p.onProgressStreaming(0, "complete", true);
   assert.equal(h.calls.filter(x => x.kind === "final").length, 1);
   assert.equal(h.controller.snapshot().lastResult.skippedFrames, 2);
+  assert.equal(h.controller.snapshot().lastResult.skippedReasoningDom, 2);
+  assert.equal(h.controller.snapshot().lastResult.finalReasoningDom, 1);
+  assert.equal(h.calls.filter(x => x.kind === "reasoning-final").length, 1);
   assert.equal(h.controller.snapshot().lastResult.finalPasses, 1);
   assert.equal(h.controller.snapshot().lastResult.mode, "tt");
   assert.equal(Object.hasOwn(h.p, "onProgressStreaming"), false);
   assert.equal(Object.hasOwn(h.p, "writeMesText"), true);
+  assert.equal(Object.hasOwn(h.p.reasoningHandler, "updateDom"), false);
 });
 
 test("TT: stop retains partial output and native stop remains synchronous", async () => {
@@ -172,7 +192,9 @@ test("TT: disabling mid-generation immediately restores writer and method hooks"
   assert.equal(h.controller.snapshot().active, false);
   await h.p.onProgressStreaming(0, "native again", false);
   assert.equal(h.calls.filter(x => x.kind === "preview").length, 1);
+  assert.equal(h.calls.filter(x => x.kind === "reasoning-preview").length, 1);
   assert.equal(Object.hasOwn(h.p, "onProgressStreaming"), false);
+  assert.equal(Object.hasOwn(h.p.reasoningHandler, "updateDom"), false);
   assert.equal(h.eventSource.count("stream_token_received"), 0);
 });
 
