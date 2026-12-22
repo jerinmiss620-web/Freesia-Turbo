@@ -1,3 +1,5 @@
+import { startSurfaceProbe, surfaceReport } from "./surface-probe.js";
+
 // A bounded five-second trace. WebKit may lack both performance entry types.
 // Do not fetch scripts, collect message IDs, or force style/layout reads.
 const round = Math.round;
@@ -16,7 +18,7 @@ function largest(list, item, key, limit) {
   if (list.length > limit) list.pop();
 }
 
-export function startTailProbe(win, chat, part, zero, clock) {
+export function startTailProbe(win, chat, part, zero, clock, managedTT = false) {
   const result = part.diagnostic = {
     observer:"unavailable", tasks:[], gaps:[], queueSamples:0, maxTimerDelayMs:null,
     mutations:[], earlierRowsRemoved:0, earlierTextsReplaced:0, initialEarlierRows:0,
@@ -86,6 +88,7 @@ export function startTailProbe(win, chat, part, zero, clock) {
   }
   scheduled = at()+50;
   timer = win.setTimeout(tick,50);
+  const surface = managedTT ? startSurfaceProbe(win,chat,result,at) : null;
   return {
     visibility(){ sawHidden=true; },
     frame(from,to){
@@ -95,6 +98,7 @@ export function startTailProbe(win, chat, part, zero, clock) {
     batch(list, tail, created){
       if (!list.length) return;
       const t=at();
+      surface?.batch(list,t);
       if (t > 2000) return;
       if (list.some(m=>m.removedNodes?.length)) inspectRows(t);
       const row={atMs:t,changes:list.length,tail,addedFrames:created};
@@ -107,6 +111,7 @@ export function startTailProbe(win, chat, part, zero, clock) {
       else result.mutationsLimited=true;
     },
     stop(){
+      surface?.stop(part);
       win.clearTimeout(timer);
       if (observer) {
         try { receive(observer.takeRecords()); } catch {}
@@ -144,6 +149,7 @@ export function tailReport(h) {
       " · 正文节点替换 " + d.earlierTextsReplaced +
       (d.firstEarlierChangeAtMs!=null ? " · 首次观察 +" + d.firstEarlierChangeAtMs + " ms" : ""),
   ];
+  lines.push(...surfaceReport(d.surface));
   if (gap && first!=null && first>=gap.toMs)
     lines.push("最长收尾停顿结束后才观测到首个新 iframe 创建。");
   else if (gap && first!=null && first>=gap.fromMs)

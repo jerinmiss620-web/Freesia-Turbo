@@ -31,3 +31,39 @@ test("time-align a slow callback, a later iframe, removed floors, replaced bodie
   assert.match(tailReport({parts:{tail}}),/停顿结束后/);
   assert.ok(disconnected&&cleared);
 });
+
+test("locked console still allows TT row comparison and late remounts without confusing scroll with refresh",()=>{
+  const make=id=>({getAttribute:()=>String(id),classList:{contains:n=>n==="mes"}});
+  const a=make(10), b=make(11), chat={children:[a,b]};
+  const win={console:Object.freeze({info(){}}),setTimeout(){},clearTimeout(){}};
+  let now=0;
+  const tail={iframeTimeline:[{position:"last",kind:"helperMessage",absentAtMs:1138},
+    {position:"last",kind:"helperMessage"},{position:"earlier",kind:"helperMessage",absentAtMs:1200}]};
+  const probe=startTailProbe(win,chat,tail,0,()=>now,true);
+  const update=rows=>{
+    now+=800;chat.children=rows;
+    probe.batch([{type:"childList",target:chat}],false,0);
+  };
+  update([b,make(12)]);update([a,b]);update([]);update([make(10),b]);probe.stop();
+  const s=tail.diagnostic.surface;
+  assert.equal(s.signal,"unavailable");assert.equal(s.fullBatches,0);
+  assert.equal(s.replacements,1);assert.equal(s.repeated,0);
+  assert.equal(s.batches.at(-1).atMs,3200);
+  assert.equal(s.lastHelperAdded,2);assert.equal(s.lastHelperGone,1);
+  assert.match(tailReport({parts:{tail}}),/无法判断次数/);
+});
+
+test("non-managed runs never attach and TT summaries cap stored records and distinguish timing overlap",()=>{
+  const info=()=>{}, win={console:{info},setTimeout(){},clearTimeout(){}},chat={children:[]};
+  const plain={};startTailProbe(win,chat,plain,0,()=>100).stop();
+  assert.equal(win.console.info,info);assert.equal(plain.diagnostic.surface,undefined);
+  const tail={listeners:{rendered:[{index:4,origin:"unknown",atMs:75,syncMs:1,afterReturnMs:60}]},events:[{name:"received",atMs:5,listenersMs:20},{name:"rendered",atMs:70,listenersMs:85}]};
+  const probe=startTailProbe(win,chat,tail,0,()=>100,true);
+  for(let i=0;i<100;i++) win.console.info("Rendered bounded projection (5/56) in 0.036 seconds.");
+  probe.stop();
+  const s=tail.diagnostic.surface;
+  assert.equal(s.completed,100);assert.equal(s.renders.length,16);assert.ok(s.limited);
+  assert.deepEqual(s.renders[0].events,["rendered"]);
+  assert.deepEqual(s.renders[0].listenerWindows,[{event:"rendered",index:4,origin:"unknown",overlapMs:25}]);
+  assert.equal(win.console.info,info);
+});

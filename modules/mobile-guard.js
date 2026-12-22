@@ -255,7 +255,7 @@ export const mobileMarkup = `
   <div class="lt-sub-status">自检不会请求模型或修改设置。联动排查会开启假流式并适配酒馆加载、帧率和助手渲染。手动发一条消息，回复结束再等 5 秒。仅测试当前配置请选「测下一次生成」。</div>
   <label class="lt-switch-label" data-m="ownerLine"><input type="checkbox" data-m="owner">本次定位酒馆助手子脚本（打开角色前勾选）</label>
   <div class="lt-sub-status" data-m="ownerStatus"></div>
-  <div class="lt-sub-status" data-m="ttHint">TT 生成测试会临时跟踪 iframe 创建和收尾监听器，可能影响计时。</div>
+  <div class="lt-sub-status" data-m="ttHint">TT 生成测试会跟踪 iframe 和收尾监听器。虚拟化已接管时，收尾 5 秒内临时观察 console.info 中的 TT 刷新完成记录，不保存日志原文。测试可能影响计时。</div>
   <label class="lt-switch-label"><input type="checkbox" data-m="storage">本次测试统计存储读写（含已有写入包装，可能影响计时）</label>
   <div class="lt-sub-status" data-m="coverage"></div>
   <label class="lt-switch-label"><input type="checkbox" data-m="series">跟测接下来的 3 次生成（每次最多等待 15 分钟，不会自动发送）</label>
@@ -742,7 +742,8 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
       isTT(win) ? "TT 原生正则优先 · 加速侠正则盾关闭" : "";
     profile.refresh();
     el("config").textContent = describeSettings(settings(), isTT(win));
-    el("stream").textContent = el("series").checked ? "开始跟测" : "测下一次生成";
+    el("stream").textContent = el("series").checked ? "开始跟测" :
+      isTT(win) && managedChat(win) ? "测下一次生成 · ChatSurface" : "测下一次生成";
     el("fps").textContent = "当前 " + (fps.current() ?? "未知") + " FPS";
     el("target").options[0].textContent = "建议 · " + suggestCap(history) + " FPS";
     const backup = fps.saved();
@@ -833,7 +834,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
       tokens: 0, scrolls: 0, changes: 0, tailBatches: 0, resizes: 0, dispatchSamples: 0, dispatchMs: 0, maxDispatchMs: 0 };
     timeline?.flush();
     if (name === "tail") {
-      probe = tryRead(() => startTailProbe(win,chat,part,since,clock));
+      probe = tryRead(() => startTailProbe(win,chat,part,since,clock,run.tt && run.managed));
       part.first2s = { frames: 0, maxGap: 0, stalls: 0, tailBatches: 0, iframeRebuilds: 0, iframeLoads: 0 };
       part.events = [{ name: "ended", atMs: 0 }];
       if (lastChunk != null) part.lastChunkBeforeEndMs = Math.round(since - lastChunk);
@@ -928,6 +929,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     if (raf != null) win.cancelAnimationFrame(raf);
     if (observer) mutations(observer.takeRecords());
     if (run?.listenerCounts) run.listenerCounts.finish = listenerCounts(context());
+    timeline?.flush();
     probe?.stop();
     probe = null;
     timeline?.stop();

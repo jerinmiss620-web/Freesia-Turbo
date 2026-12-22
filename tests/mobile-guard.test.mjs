@@ -1115,3 +1115,65 @@ test("linked wait cancelled by chat switch and listener failures retain a usable
   assert.doesNotMatch(c.copied,/private/);
   g.destroy();f.clean();
 });
+
+test("TT managed single run aligns two projection completions with DOM reuse and the longest gap",async t=>{
+  const f=profileFixture(t),c=f.controls;
+  const row=(key,last=false)=>({getAttribute:n=>n==="mesid"?key:null,
+    classList:{contains:n=>n==="mes" || (last && n==="last_mes")}});
+  const rows=()=>[row("9876543"),row("9876544",true)];
+  f.chat.children=rows();
+  f.chat.getElementsByClassName=()=>f.chat.children;
+  f.chat.contains=n=>f.chat.children.includes(n);
+  let calls=0;
+  function info(){calls++;assert.equal(this,f.win.console);return 17}
+  f.win.console={info};
+  const g=f.open(),saved=JSON.stringify(f.render);
+  assert.match(c.stream.textContent,/ChatSurface/);
+  c.stream.onclick();
+  f.es.emit("generation_started","normal");f.es.emit("stream_token_received","private");
+  f.frame(10);assert.equal(f.win.console.info,info);
+  f.es.emit("generation_ended");
+  const update=children=>{
+    const removedNodes=f.chat.children;
+    f.chat.children=children;
+    f.observers.at(-1).cb([{type:"childList",target:f.chat,addedNodes:children,removedNodes}]);
+  };
+  f.frame(40);
+  f.win.console.info("unrelated private information");
+  f.win.console.info("Rendered bounded projection (2/56) in 0.262 seconds.","private");
+  f.win.console.info({toString(){assert.fail("must not stringify") }});
+  f.frame(262);
+  update(rows());
+  assert.equal(f.win.console.info("Rendered bounded projection (2/56) in 0.262 seconds."),17);
+  f.frame(200);update([...f.chat.children].reverse());
+  f.frame(60);update(rows());
+  f.win.console.info("Rendered bounded projection (2/56) in 0.060 seconds.");
+  f.tick(5000);
+  assert.equal(f.win.console.info,info);assert.equal(calls,5);
+  await c.lastTrace.onclick();
+  const data=JSON.parse(c.copied),s=data.samples[0].parts.tail.diagnostic.surface;
+  assert.equal(data.type,"trace");assert.equal(s.completed,2);
+  assert.equal(s.replacements,4);assert.equal(s.repeated,2);assert.equal(s.fullBatches,2);
+  assert.equal(s.lastReplacements,2);assert.equal(s.batches.length,2);
+  assert.equal(s.signal,"restored");assert.equal(s.renders[0].gapOverlapMs,262);
+  assert.equal(s.renders[1].gapOverlapMs,0);
+  assert.match(data.summary,/2 条 TT 刷新完成记录/);
+  assert.doesNotMatch(c.copied,/987654|private|Rendered bounded/);
+  assert.equal(JSON.stringify(f.render),saved);assert.equal(f.mock.snapshot().enabled,false);
+  g.destroy();f.clean();
+});
+
+test("TT leaves a later console wrapper intact and stops sampling on chat switch",t=>{
+  const f=profileFixture(t),g=f.open();let seen=0;
+  f.win.console={info(){seen++}};
+  f.controls.stream.onclick();f.es.emit("generation_started","normal");
+  f.es.emit("stream_token_received");f.es.emit("generation_ended");
+  const wrapped=f.win.console.info, later=(...args)=>wrapped(...args);
+  f.win.console.info=later;
+  f.es.emit("switch");
+  assert.equal(f.win.console.info,later);
+  later("Rendered bounded projection (2/56) in 0.010 seconds.");
+  const s=g.results()[0].parts.tail.diagnostic.surface;
+  assert.equal(s.signal,"displaced");assert.equal(s.completed,0);assert.equal(seen,1);
+  g.destroy();f.clean();
+});
