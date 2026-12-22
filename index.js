@@ -1,4 +1,5 @@
-// Freesia Turbo · 加速侠 (v1.4.34) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.44) — SillyTavern 原生第三方扩展入口
+import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -8,11 +9,13 @@ import { createDisabledExtensionsCleaner } from "./modules/disabled-extensions-c
 import { createCharacterPreflightController } from "./modules/character-card-preflight.js";
 import { CHANNELS, createExtensionUpdater } from "./modules/extension-updater.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
+import { createHiddenFloors } from "./modules/hidden-floors.js";
+import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.34";
+const VERSION = "1.4.44";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -81,6 +84,8 @@ let frontendBoosts = null;
 let extCleaner = null;
 let charPreflight = null;
 let extUpdater = null;
+let fakeStream = null;
+let hiddenFloors = null;
 
 // 当前扩展实例的入口生命周期。destroy 后，任何排队中的 UI 初始化任务都必须失效。
 let instanceDestroyed = false;
@@ -120,6 +125,8 @@ function syncSettingsDrawer() {
   setChk(".ft-d-vlist", st.vlist);
   setChk(".ft-d-preset", st.preset);
   setChk(".ft-d-regex", st.regex);
+  setChk(".ft-d-hidden", hiddenFloors?.enabled());
+  setChk(".ft-d-fakestream", fakeStream?.snapshot()?.enabled);
   setChk(".ft-d-uiboost", st.uiBoost);
   setChk(".ft-d-editor", st.editorPerf);
   setChk(".ft-d-lib-char", st.charPanelBoost);
@@ -128,16 +135,29 @@ function syncSettingsDrawer() {
   setChk(".ft-d-save-queue", st.saveQueue);
   setChk(".ft-d-bg-parallel", st.parallelBackgrounds);
   setChk(".ft-d-mvu-preload", st.mvuPreload);
+  setChk(".ft-d-sortable", st.sortableLeakCleanup);
   setChk(".ft-d-extclean", st.autoCleanDisabledExtensions);
   setChk(".ft-d-charpf", st.charPreflightAutoWarn);
   setChk(".ft-d-blackbox", st.blackbox);
 
+  const fakeStatus = drawer.querySelector(".ft-d-fakestream-status");
+  if (fakeStatus) {
+    const snap = fakeStream?.snapshot();
+    const prior = snap?.lastResult;
+    const linked = suite.tuneStatus();
+    drawer.querySelector(".ft-d-tune").disabled = !snap?.enabled;
+    drawer.querySelector(".ft-d-undo-tune").disabled = !!snap?.enabled || !linked.backup;
+    drawer.querySelector(".ft-d-tune-status").textContent = linked.message;
+    fakeStatus.textContent = (snap?.reason || "尚未初始化") + (prior ? ` · 正文跳过 ${prior.skippedFrames} 次 · 思考预览跳过 ${prior.skippedReasoningDom ?? 0} 次 · 正文收尾 ${prior.finalPasses} 次` : "");
+  }
   const onCount = [
     st.avatar,
     st.wi,
     st.vlist,
     st.preset,
     st.regex,
+    fakeStream?.snapshot()?.enabled,
+    hiddenFloors?.enabled(),
     st.uiBoost,
     st.editorPerf,
     st.charPanelBoost,
@@ -149,7 +169,7 @@ function syncSettingsDrawer() {
     const rxSnap = regexShield?.getUiSnapshot?.();
     const wasmTag = rxSnap?.wasmReady ? " · 🦀WASM就绪" : "";
     const bbTag = st.blackbox ? " · 🛫崩溃监测中" : "";
-    statusEl.textContent = `已启用 ${onCount}/10 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
+    statusEl.textContent = `已启用 ${onCount}/12 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
   }
 }
 
@@ -298,6 +318,7 @@ function mountExtensionsSettingsDrawer() {
       <div class="inline-drawer-content">
         <div class="ft-drawer-body">
           <div class="ft-drawer-status">加载中…</div>
+          ${profileMarkup(true)}
           <div class="ft-drawer-row">
             <span>更新渠道 · ${CHANNELS[CHANNEL]}</span>
             <button type="button" class="menu_button ft-d-switch-channel">切换到${CHANNELS[OTHER_CHANNEL]}</button>
@@ -321,6 +342,15 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="微任务直出缓存世界书读取接口，切换聊天/查看世界书更快"><input type="checkbox" class="ft-d-wi"><span>📚 世界书读取加速</span></label>
           <label class="checkbox_label" title="聊天 DOM 虚拟化：长聊天时只渲染当前屏幕附近的楼层，滑动不掉帧"><input type="checkbox" class="ft-d-vlist"><span>🧬 长聊天滑动提速</span></label>
           <label class="checkbox_label" title="大预设 Sortable 合批与渲染隔离：几百条预设切换、拖动不卡顿"><input type="checkbox" class="ft-d-preset"><span>🎛️ 大预设切换与拖动加速</span></label>
+          <label class="checkbox_label" title="保留网络流式，延迟正文预览，兼容时也延迟思考预览。当前 ST/TT 不兼容时自动保留原生行为。"><input type="checkbox" class="ft-d-fakestream"><span>假流式显示（默认关闭）</span></label>
+          <div class="ft-d-fakestream-status" role="status" style="font-size:.83em;opacity:.75;overflow-wrap:anywhere;padding-inline:5px;">尚未启用</div>
+          <div class="ft-drawer-status">开启联动加载 10 条、10 FPS 和助手深度 2，保留更低值。关闭助手流式与 Blob，忽略隐藏，仅折叠前端，跳过高亮。关掉假流式后可恢复。</div>
+          <div class="ft-drawer-row">
+            <button type="button" class="menu_button ft-d-tune">补齐联动设置</button>
+            <button type="button" class="menu_button ft-d-undo-tune">恢复联动前设置</button>
+          </div>
+          <div class="ft-d-tune-status" role="status"></div>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-hidden"><span>隐藏楼层按需展开</span></label>
           <label class="checkbox_label" title="正则防卡死与加速盾：拦截高危回溯正则并合并频繁开关"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死保护</span></label>
           <label class="checkbox_label" title="人设抽屉懒加载、最近聊天缓存与背景墙渲染隔离"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊流畅优化</span></label>
           <label class="checkbox_label" title="4千字输入框保换行防回流，≥32KB 代码框极速防冻"><input type="checkbox" class="ft-d-editor"><span>📝 大文本与粘贴防卡顿</span></label>
@@ -330,14 +360,16 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="设置保存串行队列：多扩展同时保存时防止互相覆盖丢配置"><input type="checkbox" class="ft-d-save-queue"><span>📦 设置保存防丢队列</span></label>
           <label class="checkbox_label" title="打开背景面板时并发预取文件夹列表"><input type="checkbox" class="ft-d-bg-parallel"><span>🚀 背景图库预加载</span></label>
           <label class="checkbox_label" title="空闲时只读预热 MVU 外链进 HTTP 缓存，不执行代码"><input type="checkbox" class="ft-d-mvu-preload"><span>🔥 MVU 框架提前预热</span></label>
+          <label class="checkbox_label" title="仅回收已脱离页面的柏宝箱预设拖拽列表"><input type="checkbox" class="ft-d-sortable"><span>柏宝箱离屏拖拽实例回收</span></label>
           <label class="checkbox_label" title="自动清理已卸载旧扩展遗留在 disabledExtensions 的残留记录"><input type="checkbox" class="ft-d-extclean"><span>🧹 自动清理已卸载旧扩展残留</span></label>
           <label class="checkbox_label" title="切换角色时检查源码线索，仅提示，不修改正则或脚本"><input type="checkbox" class="ft-d-charpf"><span>🔎 切换角色时自动静态体检</span></label>
-          <label class="checkbox_label" title="流式崩溃监测：极轻量记录异常前最后一个卡顿来源"><input type="checkbox" class="ft-d-blackbox"><span>🛫 崩溃记录监测（极轻量）</span></label>
+          <label class="checkbox_label" title="生成和收尾 5 秒内记录卡顿与中断线索"><input type="checkbox" class="ft-d-blackbox"><span>🛫 崩溃记录监测（极轻量）</span></label>
         </div>
       </div>
     </div>
   `;
   host.appendChild(wrap);
+  suite.bindProfile(wrap);
 
   wrap.querySelector(".ft-d-open-panel")?.addEventListener("click", () => suite?.openPanel());
   const updateBtn = wrap.querySelector(".ft-d-check-update");
@@ -462,7 +494,7 @@ function mountExtensionsSettingsDrawer() {
       action: "切换",
       targetLabel: "切换到" + CHANNELS[OTHER_CHANNEL] + "？",
       releaseNotes: { body: (CHANNEL === "main"
-        ? "TT 实验版提供脚本定位、存储读写统计等进阶测试，可能影响计时。"
+        ? "实验通道版本可能低于正式版。日常使用和 TT 一键适配均可留在正式版。"
         : "切回正式版后将不再加载实验功能。如果调整过流式帧率，请先恢复原值。") +
         "酒馆会在当前安装目录切换分支，以后跟随所选渠道更新。切换后请刷新页面。" },
       onConfirm: async () => {
@@ -492,6 +524,7 @@ function mountExtensionsSettingsDrawer() {
 
   // 零启动请求：仅在用户首次展开折叠面板时静默检查一次是否有新版本
   wrap.querySelector(".inline-drawer-toggle")?.addEventListener("click", () => {
+    suite?.refreshProfile(true);
     if (lazyCheckedOnce || !extUpdater) return;
     lazyCheckedOnce = true;
     const epoch = ++checkEpoch;
@@ -541,6 +574,16 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-vlist")?.addEventListener("change", (e) => suite?.setVListEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-preset")?.addEventListener("change", (e) => suite?.setPresetBoostEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-regex")?.addEventListener("change", (e) => regexShield?.setEnabled(e.currentTarget.checked));
+  wrap.querySelector(".ft-d-hidden")?.addEventListener("change", e => {
+    hiddenFloors?.setEnabled(e.currentTarget.checked);
+    syncSettingsDrawer();
+    suite?.refreshExperiments?.();
+  });
+  wrap.querySelector(".ft-d-fakestream")?.addEventListener("change", (e) => {
+    suite.tune(e.currentTarget.checked ? "on" : "off");
+  });
+  wrap.querySelector(".ft-d-tune").onclick = () => suite.tune("apply");
+  wrap.querySelector(".ft-d-undo-tune").onclick = () => suite.tune("restore");
   wrap.querySelector(".ft-d-uiboost")?.addEventListener("change", (e) => uiBoost?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-editor")?.addEventListener("change", (e) => editorPerf?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-lib-char")?.addEventListener("change", (e) => libraryBoost?.setPref("charPanelBoost", e.currentTarget.checked));
@@ -549,6 +592,7 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-save-queue")?.addEventListener("change", (e) => frontendBoosts?.setPref("saveQueue", e.currentTarget.checked));
   wrap.querySelector(".ft-d-bg-parallel")?.addEventListener("change", (e) => frontendBoosts?.setPref("parallelBackgrounds", e.currentTarget.checked));
   wrap.querySelector(".ft-d-mvu-preload")?.addEventListener("change", (e) => frontendBoosts?.setPref("mvuPreload", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-sortable")?.addEventListener("change", e => frontendBoosts?.setPref("sortableLeakCleanup", e.currentTarget.checked));
   wrap.querySelector(".ft-d-extclean")?.addEventListener("change", (e) => extCleaner?.setPref("autoCleanOnBoot", e.currentTarget.checked));
   wrap.querySelector(".ft-d-charpf")?.addEventListener("change", (e) => charPreflight?.setPref("autoWarnOnSwitch", e.currentTarget.checked));
   wrap.querySelector(".ft-d-blackbox")?.addEventListener("change", (e) => suite?.setBlackBoxEnabled(e.currentTarget.checked));
@@ -616,6 +660,8 @@ function destroyInstance() {
       console.warn("[Freesia Turbo] 子系统清理异常：", error);
     }
   };
+  cleanup(() => hiddenFloors?.destroy());
+  cleanup(() => fakeStream?.destroy());
   cleanup(() => charPreflight?.destroy());
   cleanup(() => extCleaner?.destroy());
   cleanup(() => frontendBoosts?.destroy());
@@ -647,6 +693,8 @@ async function main() {
   frontendBoosts = createFrontendBoosts({ settingsStore });
   extCleaner = createDisabledExtensionsCleaner({ settingsStore });
   extUpdater = createExtensionUpdater({ currentVersion: VERSION, channel: CHANNEL, moduleUrl: import.meta.url });
+  hiddenFloors = createHiddenFloors({ win: window, context: getSTContext, settingsStore });
+  fakeStream = createFakeStreamDisplay({ getContext: getSTContext, settingsStore, onStatusChange: syncSettingsDrawer });
   charPreflight = createCharacterPreflightController({
     settingsStore,
     getVListEnabled: () => Boolean(suite?.getSummaryState?.()?.vlist),
@@ -657,6 +705,7 @@ async function main() {
   });
 
   suite = createTurboSuite({
+    fakeStream, hiddenFloors,
     regexShield,
     uiBoost,
     editorPerf,
@@ -675,6 +724,8 @@ async function main() {
   editorPerf.boot();
   libraryBoost.boot();
   suite.boot();
+  fakeStream.boot();
+  hiddenFloors.boot();
   void regexShield.boot();
 
   const ctx = getSTContext();
@@ -685,6 +736,8 @@ async function main() {
     appReadyHandler = () => {
       if (instanceDestroyed) return;
       settingsStore.syncPendingToExtensionSettings();
+      fakeStream?.boot();
+      hiddenFloors?.boot();
       uiBoost?.ensureDeferredHooks?.({ silentFallback: false });
       mountUiWithRetry();
     };
@@ -704,6 +757,7 @@ async function main() {
 
   window.FreesiaTurbo = {
     version: VERSION,
+    fakeStream,
     open: () => instanceDestroyed ? false : suite?.openPanel(),
     close: () => instanceDestroyed ? false : suite?.closePanel(),
     toggle: () => instanceDestroyed ? false : suite?.togglePanel(),

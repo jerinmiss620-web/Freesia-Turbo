@@ -85,6 +85,19 @@ html.ft-chat-switch-burst #chat .mes_buttons * {
   font-size: 12.5px;
 }
 
+#freesia_turbo_drawer .ft-profile {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: .9em;
+  overflow-wrap: anywhere;
+}
+
+#freesia_turbo_drawer .ft-profile select {
+  width: auto;
+  max-width: 100%;
+}
+
 #freesia_turbo_drawer .ft-drawer-row {
   display: flex;
   align-items: center;
@@ -305,4 +318,25 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry:focus-within,
 html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
   content-visibility: visible !important;
   contain: none !important;
+}
+
+/* Hidden history only. Never hide the row, actions, or avatar's layout box. */
+#chat[data-ft-fold-active] .mes[data-ft-hidden-floor="folded"][is_system="true"] > .mes_block > :is(.mes_text,.mes_reasoning_details,.mes_media_wrapper,.mes_bias) {
+  display: none !important;
+}
+#chat[data-ft-fold-active] .mes[data-ft-hidden-floor="folded"][is_system="true"] > .mesAvatarWrapper .avatar,
+#chat[data-ft-fold-active] .mes[data-ft-hidden-floor="folded"][is_system="true"] > .avatar {
+  visibility: hidden !important;
+}
+#chat .ft-hidden-toggle {
+  display: none;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: .25em 0;
+}
+#chat[data-ft-fold-active] .mes[data-ft-hidden-floor][is_system="true"] > .mes_block > .ft-hidden-toggle {
+  display: inline-block;
 }

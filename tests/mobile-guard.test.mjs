@@ -1,3 +1,4 @@
+import { localRegistrationHint } from "../modules/mobile-timeline.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -34,8 +35,8 @@ function fixture(t) {
   const tick = n => t.mock.timers.tick(n);
   const frame = n => { tick(n); for (const cb of [...frames]) { frames.delete(cb); cb(); } };
   const controls = {};
-  const mount = (regexShield) => {
-    const guard = createMobileGuard({ win, regexShield, context, copy: async s => { controls.copied = s; }, close() {}, version: "test" });
+  const mount = (regexShield, fakeStream, hiddenFloors) => {
+    const guard = createMobileGuard({ win, fakeStream, hiddenFloors, regexShield, context, copy: async s => { controls.copied = s; }, close() {}, version: "test" });
     guard.boot();
     guard.mount({ querySelector: sel => controls[sel.split('"')[1]] ??= { options: [{}], style: {} } });
     return guard;
@@ -364,6 +365,32 @@ test("host and readable card animations counted independently", t => {
   assert.equal(result.iframeAnimations,2);
 });
 
+test("storage monitoring stays off while armed, stops on chat change and never records pending sample keys", t => {
+  const f = fixture(t);
+  class Storage extends Map {}
+  Storage.prototype.setItem=new Proxy(function(k,v){this.set(k,v);},{});
+  Storage.prototype.getItem=new Proxy(function(k){return this.get(k);},{});
+  Storage.prototype.removeItem=function(k){this.delete(k);};
+  const before=Storage.prototype.setItem;
+  f.win.Storage=Storage; f.win.localStorage=new Storage();
+  const g=f.mount();
+  g.start("stream"); f.es.emit("generation_started");
+  assert.equal(Storage.prototype.setItem,before);
+  f.controls.stop.onclick();
+  f.controls.storage.checked=true;
+  g.start("stream"); assert.equal(Storage.prototype.setItem,before);
+  f.es.emit("generation_started"); assert.notEqual(Storage.prototype.setItem,before);
+  f.es.emit("stream_token_received"); f.win.localStorage.setItem("private","secret");
+  f.tick(1600); f.es.emit("switch");
+  assert.equal(Storage.prototype.setItem,before);
+  assert.equal(g.results()[0].parts.stream.io.local.writes,1);
+  assert.doesNotMatch(JSON.stringify(g.results()),/secret|private/);
+  assert.equal(f.controls.storage.checked,false);
+  g.destroy(); f.clean();
+});
+
+// TT dispatches a copy and awaits each callback. The optional local integration
+// run uses the unmodified upstream emitter in place of this fixture.
 class SerialBus {
   events = {};
   on(k, fn) { (this.events[k] ??= []).push(fn); }
@@ -378,10 +405,275 @@ class SerialBus {
   }
 }
 
+test("TT serial dispatch separates sync, suspension and iframe stages without changing registrations", async t => {
+  const f = fixture(t), es = f.context().eventSource = new SerialBus();
+  f.win.__TAURITAVERN__ = {};
+  const k = "message_received", calls = [];
+  let frame;
+  f.doc.createElement = function (tag) {
+    assert.equal(this, f.doc);
+    f.tick(2);
+    return { tagName: tag.toUpperCase(), srcdoc:"private" };
+  };
+  const create = f.doc.createElement, emit = es.emit;
+  function a(id) {
+    calls.push([this === es,id,"a"]);
+    assert.equal(Object.hasOwn(es.events[k], "slice"),false);
+    es.removeListener(k, a);
+    f.tick(14);
+    return {then(done) { calls.push("await"); f.tick(207); done(); }};
+  }
+  function b(id) {
+    calls.push([this === es,id,"b"]);
+    frame = f.doc.createElement("iframe");
+    f.tick(11);
+    f.nodes.push(frame);
+    f.observers[0].cb([{type:"childList",target:f.chat,addedNodes:[frame]}]);
+  }
+  es.on(k, a); es.on(k, b);
+  const g = f.mount();
+  f.controls.detail.checked=true;f.controls.detail.onchange();g.start("stream");
+  assert.equal(f.doc.createElement, create);
+  await es.emit("generation_started"); await es.emit("stream_token_received");
+  assert.equal(es.emit, emit);
+  const ending = es.emit("generation_ended");
+  await es.emit(k, 7);
+  await ending;
+  f.frame(16);
+  await es.emit("character_message_rendered", 7);
+  f.tick(5000);
+  assert.deepEqual(calls,[[true,7,"a"],"await",[true,7,"b"]]);
+  assert.deepEqual(es.events[k],[b]);
+  assert.equal(es.emit,emit);
+  assert.equal(f.doc.createElement,create);
+  const [report] = g.results(), p = report.parts.tail;
+  assert.deepEqual(report.timeline.events,{received:"sampled", rendered:"sampled"});
+  assert.deepEqual(p.listeners.received.map(r=>[r.index,r.atMs,r.syncMs,r.afterReturnMs]),
+    [[1,0,14,207],[2,221,13,0]]);
+  assert.deepEqual(p.iframeTimeline, [{createdAtMs:221, createSyncMs:2, observedAtMs:234,
+    nextFrameAtMs:250, createdIn:{event:"received",index:2}}]);
+  assert.doesNotMatch(JSON.stringify(report),/private/);
+  g.destroy(); f.clean();
+});
+
+test("TT missing dispatch capabilities and aborted generation safely fall back", async t => {
+  const f = fixture(t), es = f.context().eventSource = new SerialBus();
+  f.win.__TAURITAVERN__ = {};
+  const g = f.mount(), create = f.doc.createElement;
+  f.controls.detail.checked=true;f.controls.detail.onchange();g.start("stream");
+  Object.preventExtensions(es.events.message_received);
+  await es.emit("generation_started"); await es.emit("stream_token_received");
+  await es.emit("generation_ended"); await es.emit("message_received");
+  await es.emit("switch");
+  assert.equal(g.results()[0].timeline.events.received,"unavailable");
+  assert.equal(g.results()[0].parts.tail.events[1].listenersMs,0);
+  assert.equal(f.doc.createElement,create);
+  g.destroy(); f.clean();
+});
+
+test("TT associates a cross-phase load with its own iframe, including parser-created nodes", async t => {
+  const f = fixture(t);
+  f.win.__TAURITAVERN__ = {};
+  const create = () => ({tagName:"IFRAME"});
+  f.doc.createElement = create;
+  const g = f.mount();
+  let load;
+  const original = f.chat.addEventListener;
+  f.chat.addEventListener = function (name, fn, options) {
+    if (name === "load") load = fn;
+    return original.call(this, name, fn, options);
+  };
+  f.controls.detail.checked=true;f.controls.detail.onchange();g.start("stream");
+  f.es.emit("generation_started");
+  f.es.emit("stream_token_received");
+  const frame = f.doc.createElement("iframe");
+  f.tick(10);
+  f.es.emit("generation_ended");
+  f.tick(20);
+  const parsed = {tagName:"IFRAME"};
+  f.nodes.push(parsed,frame);
+  f.observers[0].cb([{type:"childList",target:f.chat,addedNodes:[parsed,frame,frame]}]);
+  f.tick(4); load({target:frame});
+  f.frame(12);
+  f.tick(5); load({target:parsed});
+  const hooked = f.doc.createElement;
+  const later = f.doc.createElement = (...args) => hooked.apply(f.doc,args);
+  f.tick(5000);
+  const r = g.results()[0];
+  assert.deepEqual(r.parts.tail.iframeTimeline, [
+    {createdAtMs:null,observedAtMs:20,nextFrameAtMs:36,loadAtMs:41},
+    {createdAtMs:-10,createSyncMs:0,observedAtMs:20,nextFrameAtMs:36,loadAtMs:24},
+  ]);
+  assert.equal(r.parts.tail.iframeMoves,1);
+  assert.equal(r.timeline.displaced,true);
+  assert.equal(f.doc.createElement,later);
+  assert.deepEqual(f.doc.createElement("iframe"), create());
+  g.destroy(); f.clean();
+});
+
+test("write preview has no side effects and missing methods are not displayed as zero writes", t => {
+  const f = fixture(t), g = f.mount(), before = f.win.localStorage.setItem;
+  f.controls.storage.checked = true;
+  f.controls.storage.onchange();
+  assert.match(f.controls.coverage.textContent,/setItem\/put\/add/);
+  assert.equal(f.win.localStorage.setItem,before);
+  assert.equal(f.store.size,0);
+  g.start("read");
+  f.tick(20000);
+  assert.match(f.controls.recent.textContent,/写入未覆盖 setItem\/put\/add/);
+  assert.doesNotMatch(f.controls.recent.textContent,/写 0/);
+  g.destroy(); f.clean();
+});
+
+test("TT ChatSurface pre-bound render dispatch measures 401 ms between callbacks including frames", async t => {
+  const f = fixture(t), es = f.context().eventSource = new SerialBus();
+  f.win.__TAURITAVERN__ = {};
+  const emit = es.emit, send = es.emit.bind(es), key = "character_message_rendered";
+  const hits = [];
+  function render(id) {
+    hits.push(id);
+    f.tick(4);
+    return Promise.resolve().then(() => { f.frame(16); f.frame(204); f.tick(181); });
+  }
+  es.on(key,render);
+  Object.defineProperty(es,"emit",{value:emit,writable:false});
+  const g = f.mount();
+  f.controls.detail.checked=true;f.controls.detail.onchange();g.start("stream");
+  await send("generation_started"); await send("stream_token_received");
+  await send("generation_ended");
+  const inspectionCopy = es.events[key].slice();
+  await send(key, 8);
+  const second = es.events[key].slice();
+  assert.deepEqual(inspectionCopy,second);
+  assert.equal(inspectionCopy[1],render);
+  assert.equal(Object.hasOwn(es.events[key],"slice"),false);
+  assert.equal(es.emit,emit);
+  assert.deepEqual(hits,[8]);
+  f.tick(5000);
+  const r = g.results()[0], row = r.parts.tail.listeners.rendered[0];
+  assert.equal(r.timeline.events.rendered,"sampled");
+  assert.equal(row.syncMs,4);
+  assert.equal(row.afterReturnMs,401);
+  assert.equal(row.afterReturnFrames,2);
+  assert.equal(row.lastFrameAtMs,224);
+  assert.equal(Object.hasOwn(es.events.message_received,"slice"),false);
+  assert.deepEqual(es.events[key],[render]);
+  g.destroy(); f.clean();
+});
+
+test("WebKit registration hints require matching scheme and host without exposing raw paths", () => {
+  const location = { protocol:"tauri:", host:"localhost" };
+  const head = "wrapped@tauri://localhost/scripts/extensions/third-party/Freesia-Turbo/modules/turbo-suite.js:1:1\n";
+  const stack = "hook@tauri://localhost/scripts/extensions/third-party/js-slash-runner/chunk.js?x=secret:23:4";
+  assert.equal(localRegistrationHint(head + stack,location),"helper");
+  assert.equal(localRegistrationHint(head + stack.replace("js-slash-runner","secret"),location),"extension");
+  assert.equal(localRegistrationHint(head + stack.replace("tauri:", "other:"),location),"");
+  assert.equal(localRegistrationHint(head + stack.replace("localhost/", "localhost.evil/"),location),"");
+  assert.equal(localRegistrationHint(head + "hook@tauri://localhost/script.js:5:1",location),"host");
+});
+
+test("opt-in visual hold spans the tail, with fresh streams, chat switch and stop taking priority", t => {
+  const f = fixture(t), g = f.mount();
+  f.controls.visual.checked = true; f.controls.visual.onchange();
+  f.controls.extend.checked = true; f.controls.extend.onchange();
+  const begin = () => f.es.emit("stream_token_received");
+  const end = () => f.es.emit("generation_ended");
+  begin(); end(); f.tick(1999); assert.equal(f.styles.size,1);
+  f.tick(1); assert.equal(f.styles.size,0);
+  begin(); end(); f.tick(1500); begin(); f.tick(1000);
+  assert.equal(f.styles.size,1);
+  end(); f.es.emit("switch"); assert.equal(f.styles.size,0);
+  begin(); end(); f.es.emit("generation_stopped"); assert.equal(f.styles.size,0);
+  begin(); end(); f.controls.extend.checked=false; f.controls.extend.onchange();
+  assert.equal(f.styles.size,0);
+  g.destroy(); f.clean();
+});
+
+test("TT 8 second window links stream progress, text pause and iframe disappearance without payloads", async t => {
+  const f = fixture(t);
+  f.win.__TAURITAVERN__ = {};
+  const g = f.mount(), cb = () => f.observers[0].cb([{type:"characterData",target:{nodeType:1,closest:()=>true},addedNodes:[]}]);
+  f.controls.detail.checked=true;f.controls.detail.onchange();g.start("stream");
+  f.es.emit("generation_started");
+  const token = () => f.es.emit("stream_token_received","secret");
+  token(); cb();
+  f.frame(6000); token(); token();
+  f.frame(500); f.frame(1500); cb();
+  const iframe = { tagName:"IFRAME", id:"TH-message--secret--0", closest:()=>({classList:{contains:()=>false}}) };
+  f.nodes.push(iframe);
+  f.observers[0].cb([{type:"childList",target:f.chat,addedNodes:[iframe]}]);
+  f.frame(16);
+  f.nodes.pop();
+  f.observers[0].cb([{type:"childList",target:f.chat,addedNodes:[],removedNodes:[iframe]}]);
+  f.frame(30); f.frame(500); f.frame(1500); f.frame(500);
+  f.es.emit("generation_ended"); f.tick(5000);
+  const r = g.results()[0], s = r.parts.stream;
+  assert.equal(s.iframePeakObserved,1);
+  assert.equal(s.iframeLastObserved,0);
+  assert.equal(s.iframeTimeline[0].position,"earlier");
+  assert.equal(s.iframeTimeline[0].kind,"helperMessage");
+  assert.equal(s.iframeTimeline[0].absentAtMs,8046);
+  assert.deepEqual(s.iframeTimeline[0].progress,{chunks:3,batches:2,messageChars:6});
+  assert.equal(s.maxTextGapFromMs,0); assert.equal(s.maxTextGapToMs,8000);
+  assert.equal(s.chunksDuringTextGap,2);
+  assert.deepEqual(s.streamWindow.map(x=>x.atMs),[6000,6500,8000,8546,10046]);
+  assert.doesNotMatch(JSON.stringify(r),/secret/);
+  g.destroy(); f.clean();
+});
+
+test("TT opt-in identifies a newly bound script locally, preserves return/this and keeps exports anonymous", async t => {
+  const f=fixture(t), es=f.context().eventSource=new SerialBus();
+  f.win.__TAURITAVERN__ = {};
+  const g=f.mount(), key="message_received";
+  const frame={};
+  frame.frameElement={ownerDocument:f.doc,contentWindow:frame,id:"TH-script--private-name--private-id"};
+  let receiver, count=0;
+  const sentinel={stop(){}};
+  function register(event, callback) {
+    receiver = this;
+    es.on(event,(...args)=>callback(...args));
+    return sentinel;
+  }
+  const api = f.win.TavernHelper = {_bind:{_eventOn:register}};
+  f.controls.owner.checked=true; f.controls.owner.onchange();
+  const bound=api._bind._eventOn.bind(frame);
+  assert.notEqual(api._bind._eventOn, register);
+  assert.equal(bound(key,()=>{count++;return Promise.resolve().then(()=>f.tick(448));}),sentinel);
+  assert.equal(receiver,frame);
+  f.controls.detail.checked=true;f.controls.detail.onchange();g.start("stream");
+  await es.emit("generation_started"); await es.emit("stream_token_received");
+  await es.emit("generation_ended"); await es.emit(key,1); f.tick(5000);
+  const r=g.results()[0], row=r.parts.tail.listeners.received[0];
+  assert.equal(count,1); assert.equal(row.afterReturnMs,448);
+  assert.equal(row.origin,"helper"); assert.equal(row.scriptSlot,1);
+  assert.match(f.controls.recent.textContent,/private-name/);
+  assert.equal(api._bind._eventOn,register);
+  await f.controls.copy.onclick();
+  assert.doesNotMatch(f.controls.copied,/private|TH-script/);
+  assert.doesNotMatch(JSON.stringify([...f.store.values()]),/private|TH-script/);
+  assert.equal(bound(key,()=>{}),sentinel);
+  g.destroy(); f.clean();
+});
+
+test("helper registration opt-in expires and never overwrites a later wrapper", t => {
+  const f=fixture(t), es=f.context().eventSource=new SerialBus();
+  f.win.__TAURITAVERN__ = {};
+  const g=f.mount(), register=()=>{};
+  const api = f.win.TavernHelper = {_bind:{_eventOn:register,_eventOnce:register}};
+  f.controls.owner.checked=true; f.controls.owner.onchange();
+  const later=api._bind._eventOn=()=>{};
+  f.tick(900000);
+  assert.equal(api._bind._eventOn,later);
+  assert.equal(api._bind._eventOnce,register);
+  assert.equal(f.controls.owner.checked,false);
+  g.destroy(); f.clean();
+});
+
 test("TT snapshots listener deltas without removing third-party listeners or counting guard teardown",async t=>{
   const f=fixture(t), es=f.context().eventSource=new SerialBus();
   f.win.__TAURITAVERN__={};
   const g=f.mount(), extra=()=>{};
+  f.controls.detail.checked=true;
   g.start("stream");
   await es.emit("generation_started");
   await es.emit("stream_token_received");
@@ -396,6 +688,516 @@ test("TT snapshots listener deltas without removing third-party listeners or cou
   assert.deepEqual(es.events.stream_token_received,[extra]);
   assert.match(f.controls.recent.textContent,/监听器数量变化/);
   g.destroy(); f.clean();
+});
+
+test("TT compares actual DOM batches before the last chunk, isolates final writes and exports no chat ID", async t => {
+  const f = fixture(t);
+  f.win.__TAURITAVERN__ = {};
+  let enabled = false, restored = 0;
+  const g = f.mount(null, {measurePreview: () => () => {
+    restored++;
+    return enabled ? {mode:"deferred", requested:true, skipped:2, reasoningSkipped:1, chars:10} :
+      {mode:"native", requested:false, calls:2, syncMs:12, maxMs:8, chars:10};
+  }});
+  const run = () => {
+    g.start("stream"); f.es.emit("generation_started","normal"); f.frame(15);
+    const target = {nodeType:1, closest:key=>key === ".last_mes .mes_text"};
+    const m = {type:"childList", target, addedNodes:[], removedNodes:[]};
+    const write = () => f.observers.at(-1).cb([m,m]);
+    for (let i=0;i<3;i++) {
+      f.es.emit("stream_token_received","secret");
+      if (!enabled && i<2) write();
+      f.frame(20);
+    }
+    write(); f.es.emit("generation_ended"); write(); f.frame(16); f.tick(5000);
+  };
+  run(); enabled = true; run();
+  assert.equal(restored,2);
+  assert.match(f.controls.comparison.textContent,/末块前正文变动 2 → 0 批/);
+  assert.match(f.controls.comparison.textContent,/末块起至收尾结束 2 → 2 批/);
+  await f.controls.copy.onclick();
+  assert.ok(!f.controls.copied.includes("secret"));
+  assert.equal(JSON.parse(f.controls.copied).comparison, f.controls.comparison.textContent);
+  f.context().chatId = "elsewhere"; enabled = false; run();
+  assert.match(f.controls.comparison.textContent,/暂不对比/);
+  f.controls.clear.onclick(); assert.equal(f.controls.comparison.textContent,"");
+  g.destroy(); f.clean();
+});
+
+test("TT closes measurement exactly once on interruption", t => {
+  const f=fixture(t); f.win.__TAURITAVERN__={};
+  let closed=0;
+  const g=f.mount(null,{measurePreview:()=>()=>{closed++;return {mode:"unavailable"};}});
+  g.start("stream"); f.es.emit("generation_started","normal");
+  f.es.emit("stream_token_received"); f.es.emit("switch");
+  g.destroy(); f.clean(); assert.equal(closed,1);
+});
+
+test("ST generation comparison runs without TT and reports awaited progress separately",t=>{
+  const f=fixture(t);
+  let enabled=false;
+  const g=f.mount(null,{measurePreview:()=>()=>enabled?
+    {mode:"deferred",requested:true,scope:"st-progress",skipped:4,chars:20}:
+    {mode:"native",requested:false,scope:"st-progress",calls:4,elapsedMs:17,maxMs:5,chars:20}});
+  for(const value of [false,true]){
+    enabled=value;g.start("stream");f.es.emit("generation_started");
+    for(let i=0;i<5;i++){f.es.emit("stream_token_received");f.frame(17)}
+    f.es.emit("generation_ended");f.tick(5000);
+  }
+  assert.match(f.controls.comparison.textContent,/ST 中间进度 4 次，累计 17 ms/);
+  assert.doesNotMatch(f.controls.comparison.textContent,/undefined|NaN/);
+  g.destroy();f.clean();
+});
+
+test("20-second scroll comparison captures folded rows, longest gap and excludes chats that changed",async t=>{
+  const f=fixture(t);let enabled=false;
+  const g=f.mount(null,null,{enabled:()=>enabled,snapshot:()=>({enabled,mounted:16,folded:enabled?12:0})});
+  const run=()=>{
+    g.start("read");f.chat.dispatchEvent(new Event("scroll"));f.frame(enabled?30:280);f.tick(20000);
+  };
+  run();enabled=true;run();
+  assert.match(f.controls.readComparison.textContent,/12 个折叠楼层/);
+  assert.match(f.controls.readComparison.textContent,/280 → 30 ms/);
+  await f.controls.copy.onclick();assert.ok(!f.controls.copied.includes("secret"));
+  f.context().chatId="another";enabled=false;run();
+  assert.doesNotMatch(f.controls.readComparison.textContent,/最长帧间隔/);
+  g.destroy();f.clean();
+});
+
+function profileFixture(t) {
+  const f = fixture(t);
+  const render = f.context().extensionSettings.tavern_helper.render;
+  Object.assign(render, {enabled:true, allow_streaming:false, depth:2, depth_ignore_hidden:true,
+    collapse_code_block:"frontend_only", optimize_hljs:true, use_blob_url:false, unrelated:"private"});
+  f.prefs.chat_truncation = 10;
+  f.win.__TAURITAVERN__ = {api:{chatSurface:{isManagedOwnershipRequired:()=>true}}};
+  let enabled = false;
+  const fake = { snapshot:()=>({enabled}), setEnabled(value){enabled=value;return true;} };
+  const floors = {enabled:()=>false, snapshot:()=>({enabled:false,mounted:5,folded:0})};
+  return {...f, mock:fake, render, open:()=>f.mount(null,fake,floors)};
+}
+
+test("TT profile applies once, survives reload, restores only its own changes",t=>{
+  const f=profileFixture(t), c=f.controls, g=f.open();
+  assert.match(c.profilePreview.textContent,/TT.*可手选/);
+  assert.match(c.config.textContent,/已接管.*\n.*加载 10.*\n.*深度 2.*仅前端/);
+  const orig = JSON.stringify(f.render);
+  c.recommend.onclick();c.recommend.onclick();
+  assert.equal(c.fake.checked && c.visual.checked && c.extend.checked,true);
+  assert.equal(c.undoProfile.disabled,false);
+  assert.equal(f.prefs.streaming_fps,10);
+  assert.equal(f.prefs.chat_truncation,10);
+  assert.equal(JSON.stringify(f.render),orig);
+  g.destroy();f.clean();
+  const g2=f.open();
+  assert.equal(c.extend.checked,true);
+  c.undoProfile.onclick();
+  assert.equal(f.prefs.streaming_fps,30);
+  assert.equal(c.fake.checked || c.visual.checked || c.extend.checked,false);
+  assert.equal(c.undoProfile.disabled,true);
+  g2.destroy();f.clean();
+});
+
+test("TT profile leaves lower/manual FPS and existing switches alone",t=>{
+  const f=profileFixture(t), c=f.controls, g=f.open();
+  c.visual.checked=true;c.visual.onchange();
+  c.target.value="15";c.apply.onclick();
+  c.recommend.onclick();
+  assert.equal(f.prefs.streaming_fps,15);
+  c.undoProfile.onclick();
+  assert.equal(c.visual.checked,true);
+  c.restore.onclick();
+  assert.equal(f.prefs.streaming_fps,30);
+  c.recommend.onclick();
+  f.slider.value="5";f.prefs.streaming_fps=5;
+  c.undoProfile.onclick();c.recommend.onclick();
+  assert.equal(f.prefs.streaming_fps,5);
+  g.destroy();f.clean();
+});
+
+test("ST preserves model controls; helper streaming excludes fake only; generation, armed test and quota block changes",t=>{
+  const f=profileFixture(t), c=f.controls, g=f.open();
+  delete f.win.__TAURITAVERN__;g.render();assert.match(c.profilePreview.textContent,/^ST/);
+  c.recommend.onclick();
+  assert.equal(f.prefs.streaming_fps,30);
+  assert.equal(c.fake.checked,false);
+  assert.equal(c.visual.checked,true);
+  c.undoProfile.onclick();
+  f.win.__TAURITAVERN__={};f.render.allow_streaming=true;c.recommend.onclick();
+  assert.match(c.profilePreview.textContent,/跳过假流式/);
+  assert.equal(c.fake.checked,false);
+  assert.equal(c.visual.checked,true);
+  c.undoProfile.onclick();
+  f.render.allow_streaming=false;
+  f.doc.body.dataset.generating="true";c.recommend.onclick();
+  delete f.doc.body.dataset.generating;
+  g.start("stream");c.recommend.onclick();c.stop.onclick();
+  f.win.localStorage.setItem=()=>{throw Error("quota");};
+  c.recommend.onclick();assert.match(c.profileMessage.textContent,/无法备份/);
+  assert.equal(c.visual.checked || c.fake.checked,false);
+  assert.equal(f.prefs.streaming_fps,30);
+  g.destroy();f.clean();
+});
+
+test("surface presence alone does not imply ownership; settings redact unknown values",async t=>{
+  const f=profileFixture(t),g=f.open();
+  const api=f.win.__TAURITAVERN__.api.chatSurface;
+  api.isManagedOwnershipRequired=()=>false;g.render();
+  assert.match(f.controls.config.textContent,/当前关闭/);
+  api.isManagedOwnershipRequired=()=>{throw Error("unavailable")};
+  f.render.depth="private";f.render.collapse_code_block="private";
+  f.chat.getElementsByClassName=()=>({length:5});
+  f.nodes.push({tagName:"STYLE"});
+  g.start("read");assert.equal(g.activeTest().phase,"read");
+  f.frame(11);f.tick(20000);
+  const [r]=g.results();
+  assert.equal(r.settings.depth,null);
+  assert.equal(r.settings.managed,null);
+  assert.equal(r.mountedPeak,5);assert.equal(r.stylePeak,1);
+  assert.equal(g.activeTest(),null);
+  await f.controls.copy.onclick();assert.doesNotMatch(f.controls.copied,/private|secret/);
+  g.destroy();f.clean();
+});
+
+test("compare only depth in same chat, ignore mixed changes or in-test edits",t=>{
+  const f=profileFixture(t), g=f.open(), c=f.controls;
+  const read=(depth,edit)=>{
+    f.render.depth=depth;g.start("read");f.chat.dispatchEvent(new Event("scroll"));
+    f.frame(22);edit?.();f.tick(20000);
+  };
+  read(2);read(1);
+  assert.match(c.readComparison.textContent,/助手渲染深度 2 → 1/);
+  f.render.depth_ignore_hidden=false;read(2);
+  assert.doesNotMatch(c.readComparison.textContent,/最长帧间隔/);
+  read(1,()=>f.prefs.chat_truncation=5);
+  assert.equal(g.results()[0].settingsChanged,true);
+  assert.doesNotMatch(c.readComparison.textContent,/最长帧间隔/);
+  g.destroy();f.clean();
+});
+
+test("first 2s isolates early stalls, callbacks, text and added frames from 5s totals",async t=>{
+  const f=fixture(t),es=f.context().eventSource=new SerialBus();
+  f.win.__TAURITAVERN__={};
+  const g=f.mount();
+  f.controls.detail.checked=true;
+  es.on("message_received",()=>f.tick(286));
+  g.start("stream");await es.emit("generation_started");await es.emit("stream_token_received");
+  f.frame(17);await es.emit("generation_ended");f.frame(16);
+  await es.emit("message_received");f.frame(12);
+  const mutate=()=>f.observers[0].cb([{type:"childList",target:{nodeType:1,closest:()=>true},addedNodes:[{tagName:"IFRAME"}]}]);
+  mutate();
+  for(let i=0;i<108;i++) f.frame(16);
+  mutate();f.frame(800);f.tick(5000);
+  const {tail}=g.results()[0].parts;
+  assert.equal(tail.maxGap,800);
+  assert.equal(tail.first2s.maxGap,298);
+  assert.equal(tail.first2s.iframeRebuilds,1);
+  assert.equal(tail.first2s.tailBatches,1);
+  assert.equal(tail.iframeRebuilds,2);
+  assert.match(f.controls.recent.textContent,/收尾前 2 秒.*298 ms/);
+  assert.match(f.controls.recent.textContent,/仅时间相关.*接收#1同步 286ms/);
+  g.destroy();f.clean();
+});
+
+function liveHelper(f, {controlled = true} = {}) {
+  const persisted=f.context().extensionSettings.tavern_helper;
+  Object.assign(persisted.render,{enabled:true, depth:0,depth_ignore_hidden:false,collapse_code_block:"none",
+    use_blob_url:true,optimize_hljs:false,allow_streaming:true,use_cleanup_protector:true});
+  const settings=structuredClone(persisted);
+  let writes=0;
+  const helper={$id:"global_settings",settings,$patch(fn) {
+    fn({settings}); writes++;
+    if(controlled) queueMicrotask(()=>{persisted.render=structuredClone(settings.render);});
+  }};
+  const app={config:{globalProperties:{$pinia:{_s:new Map([["global_settings",helper]])}}}};
+  const get=f.doc.getElementById;
+  f.doc.getElementById=id=>id==="tavern_helper"?{__vue_app__:app}:get(id);
+  return {render:settings.render,persisted,writes:()=>writes};
+}
+
+function nativeLoad(f,n=100) {
+  f.prefs.chat_truncation=n;
+  const slider={value:String(n),min:"0",max:"1000",step:"5",dispatchEvent(event) {
+    assert.equal(event.type,"input");f.prefs.chat_truncation=Number(slider.value);
+  }};
+  const get=f.doc.getElementById;
+  f.doc.getElementById=id=>id==="chat_truncation"?slider:get(id);
+  return slider;
+}
+
+test("ST toggling applies one reactive helper batch, keeps controls for comparison, restores owned changes",async t=>{
+  const f=profileFixture(t);delete f.win.__TAURITAVERN__;
+  const h=liveHelper(f),slider=nativeLoad(f,0),g=f.open(),c=f.controls;
+  c.fake.checked=true;c.fake.onchange();
+  assert.equal(c.fake.checked,true);
+  assert.deepEqual(f.prefs,{streaming_fps:10,chat_truncation:10});
+  assert.equal(slider.value,"10");
+  assert.equal(h.writes(),1);
+  assert.deepEqual(h.render,{enabled:true,depth:2,depth_ignore_hidden:true,allow_streaming:false,
+    use_blob_url:false,collapse_code_block:"frontend_only",optimize_hljs:true,unrelated:"private",use_cleanup_protector:true});
+  await Promise.resolve();
+  assert.deepEqual(h.render,h.persisted.render);
+  assert.doesNotMatch(c.tuneStatus.textContent,/未确认/);
+  c.tune.onclick();assert.equal(h.writes(),1);
+  h.render.depth=1;
+  c.fake.checked=false;c.fake.onchange();
+  assert.equal(slider.value,"10");
+  c.undoTune.onclick();
+  assert.equal(h.render.depth,1);assert.equal(h.render.allow_streaming,true);
+  assert.equal(slider.value,"0");assert.equal(f.prefs.streaming_fps,30);
+  assert.equal(g.tuneStatus().backup,false);
+  await Promise.resolve();
+  g.destroy();f.clean();
+});
+
+test("TT parked settings save, global recommendation and rollback keep narrower limits",async t=>{
+  const f=profileFixture(t), h=liveHelper(f);
+  f.prefs.chat_truncation=100;
+  let saves=0;f.context().saveSettingsDebounced=()=>saves++;
+  h.render.depth=1;h.render.allow_streaming=false;
+  const g=f.open(),c=f.controls;
+  c.recommend.onclick();
+  assert.equal(c.fake.checked,true);
+  assert.equal(h.render.depth,1);assert.equal(h.render.depth_ignore_hidden,true);
+  assert.equal(f.prefs.chat_truncation,10);assert.equal(saves,1);
+  c.undoProfile.onclick();await Promise.resolve();
+  assert.equal(saves,2);assert.equal(f.prefs.chat_truncation,100);
+  assert.equal(f.prefs.streaming_fps,30);assert.equal(h.render.depth_ignore_hidden,false);
+  assert.equal(g.tuneStatus().backup,false);
+  g.destroy();f.clean();
+});
+
+test("TT linked controls preserve manual overrides and never turn on unsupported helper streaming",async t=>{
+  const f=profileFixture(t),h=liveHelper(f);
+  f.prefs.streaming_fps=5;f.slider.value="5";
+  const slider=nativeLoad(f,5),g=f.open();
+  g.tune("on");await Promise.resolve();
+  assert.equal(h.render.allow_streaming,false);assert.equal(slider.value,"5");
+  assert.equal(f.prefs.streaming_fps,5);
+  h.render.collapse_code_block="all";
+  g.tune("off");g.tune("restore");
+  assert.equal(h.render.allow_streaming,false);
+  assert.equal(h.render.collapse_code_block,"all");
+  assert.equal(h.render.depth,0);
+  assert.match(g.tuneStatus().message,/保持关闭/);
+  g.destroy();f.clean();
+});
+
+test("stale settings copies are not edited, and disabled rendering is not forced on",t=>{
+  const f=profileFixture(t),g=f.open(),copy=f.render;
+  copy.allow_streaming=true;
+  assert.equal(g.tune("on"),false);
+  assert.equal(f.mock.snapshot().enabled,false);
+  assert.equal(copy.allow_streaming,true);
+  const h=liveHelper(f);
+  h.render.enabled=false;
+  g.tune("on");assert.equal(h.writes(),0);assert.equal(h.render.enabled,false);
+  assert.equal(h.render.depth,0);assert.equal(f.mock.snapshot().enabled,true);
+  g.destroy();f.clean();
+});
+
+test("one click arms exactly one sample, captures tail diagnostics without exporting existing history",async t=>{
+  const f=profileFixture(t),h=liveHelper(f),g=f.open(),c=f.controls;
+  f.chat.getElementsByClassName=()=>[];
+  g.start("read");f.frame(30);f.tick(20000);
+  c.series.checked=true;
+  c.trace.onclick();await Promise.resolve();
+  assert.equal(h.render.depth,2);assert.equal(c.series.checked,false);
+  f.es.emit("generation_started","normal");
+  f.es.emit("stream_token_received","private");f.frame(20);
+  f.es.emit("generation_ended");f.frame(16);f.frame(262);f.tick(5000);
+  assert.equal(g.results().length,2);assert.equal(c.lastTrace.disabled,false);
+  await c.lastTrace.onclick();
+  const data=JSON.parse(c.copied);
+  assert.equal(data.samples.length,1);
+  assert.equal(data.samples[0].settings.depth,2);
+  assert.equal(data.samples[0].tuning.liveHelper,true);
+  const d=data.samples[0].parts.tail.diagnostic;
+  assert.equal(d.gaps[0].ms,262);
+  assert.ok(d.maxTimerDelayMs>=200);
+  assert.equal(d.observer,"unavailable");
+  assert.doesNotMatch(c.copied,/private|secret/);
+  g.destroy();f.clean();
+});
+
+test("no auto settings writes while testing, on quota errors, or when another extension owns the native slider",t=>{
+  const f=profileFixture(t),h=liveHelper(f),slider=nativeLoad(f),g=f.open();
+  h.render.allow_streaming=false;
+  g.start("read");assert.equal(g.tune("on"),false);f.controls.stop.onclick();
+  assert.equal(h.writes(),0);
+  slider.value="50";f.slider.disabled=true;
+  const old=f.win.localStorage.setItem;
+  f.win.localStorage.setItem=()=>{throw Error("quota")};
+  g.tune("on");assert.equal(h.writes(),0);
+  f.win.localStorage.setItem=old;
+  g.tune("apply");assert.equal(h.render.depth,2);
+  assert.equal(f.prefs.chat_truncation,100);assert.equal(slider.value,"50");
+  assert.equal(f.prefs.streaming_fps,30);
+  g.destroy();f.clean();
+});
+
+test("unconfirmed helper persistence is visible and repeated activation does not overwrite manual changes",async t=>{
+  const f=profileFixture(t),h=liveHelper(f,{controlled:false}),g=f.open();
+  g.tune("on");await Promise.resolve();
+  assert.match(g.tuneStatus().message,/助手保存未确认/);
+  h.render.depth=4;
+  g.tune("apply");
+  assert.equal(h.render.depth,4);
+  assert.match(g.tuneStatus().message,/保留手动改动/);
+  g.destroy();f.clean();
+});
+
+test("legacy-only history produces an explicit preflight without touching the chat or settings",async t=>{
+  const f=profileFixture(t), key="freesia-turbo-01-mobile-stable-v1-history";
+  const old=[{kind:"stream",at:1797911719880,version:"1.4.38",parts:{stream:{tokens:5806}}},
+    {kind:"read",version:"1.4.38",parts:{}},{kind:"read",version:"1.4.38",parts:{}}];
+  f.store.set(key,JSON.stringify(old));
+  const before=JSON.stringify([f.prefs,f.render]);
+  let disconnected=false;
+  f.win.MutationObserver=class {
+    observe(box){this.box=box}
+    takeRecords(){return this.box.added?[{}]:[]}
+    disconnect(){disconnected=true}
+  };
+  f.doc.createElement=()=>({appendChild(){this.added=true;}});
+  const g=f.open(), c=f.controls;
+  assert.equal(c.lastTrace.textContent,"免生成自检并复制");
+  assert.equal(c.copy.disabled,true);
+  assert.match(c.attempt.textContent,/已排除 3 条旧版/);
+  assert.equal(c.recent.textContent,"");
+  await c.lastTrace.onclick();
+  const data=JSON.parse(c.copied);
+  assert.equal(data.type,"preflight");
+  assert.equal(data.readiness.storageOK && data.readiness.observerOK && disconnected,true);
+  assert.equal(data.excludedOlder,3);assert.deepEqual(data.samples,[]);
+  assert.doesNotMatch(c.copied,/private|secret|5806/);
+  assert.equal(c.output.value,c.copied);assert.equal(c.output.hidden,false);
+  assert.equal(JSON.stringify([f.prefs,f.render]),before);
+  assert.equal(f.store.get(key),JSON.stringify(old));
+  assert.equal(f.store.size,1);
+  g.destroy();f.clean();
+});
+
+test("failed attempt supersedes previous trace, explains waiting and persists timeout across page reload",async t=>{
+  const f=profileFixture(t),g=f.open(),c=f.controls;
+  g.start("stream");f.es.emit("generation_started");f.es.emit("stream_token_received");
+  f.es.emit("generation_ended");f.tick(5000);
+  await c.lastTrace.onclick();assert.equal(JSON.parse(c.copied).type,"trace");
+  f.doc.body.dataset.generating="true";c.trace.onclick();
+  assert.equal(c.output.hidden,true);
+  await c.lastTrace.onclick();
+  assert.equal(JSON.parse(c.copied).attempt.reason,"generating");
+  delete f.doc.body.dataset.generating;
+  c.trace.onclick();f.tick(90000);
+  f.es.emit("generation_started","quiet");f.es.emit("generation_started","normal",{},true);
+  f.es.emit("stream_token_received","secret");
+  await c.lastTrace.onclick();
+  const waiting=JSON.parse(c.copied);
+  assert.equal(waiting.armed,true);assert.equal(waiting.attempt.waitSeconds,900);
+  assert.equal(waiting.attempt.unmatchedChunks,1);assert.equal(waiting.attempt.quiet,1);
+  assert.equal(waiting.attempt.dry,1);assert.deepEqual(waiting.samples,[]);
+  f.tick(810000);
+  assert.match(c.attempt.textContent,/等待超时/);
+  g.destroy();f.clean();
+  const next=f.open();
+  await c.lastTrace.onclick();
+  const result=JSON.parse(c.copied);
+  assert.equal(result.attempt.reason,"timeout");assert.deepEqual(result.samples,[]);
+  c.clear.onclick();await c.lastTrace.onclick();assert.equal(JSON.parse(c.copied).attempt,null);
+  next.destroy();f.clean();
+});
+
+test("linked wait cancelled by chat switch and listener failures retain a usable preflight",async t=>{
+  const f=profileFixture(t),g=f.open(),c=f.controls;
+  c.trace.onclick();f.es.emit("switch");await c.lastTrace.onclick();
+  assert.equal(JSON.parse(c.copied).attempt.reason,"changed");
+  f.es.makeFirst=()=>{throw Error("private internal error")};
+  c.trace.onclick();await c.lastTrace.onclick();
+  assert.equal(JSON.parse(c.copied).attempt.reason,"subscribe");
+  assert.doesNotMatch(c.copied,/private/);
+  g.destroy();f.clean();
+});
+
+test("TT managed single run aligns two projection completions with DOM reuse and the longest gap",async t=>{
+  const f=profileFixture(t),c=f.controls;
+  const row=(key,last=false)=>({getAttribute:n=>n==="mesid"?key:null,
+    classList:{contains:n=>n==="mes" || (last && n==="last_mes")}});
+  const rows=()=>[row("9876543"),row("9876544",true)];
+  f.chat.children=rows();
+  f.chat.getElementsByClassName=()=>f.chat.children;
+  f.chat.contains=n=>f.chat.children.includes(n);
+  let calls=0;
+  function info(){calls++;assert.equal(this,f.win.console);return 17}
+  f.win.console={info};
+  const g=f.open(),saved=JSON.stringify(f.render);
+  c.detail.checked=true;c.detail.onchange();assert.match(c.stream.textContent,/ChatSurface/);
+  c.stream.onclick();
+  f.es.emit("generation_started","normal");f.es.emit("stream_token_received","private");
+  f.frame(10);assert.equal(f.win.console.info,info);
+  f.es.emit("generation_ended");
+  const update=children=>{
+    const removedNodes=f.chat.children;
+    f.chat.children=children;
+    f.observers.at(-1).cb([{type:"childList",target:f.chat,addedNodes:children,removedNodes}]);
+  };
+  f.frame(40);
+  f.win.console.info("unrelated private information");
+  f.win.console.info("Rendered bounded projection (2/56) in 0.262 seconds.","private");
+  f.win.console.info({toString(){assert.fail("must not stringify") }});
+  f.frame(262);
+  update(rows());
+  assert.equal(f.win.console.info("Rendered bounded projection (2/56) in 0.262 seconds."),17);
+  f.frame(200);update([...f.chat.children].reverse());
+  f.frame(60);update(rows());
+  f.win.console.info("Rendered bounded projection (2/56) in 0.060 seconds.");
+  f.tick(5000);
+  assert.equal(f.win.console.info,info);assert.equal(calls,5);
+  await c.lastTrace.onclick();
+  const data=JSON.parse(c.copied),s=data.samples[0].parts.tail.diagnostic.surface;
+  assert.equal(data.type,"trace");assert.equal(s.completed,2);
+  assert.equal(s.replacements,4);assert.equal(s.repeated,2);assert.equal(s.fullBatches,2);
+  assert.equal(s.lastReplacements,2);assert.equal(s.batches.length,2);
+  assert.equal(s.signal,"restored");assert.equal(s.renders[0].gapOverlapMs,262);
+  assert.equal(s.renders[1].gapOverlapMs,0);
+  assert.match(data.summary,/2 条 TT 刷新完成记录/);
+  assert.doesNotMatch(c.copied,/987654|private|Rendered bounded/);
+  assert.equal(JSON.stringify(f.render),saved);assert.equal(f.mock.snapshot().enabled,false);
+  g.destroy();f.clean();
+});
+
+test("TT leaves a later console wrapper intact and stops sampling on chat switch",t=>{
+  const f=profileFixture(t),g=f.open();let seen=0;
+  f.win.console={info(){seen++}};
+  f.controls.detail.checked=true;f.controls.detail.onchange();f.controls.stream.onclick();f.es.emit("generation_started","normal");
+  f.es.emit("stream_token_received");f.es.emit("generation_ended");
+  const wrapped=f.win.console.info, later=(...args)=>wrapped(...args);
+  f.win.console.info=later;
+  f.es.emit("switch");
+  assert.equal(f.win.console.info,later);
+  later("Rendered bounded projection (2/56) in 0.010 seconds.");
+  const s=g.results()[0].parts.tail.diagnostic.surface;
+  assert.equal(s.signal,"displaced");assert.equal(s.completed,0);assert.equal(seen,1);
+  g.destroy();f.clean();
+});
+
+test("TLE fade comparison tracks actual class and rejects mixed settings or mid-run switches",async t=>{
+  const f=profileFixture(t),g=f.open(),c=f.controls;
+  let enabled=true;
+  f.chat.classList={contains:n=>enabled && n==="tle-chat-fade-active"};
+  const read=(v,gap,edit)=>{
+    enabled=v;g.start("read");f.chat.dispatchEvent(new Event("scroll"));
+    f.frame(gap);edit?.();f.tick(20000);
+  };
+  read(true,180);read(false,26);
+  assert.match(c.readComparison.textContent,/渐隐标记 开 → 关/);
+  assert.match(c.readComparison.textContent,/≥50 ms 间隔 1 → 0/);
+  await c.copy.onclick();
+  assert.deepEqual(JSON.parse(c.copied).samples.map(h=>h.fadeClass),[false,true]);
+  f.render.depth=1;read(true,90);
+  assert.doesNotMatch(c.readComparison.textContent,/最长帧间隔/);
+  read(false,25,()=>enabled=true);
+  assert.match(c.readComparison.textContent,/采样期间渐隐标记发生变化/);
+  g.destroy();f.clean();
 });
 
 test("TT stable sampling keeps host methods and existing listeners intact", async t => {
@@ -436,4 +1238,30 @@ test("stable has separate reports and visual preference but can restore the expe
   f.controls.clear.onclick();
   assert.ok(f.store.has(key + "history"));
   g.destroy(); f.clean();
+});
+
+test("stable TT recommendation reports native ownership and effective settings, with no test hooks by default",t=>{
+  const f=profileFixture(t),c=f.controls,g=f.open();
+  const info=()=>{}, create=f.doc.createElement;
+  f.win.console={info};
+  c.recommend.onclick();
+  assert.match(c.profilePreview.textContent,/已接管/);
+  assert.match(c.profilePreview.textContent,/假流式 开 · 加载 10 · 10 FPS · 助手深度 2/);
+  assert.equal(f.mock.snapshot().enabled,true);
+  assert.equal(f.observers.length,0);
+  c.stream.onclick();f.es.emit("generation_started","normal");f.es.emit("stream_token_received");
+  f.es.emit("generation_ended");assert.equal(f.win.console.info,info);assert.equal(f.doc.createElement,create);
+  f.tick(5000);const h=g.results()[0];
+  assert.equal(h.timeline,undefined);assert.equal(h.parts.tail.diagnostic.surface,undefined);
+  c.undoProfile.onclick();g.destroy();f.clean();
+});
+
+test("TT native virtualization off is explicitly reported without enabling it",t=>{
+  const f=profileFixture(t);
+  f.win.__TAURITAVERN__.api.chatSurface.isManagedOwnershipRequired=()=>false;
+  const g=f.open(),c=f.controls;
+  c.recommend.onclick();
+  assert.match(c.profilePreview.textContent,/请在 TT 设置中开启聊天 DOM 虚拟化并重载/);
+  assert.equal(managedChat(f.win),false);
+  c.undoProfile.onclick();g.destroy();f.clean();
 });
