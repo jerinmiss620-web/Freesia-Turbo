@@ -24,6 +24,7 @@ import {
   buildExecutionState,
   classifyScriptRisks,
 } from "./blackhole-risk-classifier.js";
+import { analysisPass } from "./static-analysis.js";
 import { inspectRegexEntriesList } from "./character-card-preflight.js";
 
 export {
@@ -449,7 +450,7 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
     }
   }
 
-  async function inspectSingleScript(item, stealthLoadedMarks, verifiedRecords, { resolveRemoteScripts = false, remoteCache = null } = {}) {
+  async function inspectSingleScript(item, stealthLoadedMarks, verifiedRecords, { resolveRemoteScripts = false, remoteCache = null, analysis } = {}) {
     const rawContent = String(item.content || "");
     const apparentChars = rawContent.length;
     const sourceSha256 = await computeSha256Hex(rawContent);
@@ -515,7 +516,13 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
       }
     }
 
-    const hotPathEvidence = verifyHotPathEvidence(targetText, { hostEnabled: Boolean(item.enabled) });
+    const hasSeparateParentDoc =
+      /\b(?:const|let|var)\s+(?:pd|parentDoc|hostDoc|topDoc|mainDoc|doc)\s*=\s*(?:WIN|host|hostWindow|window\.parent|window\.top|topWin)\.document\b/.test(
+        targetText
+      );
+
+    const { hotPathEvidence, moAnalysis, intervalAnalysis, backdropAnalysis, fontAnalysis,
+      rafAnalysis, renderResources } = await analysis.read(targetText, Boolean(item.enabled), hasSeparateParentDoc);
     const bundleInfo = inspectBundledInternals(targetText, hotPathEvidence);
     const modMarkMatch = rawContent.match(/^\/\*@bp-mod:([a-zA-Z0-9_-]+)\*\//);
     const isParentInvocableSubmodule = Boolean(
@@ -529,17 +536,6 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
       parentModMark: modMarkMatch ? modMarkMatch[1] : "",
       runtimeConfirmed: false,
     });
-
-    const hasSeparateParentDoc =
-      /\b(?:const|let|var)\s+(?:pd|parentDoc|hostDoc|topDoc|mainDoc|doc)\s*=\s*(?:WIN|host|hostWindow|window\.parent|window\.top|topWin)\.document\b/.test(
-        targetText
-      );
-
-    const moAnalysis = analyzeMutationObservers(targetText, { hasSeparateParentDoc });
-    const intervalAnalysis = analyzeSetIntervals(targetText);
-    const backdropAnalysis = analyzeBackdropFilters(targetText);
-    const fontAnalysis = analyzeExternalFonts(targetText);
-    const rafAnalysis = analyzeAnimationLoops(targetText);
 
     const isLikelyOnDemandTool = Boolean(
       (!hotPathEvidence.onHotChatPath || hotPathEvidence.allSubscriptionsGatedOnDemand) &&
@@ -559,6 +555,7 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
       backdropAnalysis,
       fontAnalysis,
       rafAnalysis,
+      renderResources,
       remoteLoaderInfo,
       hotPathEvidence,
       verification,
@@ -754,6 +751,16 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
       duplicateCount: sourceDuplicateCount,
     } = collectTavernHelperScriptTrees(scriptTrees);
     const flat = flattenScriptTree(rawTrees);
+    const initial = scriptTrees === null ? getSTContext() : null;
+    const characterId = initial?.characterId;
+    const chatId = initial?.chatId;
+    const checkContext = () => {
+      if (!initial) return;
+      const current = getSTContext();
+      if (current?.characterId !== characterId || current?.chatId !== chatId) {
+        throw new Error("已切换聊天，请在当前聊天重新扫描");
+      }
+    };
     const verifiedRecords = await loadVerifiedAssessments({ overrideRecords: verifiedAssessmentsOverride });
     const remoteCache = new Map();
 
@@ -767,15 +774,19 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
     }
 
     const scriptReports = [];
-    for (const item of flat) {
-      scriptReports.push(
-        await inspectSingleScript(item, stealthMarks, verifiedRecords, {
-          resolveRemoteScripts,
-          remoteCache,
-        })
-      );
+    const analysis = analysisPass(WIN);
+    try {
+      for (const item of flat) {
+        checkContext();
+        scriptReports.push(await inspectSingleScript(item, stealthMarks, verifiedRecords, {
+          resolveRemoteScripts, remoteCache, analysis,
+        }));
+      }
+    } finally {
+      analysis.close();
     }
 
+    checkContext();
     const folderMap = new Map();
     for (const r of scriptReports) {
       if (!folderMap.has(r.folder)) {

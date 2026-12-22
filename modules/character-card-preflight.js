@@ -12,10 +12,10 @@ import {
   analyzeExternalFonts,
   analyzeAnimationLoops,
   extractRemoteScriptUrls,
-  verifyHotPathEvidence,
   buildExecutionState,
   classifyScriptRisks,
 } from "./blackhole-risk-classifier.js";
+import { sourceCache, readSource, analysisPass } from "./static-analysis.js";
 import { helperStreaming, managedChat, isTT } from "./mobile-guard.js";
 import { analyzeRegexPatternReDoS } from "./regex-shield.js";
 
@@ -45,6 +45,8 @@ export function extractInlineScriptsText(html) {
   return chunks.join("\n;\n");
 }
 
+const regexCache = sourceCache(128, 1024 * 1024);
+
 /**
  * 静态体检单条正则（兼顾 findRegex 回溯风险 与 replaceString HTML/JS 渲染炸弹）。
  */
@@ -56,10 +58,14 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
   const name = String(entry.scriptName || `未命名正则#${index + 1}`).slice(0, 48);
   const findStr = String(entry.findRegex || "");
   const repStr = String(entry.replaceString || "");
+  const wideDepth = entry.maxDepth == null || entry.maxDepth === "" || Number(entry.maxDepth) >= 50;
+  const key = [findStr, repStr, disabled, promptOnly, runOnEdit, Boolean(entry.markdownOnly), wideDepth];
+  const previous = regexCache.get(key);
+  if (previous) return { ...previous, name, scope: scopeLabel };
   const redos = detectRegexPatternReDoS(findStr);
 
   if (disabled || promptOnly) {
-    return {
+    return regexCache.put(key, {
       scope: scopeLabel,
       name,
       disabled,
@@ -72,7 +78,7 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
       riskLevel: "none",
       reasons: [],
       tags: [],
-    };
+    });
   }
 
   const heavyTagMatch = repStr.match(HEAVY_REPLACE_TAG_RE);
@@ -103,7 +109,6 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
   let score = 0;
 
   const htmlTemplate = /<!doctype\s+html\b|<iframe\b|(?:```|~~~)\s*html\b/i.test(repStr);
-  const wideDepth = entry.maxDepth == null || entry.maxDepth === "" || Number(entry.maxDepth) >= 50;
   const broadHtml = Boolean(entry.markdownOnly && wideDepth && htmlTemplate);
   const openingMarker = /^(?:\/\^?)?【开场白】(?:\$?\/[gimu]*)?$/.test(findStr.trim());
   const renderLoads = [];
@@ -199,7 +204,7 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
         }
       : null;
 
-  return {
+  return regexCache.put(key, {
     scope: scopeLabel,
     name,
     disabled,
@@ -213,7 +218,7 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
     score,
     reasons,
     tags,
-  };
+  });
 }
 
 export function inspectRegexEntriesList(entries, scopeLabel = "角色卡自带") {
@@ -251,9 +256,17 @@ export function extractCharacterTavernHelperScripts(charObj) {
 }
 
 /**
- * 综合体检当前激活角色卡的配套正则、脚本与运行环境风险（纯只读，<5ms）。
+ * 综合体检当前激活角色卡的配套正则、脚本与运行环境风险（纯只读）。
  */
-export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, managed = false, tt = false, vListEnabled = false, regexShieldEnabled = false } = {}) {
+export function inspectCharacterCardBundle(ctx, options) {
+  const scan = cardScan(ctx, options);
+  let step = scan.next();
+  while (!step.done) step = scan.next(readSource(step.value));
+  return step.value;
+}
+
+// The public synchronous API and cancellable UI share the same report builder.
+function* cardScan(ctx, { resolvedRemoteMap = null, managed = false, tt = false, vListEnabled = false, regexShieldEnabled = false } = {}) {
   const chid = ctx?.characterId;
   const charObj = chid !== undefined && chid !== null ? ctx?.characters?.[chid] : null;
   if (!charObj) {
@@ -304,12 +317,7 @@ export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, mana
     }
 
     const combinedText = resolvedTexts.length > 0 ? `${rawContent}\n;\n${resolvedTexts.join("\n;\n")}` : rawContent;
-    const moAnalysis = analyzeMutationObservers(combinedText);
-    const intervalAnalysis = analyzeSetIntervals(combinedText);
-    const backdropAnalysis = analyzeBackdropFilters(combinedText);
-    const fontAnalysis = analyzeExternalFonts(combinedText);
-    const rafAnalysis = analyzeAnimationLoops(combinedText);
-    const hotPathEvidence = verifyHotPathEvidence(combinedText, { hostEnabled: true });
+    const analysis = yield combinedText;
     const executionState = buildExecutionState({
       hostEnabled: true,
       rawContent: combinedText,
@@ -323,18 +331,13 @@ export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, mana
       blackboxInfo: null,
       bundleInfo: null,
       executionState,
-      moAnalysis,
-      intervalAnalysis,
-      backdropAnalysis,
-      fontAnalysis,
-      rafAnalysis,
+      ...analysis,
       remoteLoaderInfo: {
         urls: remoteSpec.urls,
         hasCacheBusterQuery: remoteSpec.hasCacheBusterQuery,
         resolvedUrls,
         unresolvedUrls,
       },
-      hotPathEvidence,
       verification: null,
       isLikelyOnDemandTool: false,
     });
@@ -613,14 +616,51 @@ export function createCharacterPreflightController({
     DOC.body.appendChild(overlay);
   }
 
-  function scanCurrentCharacter({ showPopup = false, resolvedRemoteMap = null, respectDismissed = false } = {}) {
-    const ctx = getSTContext(WIN);
-    const report = inspectCharacterCardBundle(ctx, {
+  let pendingScan;
+
+  function scanOptions({ resolvedRemoteMap = null } = {}) {
+    return {
       resolvedRemoteMap,
       managed: managedChat(WIN), tt: isTT(WIN),
       vListEnabled: Boolean(getVListEnabled()),
       regexShieldEnabled: Boolean(getRegexShieldEnabled()),
-    });
+    };
+  }
+
+  function scanCurrentCharacter(options = {}) {
+    clearTimer();
+    return publish(inspectCharacterCardBundle(getSTContext(WIN), scanOptions(options)), options);
+  }
+
+  async function scanCurrentCharacterAsync(options = {}) {
+    clearTimer();
+    if (state.cleaned) return null;
+    const ctx = getSTContext(WIN);
+    const id = ctx?.characterId;
+    const card = ctx?.characters?.[id];
+    const controller = pendingScan = new AbortController();
+    const pass = analysisPass(WIN, controller.signal);
+    try {
+      const scan = cardScan(ctx, scanOptions(options));
+      let step = scan.next();
+      while (!step.done) {
+        const facts = await pass.read(step.value);
+        if (controller.signal.aborted) return null;
+        step = scan.next(facts);
+      }
+      const current = getSTContext(WIN);
+      if (state.cleaned || current?.characterId !== id || current?.characters?.[id] !== card) return null;
+      return publish(step.value, options);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      return null;
+    } finally {
+      pass.close();
+      if (pendingScan === controller) pendingScan = null;
+    }
+  }
+
+  function publish(report, { showPopup = false, respectDismissed = false }) {
     state.lastReport = report;
     notify();
 
@@ -636,6 +676,8 @@ export function createCharacterPreflightController({
   }
 
   function clearTimer() {
+    pendingScan?.abort();
+    pendingScan = null;
     if (state.timer !== null) {
       WIN.clearTimeout?.(state.timer);
       state.timer = null;
@@ -648,7 +690,8 @@ export function createCharacterPreflightController({
     state.timer = WIN.setTimeout(() => {
       state.timer = null;
       if (state.cleaned || !prefs.autoWarnOnSwitch) return;
-      scanCurrentCharacter({ showPopup: true, respectDismissed: true });
+      scanCurrentCharacterAsync({ showPopup: true, respectDismissed: true })
+        .catch(error => console.warn("[Freesia Turbo] 角色卡预检未完成", error));
     }, 260);
   }
 
@@ -660,8 +703,9 @@ export function createCharacterPreflightController({
     if (!es || typeof es.on !== "function") return;
     const ev = et.CHAT_CHANGED || "chat_id_changed";
     const onChatChanged = () => {
-      if (state.cleaned || !prefs.autoWarnOnSwitch) return;
-      scheduleSwitchScan();
+      clearTimer();
+      closePopup();
+      if (prefs.autoWarnOnSwitch) scheduleSwitchScan();
     };
     const unsub = es.on(ev, onChatChanged);
     state.stEventUnsubs.push([ev, onChatChanged, unsub]);
@@ -735,6 +779,7 @@ export function createCharacterPreflightController({
     prefs,
     setPref,
     scanCurrentCharacter,
+    scanCurrentCharacterAsync,
     showPreflightModal,
     closePopup,
     getUiSnapshot,

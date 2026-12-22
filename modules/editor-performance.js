@@ -199,7 +199,7 @@ export function createEditorPerformance({ onStatusChange } = {}) {
     } catch (_) {}
   }
 
-  function restore(element) {
+  function restore(element, rebind = true) {
     const original = owned.get(element);
     if (!original) return;
     if (original.nowrapApplied) {
@@ -213,11 +213,17 @@ export function createEditorPerformance({ onStatusChange } = {}) {
       else element.setAttribute(key, original.attributes[key]);
     }
     owned.delete(element);
+    if (rebind) watchEditorRemoval();
     if (element.id === 'send_textarea') syncChatBar();
     emitChange();
   }
 
   function prepare(element, length = element?.value?.length) {
+    if (!active) return;
+    if (element?.isConnected === false) {
+      restore(element);
+      return;
+    }
     const spec = classifyElementMode(element);
     if (!spec) return;
     const len = typeof length === 'number' ? length : (element.value?.length || 0);
@@ -239,6 +245,7 @@ export function createEditorPerformance({ onStatusChange } = {}) {
         userWrapOverride: null,
       };
       owned.set(element, meta);
+      watchEditorRemoval();
       for (const [key, value] of Object.entries(spec.attributes)) element.setAttribute(key, value);
       element.classList.add(spec.className);
       protectedTotal += 1;
@@ -263,26 +270,29 @@ export function createEditorPerformance({ onStatusChange } = {}) {
     emitChange();
   }
 
-  function scan(node) {
-    if (!(node instanceof Element)) return;
-    if (node.id === CHAT_BAR_ID || node.closest?.(`#${CHAT_BAR_ID}`)) return;
-    // 聊天流式期间 #chat 频繁变动：仅 O(1) 检查 .edit_textarea 本身，绝不对 #chat 全树 querySelectorAll
-    if (node.closest('#chat')) {
-      if (node instanceof HTMLTextAreaElement && node.matches(CHAT_SELECTOR)) {
-        prepare(node);
-      } else if (node.classList?.contains('mes_edit') || node.querySelector?.('textarea.edit_textarea')) {
-        const editBox = node.querySelector('textarea.edit_textarea');
-        if (editBox) prepare(editBox);
+  // Watch only direct ancestors of protected editors. Chat insertions never
+  // trigger descendant queries. Rebind after a move without retaining old paths.
+  function watchEditorRemoval() {
+    if (!active) return;
+    observer?.disconnect();
+    // A second input can arrive before the first removal notification is delivered.
+    for (const element of [...owned.keys()]) {
+      if (!element.isConnected || !classifyElementMode(element)) restore(element, false);
+    }
+    if (!owned.size) return;
+    observer ??= new MutationObserver((records) => {
+      if (!active || !records.some(record => record.removedNodes.length)) return;
+      watchEditorRemoval();
+    });
+    for (const el of owned.keys()) {
+      for (let parent = el.parentNode; parent; parent = parent.parentNode) {
+        observer.observe(parent, { childList: true });
       }
-      return;
     }
-    if (node instanceof HTMLTextAreaElement) {
-      prepare(node);
-      return;
-    }
-    const sendEl = node.querySelector?.('textarea#send_textarea');
-    if (sendEl) prepare(sendEl);
-    for (const element of node.querySelectorAll(CODE_SELECTOR)) prepare(element);
+  }
+
+  function scan(node) {
+    for (const el of node.querySelectorAll(`${CHAT_SELECTOR},${CODE_SELECTOR}`)) prepare(el);
   }
 
   function isAutocompletePopupOpen() {
@@ -625,14 +635,10 @@ export function createEditorPerformance({ onStatusChange } = {}) {
 
       bindMessageSentWatcher();
 
-      observer = new MutationObserver((records) => {
-        for (const record of records) {
-          if (record.target instanceof HTMLTextAreaElement) prepare(record.target);
-          for (const node of record.addedNodes) scan(node);
-        }
-        for (const element of Array.from(owned.keys())) if (!element.isConnected) restore(element);
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
+      // Dynamically mounted editors are prepared by delegated focus/input/paste.
+      document.addEventListener('toggle', ({target}) => {
+        if (target?.open && target.matches?.('dialog.popup')) scan(target);
+      }, options);
       scan(document.body);
       signal?.addEventListener('abort', stop, { once: true });
       emitChange();

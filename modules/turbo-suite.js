@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.47)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.48)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
 import { createMobileGuard, mobileMarkup, mobileBoostMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
@@ -197,6 +197,12 @@ export function formatSingleScriptBlackholeMarkdown(s, meta = {}) {
   return lines.join("\n");
 }
 
+// Keep one lazy snapshot per pass, including when no scripts are installed.
+export function listenerIndexForScan(build) {
+  let index;
+  return () => (index ??= build());
+}
+
 export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
@@ -220,7 +226,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.47";
+  const VERSION = "1.4.48";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -1325,6 +1331,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
 
   function updateAvatarCacheUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
     if (!root) return;
 
@@ -1376,6 +1383,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
 
   function updateWiCacheUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
     if (!root) return;
 
@@ -2745,6 +2753,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
 
   function updateVListUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
     if (!root) return;
 
@@ -4136,6 +4145,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
 
   function updateUiBoostUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
     if (!root || !uiBoost) return;
     const snap = uiBoost.getUiSnapshot();
@@ -4169,6 +4179,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
 
   function updateEditorPerfUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
     if (!root || !editorPerf) return;
     const snap = editorPerf.getUiSnapshot();
@@ -4195,6 +4206,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
 
   function updateRegexShieldUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
     if (!root || !regexShield) return;
 
@@ -4316,6 +4328,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
 
   function updatePresetBoostUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
     if (!root) return;
 
@@ -5911,7 +5924,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
     return false;
   }
 
-  function identifyListenerFunction(fn, idx) {
+  function identifyListenerFunction(fn, idx, readIndex = getActiveScriptSearchIndex) {
     const realFn = getUnwrappedListener(fn);
     const fnName = String(realFn?.name || "").trim();
     const isAnon = !fnName || fnName === "anonymous" || fnName === "bound ";
@@ -5936,7 +5949,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
     const regMeta = state.regMetaByFn.get(realFn) || null;
     const treeHit =
       normSrcPre.length >= 14 && !/\{\s*\[native code\]\s*\}/.test(src)
-        ? blackholeRadar.matchCallbackToScriptIndex(normSrcPre, getActiveScriptSearchIndex())
+        ? blackholeRadar.matchCallbackToScriptIndex(normSrcPre, readIndex())
         : null;
 
     const cleanSyncPath = syncSource?.sourcePath && !VENDOR_SKIP_RE.test(syncSource.sourcePath) ? syncSource.sourcePath : "";
@@ -7300,6 +7313,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
 
   function updateLiveTleUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "tle")) return;
     const root = panel?.__tiRoot;
     if (!root) return;
 
@@ -11871,6 +11885,7 @@ button.lt-btn.danger {
 
   function renderAuditBox() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "tle")) return;
     const root = panel?.__tiRoot;
     if (!root) return;
 
@@ -12142,6 +12157,7 @@ button.lt-btn.danger {
     const eventsObj = es?.events || es?._events || {};
     const streamListeners = {};
     let totalStreamListeners = 0;
+    const readIndex = listenerIndexForScan(getActiveScriptSearchIndex);
 
     for (const evName of streamEvents) {
       const bucket = eventsObj[evName];
@@ -12151,7 +12167,7 @@ button.lt-btn.danger {
         const fn = bucket[i];
         if (typeof fn !== "function" || isOwnScriptListener(fn)) continue;
         if (bbEngine.subList.some((s) => s[1] === fn)) continue;
-        const meta = identifyListenerFunction(fn, i);
+        const meta = identifyListenerFunction(fn, i, readIndex);
         owners.push(formatOwnerLabel(meta));
       }
       if (owners.length > 0) {
@@ -12938,7 +12954,7 @@ button.lt-btn.danger {
       `- JS 堆内存：开始 ${c.heapStartMB ?? "N/A"} MB → 峰值 ${c.heapPeakMB ?? "N/A"} MB → 最后 ${c.heapLastMB ?? "N/A"} MB${c.memDelta !== null ? ` (${c.memDelta >= 0 ? "+" : ""}${c.memDelta} MB)` : ""}`,
       `- 楼层与高频重建：总楼层 ${c.totalFloors ?? "-"} · 实装 ${c.mountedMesLast ?? "-"} 楼 · iframe ${c.iframeCount ?? 0} 个（新增 ${c.iframeRebuilds ?? 0} 个、移动 ${c.iframeMoves ?? "-"} 次、来源变更 ${c.iframeWrites ?? "-"} 次、加载 ${c.iframeLoads ?? "-"} 次、重复加载 ${c.repeatLoads ?? "-"} 次）· style 重建 ${c.styleRebuilds ?? 0} 次 · DOM 变动 ${c.domMutations ?? 0} 次`,
       `- 前台主线程冻结：单帧最长 ${fmtShort(c.maxFrameGapMs)} · ≥250ms 冻结 ${c.freezeCount ?? 0} 次（后台节流样本 ${c.bgThrottleSamples ?? 0} 次，已排除）`,
-      `- 探针自身开销：RAF ${c.probeMetrics?.rafFrames ?? "unavailable"}帧/${c.probeMetrics?.rafCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.rafCallbackMaxMs ?? "unavailable"}ms) · MO ${c.probeMetrics?.moCallbacks ?? "unavailable"}次/${c.probeMetrics?.moCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.moCallbackMaxMs ?? "unavailable"}ms) · 心跳 ${c.probeMetrics?.pulseFlushes ?? "unavailable"}次/${c.probeMetrics?.pulseFlushTotalMs ?? "unavailable"}ms`,
+      `- 探针自身开销：启动扫描 ${typeof c.probeMetrics?.startScanMs === "number" ? fmtShort(c.probeMetrics.startScanMs) : "未记录"} · RAF ${c.probeMetrics?.rafFrames ?? "unavailable"}帧/${c.probeMetrics?.rafCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.rafCallbackMaxMs ?? "unavailable"}ms) · MO ${c.probeMetrics?.moCallbacks ?? "unavailable"}次/${c.probeMetrics?.moCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.moCallbackMaxMs ?? "unavailable"}ms) · 心跳 ${c.probeMetrics?.pulseFlushes ?? "unavailable"}次/${c.probeMetrics?.pulseFlushTotalMs ?? "unavailable"}ms`,
       `- 生效显示正则：全局 ${risks.counts?.global ?? 0} 条 / 角色卡自带 ${risks.counts?.character ?? 0} 条 / 预设自带 ${risks.counts?.preset ?? 0} 条 | 助手流式设置=${risks.managed ? "TT 托管，未推断生效" : risks.thAllowStreaming ? "开启，运行状态待核实" : "未检测到开启"} | 小白X渲染=${risks.lwbRender ? "开" : "关"} | 抽样毛玻璃=${risks.backdropCount ?? 0} 处`,
     ];
 
@@ -12975,6 +12991,7 @@ button.lt-btn.danger {
 
   function updateBlackBoxUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "bench")) return;
     const root = panel?.__tiRoot;
     if (!root) return;
 
@@ -13009,7 +13026,7 @@ button.lt-btn.danger {
       } else if (state.lastGenHealth) {
         const h = state.lastGenHealth;
         const pm = h.probeMetrics;
-        const costHint = pm ? ` · 探针心跳 ${pm.pulseFlushes}次/${fmtShort(pm.pulseFlushTotalMs)}` : "";
+        const costHint = pm ? `${typeof pm.startScanMs === "number" ? ` · 启动扫描 ${fmtShort(pm.startScanMs)}` : ""} · 探针心跳 ${pm.pulseFlushes}次/${fmtShort(pm.pulseFlushTotalMs)}` : "";
         status.textContent = `已待命（无活动采样）· 上次监测(${h.endedReason}) ${fmtShort(h.durationMs)}/${h.tokenCount}块 · 冻结 ${fmtShort(h.maxFrameGapMs)}${h.heapPeakMB !== null ? ` · 峰堆 ${h.heapPeakMB}MB` : ""}${costHint}`;
       } else {
         status.textContent = "已待命（当前零 RAF / 零心跳 / 零 DOM 监听；生成开始或收到流式块后启动 1.5s 轻量心跳）";
@@ -13470,11 +13487,14 @@ button.lt-btn.danger {
 
   function renderBlackholeRadarUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "bench")) return;
     const root = panel?.__tiRoot;
     if (!root) return;
     const statusEl = root.querySelector(".lt-bh-status");
     const alertsEl = root.querySelector(".lt-bh-alerts");
     if (!alertsEl) return;
+    let buildInventory;
+    const wasOpen = alertsEl.querySelector(".lt-bh-inventory")?.open;
 
     const rxAlerts = blackholeRadar.getRegexTrippedAlerts();
     const rep = state.blackholeReport;
@@ -13675,7 +13695,7 @@ button.lt-btn.danger {
         blocks.push(`<div style="margin-top:6px;font-size:12px;font-weight:700;">🟦 七、未命中当前风险规则 (${unflagged.length} · 不代表绝对安全)</div>`);
         for (const s of unflagged.slice(0, 8)) blocks.push(renderScriptCard(s, "clean"));
       }
-      const inventoryRows = allScripts.map((s) => {
+      buildInventory = () => allScripts.map((s) => {
         const tags = [
           ...(s.performanceRisk?.tags || []),
           ...(s.compatibilityRisk?.tags || []),
@@ -13691,7 +13711,7 @@ button.lt-btn.danger {
           ${makeBhCopyBtn(formatSingleScriptBlackholeMarkdown(s, bhMeta))}
         </div>`;
       }).join("");
-      blocks.push(`<details class="lt-diag-item" style="display:block;font-size:12px;margin-top:5px;"><summary>📋 完整扫描清单（${allScripts.length} 个脚本，包含未命中风险项）</summary>${inventoryRows}</details>`);
+      blocks.push(`<details class="lt-diag-item lt-bh-inventory" style="display:block;font-size:12px;margin-top:5px;"><summary>📋 完整扫描清单（${allScripts.length} 个脚本，包含未命中风险项）</summary><div></div></details>`);
     } else if (statusEl && rep && !state.blackholeRadarVisible) {
       const highPerfCount = (rep.activeHighPerfIssues || rep.activeBlackholes || []).length;
       statusEl.textContent = `后台已同步扫描 ${rep.totalScriptsScanned} 个脚本（未展开完整雷达报告，避免挤占下方脚本执事视图${highPerfCount ? ` · 含 🔴 高危 ${highPerfCount}` : ""}）；点「扫描当前脚本包」可展开查看完整性能报告。`;
@@ -13701,10 +13721,23 @@ button.lt-btn.danger {
 
     alertsEl.__bhCopyPayloads = copyPayloads;
     alertsEl.innerHTML = blocks.join("");
+    const inventory = alertsEl.querySelector(".lt-bh-inventory");
+    if (inventory && buildInventory) {
+      const fill = () => {
+        if (!inventory.open || !alertsEl.contains(inventory)) return;
+        inventory.removeEventListener("toggle", fill);
+        inventory.lastElementChild.innerHTML = buildInventory();
+      };
+      if (wasOpen) {
+        inventory.open = true;
+        fill();
+      } else inventory.addEventListener("toggle", fill);
+    }
   }
 
   function renderScriptButlerUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "bench")) return;
     const root = panel?.__tiRoot;
     if (!root) return;
     const statusEl = root.querySelector(".lt-butler-status");
@@ -13886,6 +13919,7 @@ button.lt-btn.danger {
 
   function updateLibraryBoostUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
     if (!root) return;
     const snap = libraryBoost?.getUiSnapshot?.();
@@ -13996,6 +14030,7 @@ button.lt-btn.danger {
 
   function updateFrontendBoostsUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
     if (!root || !frontendBoosts) return;
     const snap = frontendBoosts.getUiSnapshot();
@@ -14059,6 +14094,7 @@ button.lt-btn.danger {
 
   function updateExtCleanerUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
     if (!root || !extCleaner) return;
     const snap = extCleaner.getUiSnapshot();
@@ -14218,6 +14254,7 @@ button.lt-btn.danger {
 
   function updateCharPreflightUi() {
     const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "bench")) return;
     const root = panel?.__tiRoot;
     if (!root || !charPreflight) return;
     const snap = charPreflight.getUiSnapshot();
@@ -14260,10 +14297,37 @@ button.lt-btn.danger {
     }
   }
 
+  function paneVisible(panel, tab) {
+    return panel && !state.minimized && panel.style.display !== "none" && state.activeTab === tab;
+  }
+
   function renderPanelData() {
+    WIN.__stPerfRecords = state.records;
+    updateMinPill();
     const panel = DOC.getElementById(PANEL_ID);
     const root = panel?.__tiRoot;
-    if (!root) return;
+    if (!root || !paneVisible(panel, state.activeTab)) return;
+    updateTabBadges();
+    if (state.activeTab === "boost") {
+      updateAvatarCacheUi();
+      updateWiCacheUi();
+      updateVListUi();
+      updatePresetBoostUi();
+      updateRegexShieldUi();
+      updateUiBoostUi();
+      updateEditorPerfUi();
+      updateLibraryBoostUi();
+      updateFrontendBoostsUi();
+      updateExtCleanerUi();
+      return;
+    }
+    if (state.activeTab === "tle") {
+      updateLiveTleUi();
+      renderAuditBox();
+      return;
+    }
+    updateCharPreflightUi();
+    updateBlackBoxUi();
     const shieldBar = root.querySelector(".lt-shield-bar");
     if (shieldBar) {
       shieldBar.style.display = "flex";
@@ -14358,7 +14422,6 @@ button.lt-btn.danger {
     renderScriptButlerUi();
     renderSummaryBox(summaryEl);
     renderDiffBox(root.querySelector(".lt-diff-box"));
-    renderAuditBox();
 
     if (listEl) {
       if (state.records.length === 0) {
@@ -14439,18 +14502,6 @@ button.lt-btn.danger {
       }
     }
 
-    WIN.__stPerfRecords = state.records;
-    updateMinPill();
-    updateAvatarCacheUi();
-    updateWiCacheUi();
-    updateVListUi();
-    updatePresetBoostUi();
-    updateRegexShieldUi();
-    updateUiBoostUi();
-    updateEditorPerfUi();
-    updateBlackBoxUi();
-    updateLiveTleUi();
-    updateTabBadges();
   }
 
   function isCloseOrEmptyChat(chatId, ctx) {
@@ -14496,6 +14547,8 @@ button.lt-btn.danger {
     const actions = root.querySelector(".lt-actions");
     if (actions) actions.style.display = valid === "tle" ? "none" : "";
     if (valid === "tle") loadTleLab(root.querySelector(".lt-lab"));
+    renderPanelData();
+    syncRunButtons();
     const bodyEl = root.querySelector(".lt-body");
     if (bodyEl) bodyEl.scrollTop = 0;
   }
@@ -14538,13 +14591,9 @@ button.lt-btn.danger {
 
   function restorePanelAndScrollToResults() {
     const panel = ensurePanel();
+    state.activeTab = "bench";
     setMinimized(false);
-    panel.style.setProperty("display", "flex", "important");
-    setActiveTab("bench", false);
-    layoutPanel(panel);
     mobileGuard.render();
-    renderPanelData();
-    syncRunButtons();
 
     WIN.requestAnimationFrame(() => {
       const root = panel.__tiRoot;
@@ -15376,7 +15425,6 @@ button.lt-btn.danger {
       tleLab.dismiss();
       state.activeTab = "tle";
       openPanel();
-      setActiveTab("tle", false);
     };
     pill.querySelector(".lt-pill-toggle")?.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -15410,8 +15458,8 @@ button.lt-btn.danger {
       pill.style.setProperty("display", "none", "important");
       if (panel) {
         panel.style.setProperty("display", "flex", "important");
+        setActiveTab(state.activeTab, false);
         layoutPanel(panel);
-        renderPanelData();
       }
     }
   }
@@ -16367,6 +16415,10 @@ button.lt-btn.danger {
           `性能黑洞扫描完成：${state.blackholeReport.totalScriptsScanned} 个脚本 · ${scanCoverageLabel}（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 重型正则 ${rxHtmlCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
           "done"
         );
+      } catch (error) {
+        const message = `本次雷达扫描未完成，${error.message}`;
+        if (bhStatusEl) bhStatusEl.textContent = message;
+        setStatus(message, "err");
       } finally {
         btn.disabled = false;
         if (btn.isConnected) btn.textContent = old;
@@ -16675,8 +16727,15 @@ button.lt-btn.danger {
         charPreflight.setPref("autoWarnOnSwitch", e.target.checked);
         updateCharPreflightUi();
       });
-      root.querySelector(".lt-charpf-scan-btn")?.addEventListener("click", () => {
-        const rep = charPreflight.scanCurrentCharacter({ showPopup: true, respectDismissed: false });
+      root.querySelector(".lt-charpf-scan-btn")?.addEventListener("click", async () => {
+        let rep;
+        try {
+          rep = await charPreflight.scanCurrentCharacterAsync({ showPopup: true, respectDismissed: false });
+        } catch (error) {
+          setStatus(`角色卡体检未完成，${error.message}`, "err");
+          return;
+        }
+        if (!rep || state.cleaned) return;
         updateCharPreflightUi();
         if (!rep.hasCharacter) {
           setStatus("当前未进入具体角色聊天，请先打开一张角色卡再点体检", "err");
@@ -16884,23 +16943,6 @@ button.lt-btn.danger {
       );
     });
 
-    renderPanelData();
-    syncRunButtons();
-    updateAvatarCacheUi();
-    updateWiCacheUi();
-    updateVListUi();
-    updatePresetBoostUi();
-    updateRegexShieldUi();
-    updateUiBoostUi();
-    updateEditorPerfUi();
-    updateLibraryBoostUi();
-    updateFrontendBoostsUi();
-    updateExtCleanerUi();
-    updateCharPreflightUi();
-    updateBlackBoxUi();
-    updateLiveTleUi();
-    setActiveTab(state.activeTab, false);
-    updateTabBadges();
     return panel;
   }
 
@@ -16908,27 +16950,8 @@ button.lt-btn.danger {
     if (state.cleaned) return;
     const panel = ensurePanel();
     setMinimized(false);
-    panel.style.setProperty("display", "flex", "important");
-    layoutPanel(panel);
     mobileGuard.refreshProfile(true);
     mobileGuard.render();
-    renderPanelData();
-    syncRunButtons();
-    updateAvatarCacheUi();
-    updateWiCacheUi();
-    updateVListUi();
-    updatePresetBoostUi();
-    updateRegexShieldUi();
-    updateUiBoostUi();
-    updateEditorPerfUi();
-    updateLibraryBoostUi();
-    updateFrontendBoostsUi();
-    updateExtCleanerUi();
-    updateCharPreflightUi();
-    updateBlackBoxUi();
-    updateLiveTleUi();
-    setActiveTab(state.activeTab, false);
-    updateTabBadges();
 
     state.panelAbort?.abort();
     state.panelAbort = new WIN.AbortController();

@@ -2315,6 +2315,7 @@ export function classifyScriptRisks({
   backdropAnalysis,
   fontAnalysis,
   rafAnalysis = null,
+  renderResources = null,
   remoteLoaderInfo = null,
   hotPathEvidence,
   verification,
@@ -2549,7 +2550,7 @@ export function classifyScriptRisks({
   }
 
   // ── D. 资源加载与外部依赖提示（任务 5D：不计入主线程性能风险） ──
-  const assets = analyzeRenderResources(targetText);
+  const assets = renderResources ?? analyzeRenderResources(targetText);
   const kib = bytes => (bytes / 1024).toFixed(1);
   if (assets.largeLiteralBytes || assets.base64Bytes) {
     resourceTags.push("内嵌资源");
