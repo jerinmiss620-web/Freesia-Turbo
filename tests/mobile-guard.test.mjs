@@ -35,8 +35,8 @@ function fixture(t) {
   const tick = n => t.mock.timers.tick(n);
   const frame = n => { tick(n); for (const cb of [...frames]) { frames.delete(cb); cb(); } };
   const controls = {};
-  const mount = (regexShield, fakeStream) => {
-    const guard = createMobileGuard({ win, fakeStream, regexShield, context, copy: async s => { controls.copied = s; }, close() {}, version: "test" });
+  const mount = (regexShield, fakeStream, hiddenFloors) => {
+    const guard = createMobileGuard({ win, fakeStream, hiddenFloors, regexShield, context, copy: async s => { controls.copied = s; }, close() {}, version: "test" });
     guard.boot();
     guard.mount({ querySelector: sel => controls[sel.split('"')[1]] ??= { options: [{}], style: {} } });
     return guard;
@@ -730,4 +730,35 @@ test("TT closes measurement exactly once on interruption", t => {
   g.start("stream"); f.es.emit("generation_started","normal");
   f.es.emit("stream_token_received"); f.es.emit("switch");
   g.destroy(); f.clean(); assert.equal(closed,1);
+});
+
+test("ST generation comparison runs without TT and reports awaited progress separately",t=>{
+  const f=fixture(t);
+  let enabled=false;
+  const g=f.mount(null,{measurePreview:()=>()=>enabled?
+    {mode:"deferred",requested:true,scope:"st-progress",skipped:4,chars:20}:
+    {mode:"native",requested:false,scope:"st-progress",calls:4,elapsedMs:17,maxMs:5,chars:20}});
+  for(const value of [false,true]){
+    enabled=value;g.start("stream");f.es.emit("generation_started");
+    for(let i=0;i<5;i++){f.es.emit("stream_token_received");f.frame(17)}
+    f.es.emit("generation_ended");f.tick(5000);
+  }
+  assert.match(f.controls.comparison.textContent,/ST 中间进度 4 次，累计 17 ms/);
+  assert.doesNotMatch(f.controls.comparison.textContent,/undefined|NaN/);
+  g.destroy();f.clean();
+});
+
+test("20-second scroll comparison captures folded rows, longest gap and excludes chats that changed",async t=>{
+  const f=fixture(t);let enabled=false;
+  const g=f.mount(null,null,{enabled:()=>enabled,snapshot:()=>({enabled,mounted:16,folded:enabled?12:0})});
+  const run=()=>{
+    g.start("read");f.chat.dispatchEvent(new Event("scroll"));f.frame(enabled?30:280);f.tick(20000);
+  };
+  run();enabled=true;run();
+  assert.match(f.controls.readComparison.textContent,/12 个折叠楼层/);
+  assert.match(f.controls.readComparison.textContent,/280 → 30 ms/);
+  await f.controls.copy.onclick();assert.ok(!f.controls.copied.includes("secret"));
+  f.context().chatId="another";enabled=false;run();
+  assert.doesNotMatch(f.controls.readComparison.textContent,/最长帧间隔/);
+  g.destroy();f.clean();
 });

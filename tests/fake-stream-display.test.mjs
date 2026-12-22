@@ -321,3 +321,26 @@ test("a replacement writer, lost or disabled hook cannot be reported as a succes
     assert.equal(h.p.writeMesText,replacement);
   }
 });
+
+test("ST measurement preserves async progress, excludes final and restores the prototype",async ()=>{
+  const h=makeHarness("st"); h.start();
+  const before=h.p.onProgressStreaming;
+  let clock=0;
+  const stop=h.controller.measurePreview(()=>clock+=3);
+  await h.p.onProgressStreaming(0,"a",false);
+  await h.p.onProgressStreaming(0,"ab",false);
+  await h.p.onProgressStreaming(0,"abc",true);
+  assert.deepEqual(stop(),{mode:"native",requested:false,scope:"st-progress",elapsedMs:6,maxMs:3,calls:2,chars:3});
+  assert.equal(before,h.p.onProgressStreaming);
+  assert.equal(Object.hasOwn(h.p,"onProgressStreaming"),false);
+  assert.equal(h.chat[0].mes,"abc");
+});
+
+test("ST measurement reads the correct processor before its first progress call",async ()=>{
+  const h=makeHarness("st");h.controller.setEnabled(true);h.setProcessor(h.p);
+  const stop=h.controller.measurePreview(Date.now);h.start();
+  await h.p.onProgressStreaming(0,"a",false);
+  await h.p.onProgressStreaming(0,"ab",true);
+  assert.equal(h.calls.length,1);
+  assert.deepEqual(stop(),{mode:"deferred",requested:true,scope:"st-progress",skipped:1,chars:2,reasoningSkipped:0});
+});

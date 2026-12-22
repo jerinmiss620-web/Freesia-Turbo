@@ -1,7 +1,7 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.36)
-// 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速归因 + TLE 识别
+// Freesia Turbo · modules/turbo-suite.js (v1.4.37)
+// 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
-import { createMobileGuard, mobileMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
+import { createMobileGuard, mobileMarkup, mobileBoostMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
 import { localRegistrationHint } from "./mobile-timeline.js";
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
@@ -168,7 +168,7 @@ export function formatSingleScriptBlackholeMarkdown(s, meta = {}) {
   return lines.join("\n");
 }
 
-export function createTurboSuite({ fakeStream, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -191,7 +191,7 @@ export function createTurboSuite({ fakeStream, regexShield, uiBoost, editorPerf,
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.36";
+  const VERSION = "1.4.37";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -11916,7 +11916,8 @@ button.lt-btn.danger {
   const REDOS_RISK_RE = /(\([^)]*[*+][^)]*\)\s*[*+{])|(\.\*[^)]*\.\*[^)]*\.\*)|(\[\\s\\S\]\*[^)]*\[\\s\\S\]\*)|(\(\?:[^)]*[*+][^)]*\)[*+])/;
   const HEAVY_REPLACE_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
 
-  const mobileGuard = createMobileGuard({ win: WIN, fakeStream, regexShield, context: getSTContext, copy: copyTextSafe, close: closePanel, version: VERSION,
+  const mobileGuard = createMobileGuard({ win: WIN, fakeStream, hiddenFloors,
+    refreshOptions: () => { updateTabBadges(); onStateChange?.(); }, regexShield, context: getSTContext, copy: copyTextSafe, close: closePanel, version: VERSION,
     blackBoxKey: STORAGE_KEY_BB_PULSE, listenerSource: fn => {
       const meta = state.regMetaByFn.get(fn);
       return meta?.sourcePath || meta?.mobileHint;
@@ -13039,7 +13040,7 @@ button.lt-btn.danger {
         pillText: "由父脚本按需调用",
         pillClass: "lt-pill-info",
         plainText:
-          "请保持酒馆助手里的开关关闭，不要手动打开；它只在父脚本内部开启对应功能时才运行。无需在此手动核验，怀疑卡顿时到上方「测速归因」测一次切聊即可。",
+          "请保持酒馆助手里的开关关闭，不要手动打开；它只在父脚本内部开启对应功能时才运行。无需在此手动核验，怀疑卡顿时到上方「测速诊断」测一次切聊即可。",
         mdAdvice:
           "操作建议：请保持酒馆助手界面开关关闭（不要手动打开）；实际是否运行以父脚本内部功能设置为准，无需在雷达中手动核验。",
       };
@@ -13063,9 +13064,9 @@ button.lt-btn.danger {
         pillText: "远端/加密代码 · 静态不可见",
         pillClass: "lt-pill-warn",
         plainText:
-          "源码经压缩加密或从远端动态拉取，静态扫描看不到完整内部逻辑；想确认是否影响速度，请到上方「测速归因」页测一次切聊。",
+          "源码经压缩加密或从远端动态拉取，静态扫描看不到完整内部逻辑；想确认是否影响速度，请到上方「测速诊断」页测一次切聊。",
         mdAdvice:
-          "操作建议：静态扫描无法完全查看远端或未解包黑盒代码，建议通过「测速归因」实测切聊耗时判断。",
+          "操作建议：静态扫描无法完全查看远端或未解包黑盒代码，建议通过「测速诊断」实测切聊耗时判断。",
       };
     }
     const hasUnverifiedClue = Boolean(
@@ -13078,7 +13079,7 @@ button.lt-btn.danger {
         plainText:
           "仅看源码无法证实切聊时一定会执行该段遍历；想确认它到底卡不卡，点上方「测一次」切个长聊天，看慢监听结果里有没有它即可（没上榜就可以放心忽略）。",
         mdAdvice:
-          "操作建议：静态扫描无法证实切聊时一定触发；如需确认实际开销，请在「测速归因」页切换长聊天实测一次，未出现在慢监听名单即可忽略。",
+          "操作建议：静态扫描无法证实切聊时一定触发；如需确认实际开销，请在「测速诊断」页切换长聊天实测一次，未出现在慢监听名单即可忽略。",
       };
     }
     if (s?.enabled && s?.executionState?.isCompositeScript) {
@@ -13086,7 +13087,7 @@ button.lt-btn.danger {
         pillText: "多模块合成包",
         pillClass: "lt-pill-info",
         plainText:
-          "单文件内含多个子功能模块，实际哪些在运行以该脚本自身设置面板为准；无需在此核验，怀疑卡顿请到「测速归因」测一次切聊。",
+          "单文件内含多个子功能模块，实际哪些在运行以该脚本自身设置面板为准；无需在此核验，怀疑卡顿请到「测速诊断」测一次切聊。",
         mdAdvice:
           "操作建议：仅说明该文件包含多个子模块声明，实际运行模块以脚本自身设置为准；可结合切聊测速判断是否拖慢速度。",
       };
@@ -13095,9 +13096,9 @@ button.lt-btn.danger {
       pillText: "静态边界说明",
       pillClass: "lt-pill-info",
       plainText:
-        "静态扫描无法确认运行态实际开销，并非报错；如需确认是否拖慢速度，请到上方「测速归因」页测一次切聊，或点击「复制清单」发给 AI 解读。",
+        "静态扫描无法确认运行态实际开销，并非报错；如需确认是否拖慢速度，请到上方「测速诊断」页测一次切聊，或点击「复制清单」发给 AI 解读。",
       mdAdvice:
-        "操作建议：静态扫描无法确认运行态开销，建议结合「测速归因」切聊实测判断。",
+        "操作建议：静态扫描无法确认运行态开销，建议结合「测速诊断」切聊实测判断。",
     };
   }
 
@@ -13107,7 +13108,7 @@ button.lt-btn.danger {
     const lines = [
       `# Freesia Turbo 性能黑洞雷达体检报告 (v${VERSION} · Radar ${rep?.radarVersion || "未知"})`,
       `扫描时间：${rep?.scannedAt || nowTimeStr()}`,
-      `> 💡 **阅读与排查指南（可直接把本报告整段发给 AI 分析）**：优先关注「🔥 已实锤熔断正则」与「第一部分：高危静态风险」；「第二部分」为扩展兼容/改设置行为提示，不等于卡顿；「第六部分」是纯静态扫描的能力边界说明，**不要去手动打开标着“按需加载·保持关闭”的子脚本**。如需确认某个脚本到底卡不卡，可在「测速归因」页点「测一次」切个长聊天做实测印证。`,
+      `> 💡 **阅读与排查指南（可直接把本报告整段发给 AI 分析）**：优先关注「🔥 已实锤熔断正则」与「第一部分：高危静态风险」；「第二部分」为扩展兼容/改设置行为提示，不等于卡顿；「第六部分」是纯静态扫描的能力边界说明，**不要去手动打开标着“按需加载·保持关闭”的子脚本**。如需确认某个脚本到底卡不卡，可在「测速诊断」页点「测一次」切个长聊天做实测印证。`,
       "",
     ];
     if (rep?.sourceDiagnostics?.length) {
@@ -14379,37 +14380,16 @@ button.lt-btn.danger {
 
     const benchBadge = root.querySelector(".lt-tab-count-bench");
     if (benchBadge) {
-      if (state.records.length > 0) {
-        benchBadge.textContent = String(state.records.length);
-        benchBadge.style.display = "inline-block";
-      } else {
-        benchBadge.style.display = "none";
-      }
+      benchBadge.classList.toggle("warn", !!state.recoveredCrash);
+      benchBadge.textContent = state.recoveredCrash ? "!" : String(state.records.length);
+      benchBadge.style.display = state.recoveredCrash || state.records.length ? "inline-block" : "none";
     }
-
     const boostBadge = root.querySelector(".lt-tab-count-boost");
     if (boostBadge) {
-      if (state.recoveredCrash) {
-        boostBadge.textContent = "!";
-        boostBadge.classList.add("warn");
-      } else {
-        boostBadge.classList.remove("warn");
-        const rxSnap = regexShield?.getUiSnapshot?.();
-        if (rxSnap && rxSnap.stats.trippedCount > 0) {
-          boostBadge.textContent = `熔断${rxSnap.stats.trippedCount}`;
-          boostBadge.classList.add("warn");
-        } else {
-          const onCount =
-            (state.avatarCacheEnabled ? 1 : 0) +
-            (state.wiCacheEnabled ? 1 : 0) +
-            (state.vListEnabled ? 1 : 0) +
-            (state.presetBoostEnabled ? 1 : 0) +
-            (rxSnap?.prefs?.enabled ? 1 : 0) +
-            (uiBoost?.prefs?.enabled ? 1 : 0) +
-            (editorPerf?.prefs?.enabled ? 1 : 0);
-          boostBadge.textContent = `${onCount}/7`;
-        }
-      }
+      const tripped = regexShield?.getUiSnapshot?.()?.stats?.trippedCount || 0;
+      const { onCount, total } = getEnabledBoostSummary();
+      boostBadge.classList.toggle("warn", tripped > 0);
+      boostBadge.textContent = tripped ? `熔断${tripped}` : `${onCount}/${total}`;
     }
 
     const tleBadge = root.querySelector(".lt-tab-count-tle");
@@ -15045,6 +15025,8 @@ button.lt-btn.danger {
 
   function getEnabledBoostSummary() {
     const enabledNames = [];
+    if (fakeStream?.snapshot()?.enabled) enabledNames.push("假流式显示");
+    if (hiddenFloors?.enabled()) enabledNames.push("隐藏楼层按需展开");
     if (state.avatarCacheEnabled) enabledNames.push("人设头像缓存");
     if (state.wiCacheEnabled) enabledNames.push("世界书缓存");
     if (state.vListEnabled) enabledNames.push("聊天DOM虚拟化");
@@ -15060,7 +15042,7 @@ button.lt-btn.danger {
     if (fbp && (fbp.avatarTemplateHints || fbp.saveQueue || fbp.parallelBackgrounds || fbp.mvuPreload || fbp.sortableLeakCleanup)) {
       enabledNames.push("前端协同加速");
     }
-    const total = 7 + (hasLib ? 2 : 0) + (hasFb ? 1 : 0);
+    const total = 9 + (hasLib ? 2 : 0) + (hasFb ? 1 : 0);
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
@@ -15373,12 +15355,12 @@ button.lt-btn.danger {
 
         <div class="lt-tabs" role="tablist">
           <button type="button" class="lt-tab-btn" data-tab="bench" role="tab">
-            <span>⏱️ 测速归因</span>
+            <span>⏱️ 测速诊断</span>
             <span class="lt-tab-count lt-tab-count-bench" style="display:none;">0</span>
           </button>
           <button type="button" class="lt-tab-btn" data-tab="boost" role="tab">
             <span>⚡ 性能优化</span>
-            <span class="lt-tab-count lt-tab-count-boost">0/7</span>
+            <span class="lt-tab-count lt-tab-count-boost">0/12</span>
           </button>
           <button type="button" class="lt-tab-btn" data-tab="tle" role="tab">
             <span>🧩 TLE 专属</span>
@@ -15387,8 +15369,10 @@ button.lt-btn.danger {
         </div>
 
         <div class="lt-body">
-          <!-- ═══ 标签页 1：测速归因 ═══ -->
+          <!-- ═══ 标签页 1：测速诊断 ═══ -->
           <div class="lt-tab-pane" data-pane="bench">
+            ${mobileMarkup}
+            <span class="lt-section-label">聊天与预设测速</span>
             <div class="lt-run-control">
               <div class="lt-run-info">
                 <span class="lt-run-title">
@@ -15428,6 +15412,47 @@ button.lt-btn.danger {
                 </select>
               </div>
             </div>
+
+            <div class="lt-box">
+              <div class="lt-row">
+                <button type="button" class="lt-btn primary lt-preset-bench-btn" style="flex:1;" title="立即进入「预设切换」测速模式（对照加速前后表现）">▶ 测一次预设切换</button>
+                <button type="button" class="lt-btn lt-preset-copy" title="复制最近一次对话补全预设切换的耗时与 Sortable 诊断">复制诊断</button>
+              </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn lt-editor-inspect-btn" style="padding:2px 8px;font-size:12px;" title="只读检查当前挂载在聊天底栏 #send_textarea 上的 jQuery input/paste 监听器，排查粘贴卡顿是否来自第三方输入监听">查底栏粘贴监听</button>
+              </div>
+              <div class="lt-editor-inspect-out" style="display:none;margin-top:4px;"></div>
+            </div>
+
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <label class="lt-switch-label" title="独立诊断，记录生成期卡顿与 iframe 活动。导出前请检查角色名等信息。">
+                  <input type="checkbox" class="lt-bb-chk" ${state.blackboxEnabled ? "checked" : ""}>
+                  <span>🛫 流式崩溃监测（黑匣子）</span>
+                </label>
+                <span class="lt-badge-pill lt-bb-badge ${state.blackboxEnabled ? "on" : ""}">${state.blackboxEnabled ? "监测中" : "未开启"}</span>
+              </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn lt-bb-precheck" style="flex:1;" title="立即扫描当前角色卡/预设/全局正则与流式渲染开关，提前排查崩溃隐患">体检当前流式崩溃风险</button>
+              </div>
+              <div class="lt-sub-status lt-bb-status">关闭状态</div>
+              <div class="lt-bb-crash-area"></div>
+              <div class="lt-bb-risk-area"></div>
+            </div>
+            ${charPreflight ? `
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <label class="lt-switch-label" title="切换角色时检查模板和脚本源码。发现需优先排查的线索时弹窗，不修改或熔断正则。">
+                  <input type="checkbox" class="lt-charpf-auto-chk">
+                  <span>🔎 切换角色时自动静态体检</span>
+                </label>
+                <span class="lt-badge-pill lt-charpf-badge">未开启</span>
+              </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn primary lt-charpf-scan-btn" style="flex:1;" title="立即只读扫描当前打开角色卡自带的正则替换 HTML/JS 与角色脚本风险">🔎 立即体检当前角色卡</button>
+              </div>
+              <div class="lt-sub-status lt-charpf-status">关闭状态</div>
+            </div>` : ""}
 
             <div class="lt-box lt-blackhole-box">
               <div class="lt-row">
@@ -15485,10 +15510,10 @@ button.lt-btn.danger {
           <!-- ═══ 标签页 2：性能优化 ═══ -->
           <div class="lt-tab-pane" data-pane="boost">
             <div class="lt-info-tip">
-              优化默认关闭。移动端帧率使用酒馆原生设置，测试后可点「恢复原值」。
+              在这里设置显示和性能选项。开关前后对照请到「测速诊断」。
             </div>
             <div class="lt-info-tip lt-overlap-banner" style="display:none;"></div>
-            ${mobileMarkup}
+            ${mobileBoostMarkup}
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
@@ -15556,8 +15581,6 @@ button.lt-btn.danger {
                 <span class="lt-badge-pill lt-preset-badge ${state.presetBoostEnabled ? "on" : ""}">${state.presetBoostEnabled ? "运行中" : "未开启"}</span>
               </div>
               <div class="lt-row">
-                <button type="button" class="lt-btn primary lt-preset-bench-btn" style="flex:1;" title="立即进入「预设切换」测速模式（无论上方加速是否勾选均可精准测速，方便关/开对比）">▶ 测一次预设切换</button>
-                <button type="button" class="lt-btn lt-preset-copy" title="复制最近一次对话补全预设切换的耗时与 Sortable 诊断">复制诊断</button>
                 <button type="button" class="lt-btn lt-preset-clear" title="清空分词器 Token 计数内存缓存">清缓存</button>
               </div>
               <div class="lt-sub-status lt-preset-status">关闭状态</div>
@@ -15642,11 +15665,7 @@ button.lt-btn.danger {
                 </label>
                 <span class="lt-badge-pill lt-editor-badge">未开启</span>
               </div>
-              <div class="lt-row">
-                <button type="button" class="lt-btn lt-editor-inspect-btn" style="padding:2px 8px;font-size:12px;" title="只读检查当前挂载在聊天底栏 #send_textarea 上的 jQuery input/paste 监听器，排查粘贴卡顿是否来自第三方输入监听">查底栏粘贴监听</button>
-              </div>
               <div class="lt-sub-status lt-editor-status">关闭状态</div>
-              <div class="lt-editor-inspect-out" style="display:none;margin-top:4px;"></div>
             </div>
 
             <div class="lt-box lt-boost-box">
@@ -15718,43 +15737,13 @@ button.lt-btn.danger {
               <div class="lt-extclean-list" style="display:none;"></div>
             </div>` : ""}
 
-            ${charPreflight ? `
-            <div class="lt-box lt-boost-box">
-              <div class="lt-row">
-                <label class="lt-switch-label" title="切换角色时检查模板和脚本源码。发现需优先排查的线索时弹窗，不修改或熔断正则。">
-                  <input type="checkbox" class="lt-charpf-auto-chk">
-                  <span>🔎 切换角色时自动静态体检</span>
-                </label>
-                <span class="lt-badge-pill lt-charpf-badge">未开启</span>
-              </div>
-              <div class="lt-row">
-                <button type="button" class="lt-btn primary lt-charpf-scan-btn" style="flex:1;" title="立即只读扫描当前打开角色卡自带的正则替换 HTML/JS 与角色脚本风险">🔎 立即体检当前角色卡</button>
-              </div>
-              <div class="lt-sub-status lt-charpf-status">关闭状态</div>
-            </div>` : ""}
-
-            <div class="lt-box lt-boost-box">
-              <div class="lt-row">
-                <label class="lt-switch-label" title="独立诊断，记录生成期卡顿与 iframe 活动。导出前请检查角色名等信息。">
-                  <input type="checkbox" class="lt-bb-chk" ${state.blackboxEnabled ? "checked" : ""}>
-                  <span>🛫 流式崩溃监测（黑匣子）</span>
-                </label>
-                <span class="lt-badge-pill lt-bb-badge ${state.blackboxEnabled ? "on" : ""}">${state.blackboxEnabled ? "监测中" : "未开启"}</span>
-              </div>
-              <div class="lt-row">
-                <button type="button" class="lt-btn lt-bb-precheck" style="flex:1;" title="立即扫描当前角色卡/预设/全局正则与流式渲染开关，提前排查崩溃隐患">体检当前流式崩溃风险</button>
-              </div>
-              <div class="lt-sub-status lt-bb-status">关闭状态</div>
-              <div class="lt-bb-crash-area"></div>
-              <div class="lt-bb-risk-area"></div>
-            </div>
           </div>
 
           <!-- ═══ 标签页 3：TLE 专属 ═══ -->
           <div class="lt-tab-pane" data-pane="tle">
             <div class="lt-box lt-lab"></div>
             <div class="lt-info-tip">
-              每次测速会自动绑定当前 TLE 环境指纹与功能包版本，在「测速归因」的 A/B 差异对比中自动校验环境一致性。
+              每次测速会自动绑定当前 TLE 环境指纹与功能包版本，在「测速诊断」的 A/B 差异对比中自动校验环境一致性。
             </div>
 
             <div class="lt-box">
@@ -16009,7 +15998,7 @@ button.lt-btn.danger {
       });
     });
 
-    mobileGuard.mount(root.querySelector(".lt-mobile"));
+    mobileGuard.mount(root);
     const bbChk = root.querySelector(".lt-bb-chk");
     if (bbChk) {
       bbChk.checked = state.blackboxEnabled;
@@ -17066,6 +17055,7 @@ button.lt-btn.danger {
       getLastGenHealth: () => state.lastGenHealth,
       getShieldRules: () => state.shieldRules.slice(),
     },
+    refreshExperiments() { mobileGuard.render(); updateTabBadges(); },
     getSummaryState,
   };
 }

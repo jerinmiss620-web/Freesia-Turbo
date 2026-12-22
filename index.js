@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.36) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.37) — SillyTavern 原生第三方扩展入口
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -8,12 +8,13 @@ import { createDisabledExtensionsCleaner } from "./modules/disabled-extensions-c
 import { createCharacterPreflightController } from "./modules/character-card-preflight.js";
 import { CHANNELS, createExtensionUpdater } from "./modules/extension-updater.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
+import { createHiddenFloors } from "./modules/hidden-floors.js";
 import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "tt-mobile-guard";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.36";
+const VERSION = "1.4.37";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -83,6 +84,7 @@ let extCleaner = null;
 let charPreflight = null;
 let extUpdater = null;
 let fakeStream = null;
+let hiddenFloors = null;
 
 // 当前扩展实例的入口生命周期。destroy 后，任何排队中的 UI 初始化任务都必须失效。
 let instanceDestroyed = false;
@@ -122,6 +124,7 @@ function syncSettingsDrawer() {
   setChk(".ft-d-vlist", st.vlist);
   setChk(".ft-d-preset", st.preset);
   setChk(".ft-d-regex", st.regex);
+  setChk(".ft-d-hidden", hiddenFloors?.enabled());
   setChk(".ft-d-fakestream", fakeStream?.snapshot()?.enabled);
   setChk(".ft-d-uiboost", st.uiBoost);
   setChk(".ft-d-editor", st.editorPerf);
@@ -148,6 +151,7 @@ function syncSettingsDrawer() {
     st.preset,
     st.regex,
     fakeStream?.snapshot()?.enabled,
+    hiddenFloors?.enabled(),
     st.uiBoost,
     st.editorPerf,
     st.charPanelBoost,
@@ -159,7 +163,7 @@ function syncSettingsDrawer() {
     const rxSnap = regexShield?.getUiSnapshot?.();
     const wasmTag = rxSnap?.wasmReady ? " · 🦀WASM就绪" : "";
     const bbTag = st.blackbox ? " · 🛫崩溃监测中" : "";
-    statusEl.textContent = `已启用 ${onCount}/11 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
+    statusEl.textContent = `已启用 ${onCount}/12 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
   }
 }
 
@@ -333,6 +337,7 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="大预设 Sortable 合批与渲染隔离：几百条预设切换、拖动不卡顿"><input type="checkbox" class="ft-d-preset"><span>🎛️ 大预设切换与拖动加速</span></label>
           <label class="checkbox_label" title="实验功能：保留网络流式，延迟正文预览，兼容时也延迟思考预览。当前 ST/TT 不兼容时自动保留原生行为。"><input type="checkbox" class="ft-d-fakestream"><span>🧪 假流式显示（实验 · 默认关闭）</span></label>
           <div class="ft-d-fakestream-status" role="status" style="font-size:.83em;opacity:.75;overflow-wrap:anywhere;padding-inline:5px;">尚未启用</div>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-hidden"><span>隐藏楼层按需展开（实验）</span></label>
           <label class="checkbox_label" title="正则防卡死与加速盾：拦截高危回溯正则并合并频繁开关"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死保护</span></label>
           <label class="checkbox_label" title="人设抽屉懒加载、最近聊天缓存与背景墙渲染隔离"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊流畅优化</span></label>
           <label class="checkbox_label" title="4千字输入框保换行防回流，≥32KB 代码框极速防冻"><input type="checkbox" class="ft-d-editor"><span>📝 大文本与粘贴防卡顿</span></label>
@@ -474,7 +479,7 @@ function mountExtensionsSettingsDrawer() {
       action: "切换",
       targetLabel: "切换到" + CHANNELS[OTHER_CHANNEL] + "？",
       releaseNotes: { body: (CHANNEL === "main"
-        ? "TT 实验版包含尚在测试的移动端防护，可能不稳定。"
+        ? "ST / TT 实验版包含尚在测试的显示优化，可能不稳定。"
         : "切回正式版后将不再加载实验功能。如果调整过流式帧率，请先恢复原值。") +
         "酒馆会在当前安装目录切换分支，以后跟随所选渠道更新。切换后请刷新页面。" },
       onConfirm: async () => {
@@ -553,8 +558,14 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-vlist")?.addEventListener("change", (e) => suite?.setVListEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-preset")?.addEventListener("change", (e) => suite?.setPresetBoostEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-regex")?.addEventListener("change", (e) => regexShield?.setEnabled(e.currentTarget.checked));
+  wrap.querySelector(".ft-d-hidden")?.addEventListener("change", e => {
+    hiddenFloors?.setEnabled(e.currentTarget.checked);
+    syncSettingsDrawer();
+    suite?.refreshExperiments?.();
+  });
   wrap.querySelector(".ft-d-fakestream")?.addEventListener("change", (e) => {
     const accepted = fakeStream?.setEnabled(e.currentTarget.checked) === true;
+    suite?.refreshExperiments?.();
     if (!accepted) e.currentTarget.checked = fakeStream?.snapshot()?.enabled === true;
     syncSettingsDrawer();
   });
@@ -633,6 +644,7 @@ function destroyInstance() {
       console.warn("[Freesia Turbo] 子系统清理异常：", error);
     }
   };
+  cleanup(() => hiddenFloors?.destroy());
   cleanup(() => fakeStream?.destroy());
   cleanup(() => charPreflight?.destroy());
   cleanup(() => extCleaner?.destroy());
@@ -665,6 +677,7 @@ async function main() {
   frontendBoosts = createFrontendBoosts({ settingsStore });
   extCleaner = createDisabledExtensionsCleaner({ settingsStore });
   extUpdater = createExtensionUpdater({ currentVersion: VERSION, channel: CHANNEL, moduleUrl: import.meta.url });
+  hiddenFloors = createHiddenFloors({ win: window, context: getSTContext, settingsStore });
   fakeStream = createFakeStreamDisplay({ getContext: getSTContext, settingsStore, onStatusChange: syncSettingsDrawer });
   charPreflight = createCharacterPreflightController({
     settingsStore,
@@ -676,7 +689,7 @@ async function main() {
   });
 
   suite = createTurboSuite({
-    fakeStream,
+    fakeStream, hiddenFloors,
     regexShield,
     uiBoost,
     editorPerf,
@@ -696,6 +709,7 @@ async function main() {
   libraryBoost.boot();
   suite.boot();
   fakeStream.boot();
+  hiddenFloors.boot();
   void regexShield.boot();
 
   const ctx = getSTContext();
@@ -707,6 +721,7 @@ async function main() {
       if (instanceDestroyed) return;
       settingsStore.syncPendingToExtensionSettings();
       fakeStream?.boot();
+      hiddenFloors?.boot();
       uiBoost?.ensureDeferredHooks?.({ silentFallback: false });
       mountUiWithRetry();
     };

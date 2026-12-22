@@ -5,7 +5,7 @@
 //   - 自动识别「非 Git 仓库安装（如 ZIP 直接解压导致扩展管理无更新按钮）」、Git 无法连外网等原因并给出直接解决按钮
 
 export const FREESIA_REPO_URL = "https://github.com/jerinmiss620-web/Freesia-Turbo";
-export const CHANNELS = Object.freeze({ main: "正式版", "tt-mobile-guard": "TT 实验版" });
+export const CHANNELS = Object.freeze({ main: "正式版", "tt-mobile-guard": "ST / TT 实验版" });
 const supported = name => Object.hasOwn(CHANNELS, name);
 const branchName = value => String(value || "").trim().replace(/^(?:refs\/heads\/|origin\/)/, "");
 const official = url => /^https:\/\/github\.com\/jerinmiss620-web\/Freesia-Turbo(?:\.git)?\/?$/i.test(String(url).trim());

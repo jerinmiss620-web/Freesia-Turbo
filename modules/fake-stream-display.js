@@ -19,6 +19,8 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
     if (!active || active.p !== owner) return;
     const h = active;
     active = null;
+    if (h.mode === "st" && h.p.onProgressStreaming !== h.patches.get("onProgressStreaming")?.replacement)
+      h.stats.lostWriter = true;
     if (h.mode === "tt" && h.p.writeMesText !== h.patches.get("writeMesText")?.replacement)
       h.stats.lostWriter = true;
     if (h.reasoningPatch) {
@@ -100,6 +102,13 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
     return (namedWriter || bundledWriter) && Object.getOwnPropertyDescriptor(p, "writeMesText")?.writable;
   }
 
+  function knownST(p) {
+    if (globalThis.__TAURITAVERN__ || globalThis.__TAURITAVERN_HOST__ || p.writeMesText ||
+        typeof p.onProgressStreaming !== "function" || Object.hasOwn(p, "onProgressStreaming")) return false;
+    const code = Function.prototype.toString.call(p.onProgressStreaming);
+    return code.includes("messageFormatting(") && code.includes("this.messageTextDom.innerHTML");
+  }
+
   // One probe per explicitly measured stream. Key by processor, never by
   // lastResult, which may belong to a previous generation or another chat.
   const tracked = new WeakMap();
@@ -113,11 +122,35 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
     const info = () => ({ requested, chars: typeof message.mes === "string" ? message.mes.length : null });
     if (requested) return () => {
       const stats = tracked.get(p);
-      if (stats?.mode !== "tt" || stats.state !== "completed" || stats.lostWriter || !stats.finalPasses)
+      if (!["st","tt"].includes(stats?.mode) || stats.state !== "completed" || stats.lostWriter || !stats.finalPasses)
         return unavailable();
-      return { ...info(), mode: "deferred",
+      return { ...info(), mode: "deferred", ...(stats.mode === "st" ? { scope: "st-progress" } : {}),
         skipped: stats.skippedFrames, reasoningSkipped: stats.skippedReasoningDom };
     };
+    if (knownST(p)) {
+      if (!Object.isExtensible(p)) return unavailable;
+      // ST has no isolated writer. Measure the full awaited intermediate
+      // progress step, including reasoning, and exclude native finalization.
+      const original = p.onProgressStreaming;
+      let elapsed = 0, peak = 0, calls = 0, live = true;
+      async function measuredST(id, text, final) {
+        if (!live || id !== p.messageId || final) return original.apply(this, arguments);
+        const start = clock();
+        try { return await original.apply(this, arguments); }
+        finally {
+          const ms = Math.max(0, clock() - start);
+          calls++; elapsed += ms; peak = Math.max(peak, ms);
+        }
+      }
+      p.onProgressStreaming = measuredST;
+      return () => {
+        live = false;
+        if (p.onProgressStreaming !== measuredST) return unavailable();
+        delete p.onProgressStreaming;
+        return { ...info(), mode: "native", scope: "st-progress", calls,
+          elapsedMs: +elapsed.toFixed(2), maxMs: +peak.toFixed(2) };
+      };
+    }
     if (Object.hasOwn(p, "onProgressStreaming") || !knownWriter(p)) return unavailable;
     const original = p.writeMesText;
     let calls = 0, total = 0, peak = 0, live = true;
@@ -151,7 +184,6 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
     const progressOriginal = p.onProgressStreaming;
     const stopOriginal = p.onStopStreaming;
     const errorOriginal = p.onErrorStreaming;
-    const progressSource = typeof progressOriginal === "function" ? Function.prototype.toString.call(progressOriginal) : "";
     const id = p.messageId, chat = ctx?.chat, message = chat?.[id];
     const valid = p.type !== "impersonate" && p.type !== "quiet" && Number.isInteger(id) && id >= 0 &&
       Boolean(message && ctx?.eventSource) &&
@@ -285,9 +317,7 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
 
     // ST fallback: no instance writer, so we must skip intermediate
     // onProgressStreaming(). The saved native result remains in the generator.
-    const isST = !ttHost && !p.writeMesText && progressSource.includes("messageFormatting(") &&
-      progressSource.includes("this.messageTextDom.innerHTML");
-    if (!isST) {
+    if (!knownST(p)) {
       reason = "TT/ST 流式渲染实现无法识别，不做破坏性兼容";
       notify(); return;
     }
@@ -333,6 +363,7 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
     } catch (_) {}
   }
   function boot() {
+    if (!disposed && !enabled) enabled = settingsStore?.get(PREF, false) === true;
     if (!enabled || disposed) return false;
     const ctx = context(), emitter = ctx?.eventSource;
     const event = ctx?.eventTypes?.STREAM_TOKEN_RECEIVED ??
