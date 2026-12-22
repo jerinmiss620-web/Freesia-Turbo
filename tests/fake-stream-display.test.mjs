@@ -304,7 +304,9 @@ test("measurement can start before attach, uses the current processor and never 
   h.start();
   await h.p.onProgressStreaming(0, "a", false);
   await h.p.onProgressStreaming(0, "ab", true);
-  assert.deepEqual(read(), {requested:true, mode:"deferred", chars:2, skipped:1, reasoningSkipped:1});
+  const {finalMs,...result}=read();
+  assert.ok(Number.isFinite(finalMs) && finalMs >= 0);
+  assert.deepEqual(result, {requested:true, mode:"deferred", chars:2, skipped:1, reasoningSkipped:1});
   h.setProcessor({messageId:0});
   assert.equal(h.controller.measurePreview(Date.now)().mode, "unavailable");
 });
@@ -342,5 +344,7 @@ test("ST measurement reads the correct processor before its first progress call"
   await h.p.onProgressStreaming(0,"a",false);
   await h.p.onProgressStreaming(0,"ab",true);
   assert.equal(h.calls.length,1);
-  assert.deepEqual(stop(),{mode:"deferred",requested:true,scope:"st-progress",skipped:1,chars:2,reasoningSkipped:0});
+  const {finalMs,...result}=stop();
+  assert.ok(Number.isFinite(finalMs) && finalMs >= 0);
+  assert.deepEqual(result,{mode:"deferred",requested:true,scope:"st-progress",skipped:1,chars:2,reasoningSkipped:0});
 });

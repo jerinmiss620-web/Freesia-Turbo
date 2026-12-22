@@ -1,7 +1,9 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.49)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.50)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
 import { createMobileGuard, mobileMarkup, mobileBoostMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
+import { createRenderBudget } from "./render-budget.js";
+import { bindRollButler, rollMarkup } from "./swipe-manager.js";
 import { createRegexPanelLite } from "./regex-panel-lite.js";
 import { describeSettings } from "./tt-profile.js";
 import { localRegistrationHint } from "./mobile-timeline.js";
@@ -227,7 +229,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.49";
+  const VERSION = "1.4.50";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -11993,24 +11995,24 @@ button.lt-btn.danger {
     const status = root.querySelector(".lt-lite-status");
     if (status) status.textContent = regexLite.status();
   }
-  let swipeManager, openingManager = false;
-  async function openSwipeManager() {
-    if (state.cleaned || openingManager || swipeManager) return;
-    openingManager = true;
-    try {
-      const [module, host] = await Promise.all([
-        import("./swipe-manager.js"), import("../../../../../script.js"),
-      ]);
-      if (!state.cleaned) swipeManager = module.openSwipeManager({
-        win: WIN, context: getSTContext, host, closed: () => { swipeManager = null; },
-      });
-    } catch (e) {
-      WIN.toastr?.error?.("重 Roll 管家未能打开，请刷新酒馆后重试");
-      console.warn("[Freesia Turbo] 重 Roll 管家加载失败", e);
-    } finally { openingManager = false; }
-  }
+  let resetRoll;
 
+  const renderBudget = createRenderBudget({
+    win: WIN, settingsStore, context: getSTContext, hiddenFloors,
+    managed: () => managedChat(WIN),
+    blocked: () => Boolean(WIN.__ltNativeSurface?.active || (vEngine.active &&
+      vEngine.items[0]?.el && !vEngine.items[0].el.isConnected)),
+    loadHost: () => import("../../../../../script.js"),
+    loadManager: async () => (await import("../../../../openai.js")).promptManager,
+    changed() {
+      if (state.cleaned) return;
+      updateTabBadges();
+      updateMinPill();
+      onStateChange?.();
+    },
+  });
   const mobileGuard = createMobileGuard({ win: WIN, fakeStream, hiddenFloors,
+    quietWrites: () => renderBudget.enabled("quietWrites"),
     suiteProfile: {
       controls: {
         avatar: [() => state.avatarCacheEnabled, setAvatarCacheEnabled],
@@ -14341,6 +14343,7 @@ button.lt-btn.danger {
     if (!root || !paneVisible(panel, state.activeTab)) return;
     updateTabBadges();
     if (state.activeTab === "boost") {
+      renderBudget.refresh();
       updateRegexLiteUi(root);
       updateAvatarCacheUi();
       updateWiCacheUi();
@@ -14561,6 +14564,7 @@ button.lt-btn.danger {
 
   function setActiveTab(tabName, savePref = true) {
     const valid = ["bench", "boost", "tle"].includes(tabName) ? tabName : "bench";
+    if (valid !== "boost") resetRoll?.();
     state.activeTab = valid;
     if (savePref) saveJsonPref(STORAGE_KEY_TAB, { tab: valid });
 
@@ -15252,7 +15256,9 @@ button.lt-btn.danger {
     if (fbp && (fbp.avatarTemplateHints || fbp.saveQueue || fbp.parallelBackgrounds || fbp.mvuPreload || fbp.sortableLeakCleanup)) {
       enabledNames.push("前端协同加速");
     }
-    const total = 10 + (hasLib ? 2 : 0) + (hasFb ? 1 : 0);
+    const extra = renderBudget.summary();
+    enabledNames.push(...extra.names);
+    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0);
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
@@ -15481,6 +15487,7 @@ button.lt-btn.danger {
   }
 
   function setMinimized(min) {
+    if (min) resetRoll?.();
     state.minimized = Boolean(min);
     const panel = DOC.getElementById(PANEL_ID);
     const pill = ensureMinPill();
@@ -15732,10 +15739,6 @@ button.lt-btn.danger {
               <div class="lt-sub-status">局部正则达到 100 行时，在隐藏的列表中临时移开按钮区。保留分组和正则执行。请先关闭独立轻量版及对照脚本。</div>
               <div class="lt-sub-status lt-lite-status"></div>
             </div>
-            <div class="lt-box lt-boost-box">
-              <button type="button" class="lt-btn lt-roll-open">重 Roll 管家</button>
-              <div class="lt-sub-status">手动清理指定楼层或已隐藏回复的其他版本。保留当前版本，删除不可逆。</div>
-            </div>
             <div class="lt-info-tip lt-overlap-banner" style="display:none;"></div>
 
             <div class="lt-box lt-boost-box">
@@ -15960,6 +15963,8 @@ button.lt-btn.danger {
               <div class="lt-extclean-list" style="display:none;"></div>
             </div>` : ""}
 
+            ${renderBudget.markup()}
+            ${rollMarkup}
           </div>
 
           <!-- ═══ 标签页 3：TLE 专属 ═══ -->
@@ -16022,7 +16027,9 @@ button.lt-btn.danger {
     });
 
     root.querySelector(".lt-lite-chk").addEventListener("change", e => regexLite.setEnabled(e.currentTarget.checked));
-    root.querySelector(".lt-roll-open").addEventListener("click", openSwipeManager);
+    renderBudget.bind(root);
+    resetRoll = bindRollButler({box: root.querySelector(".lt-roll-box"), context: getSTContext,
+      loadHost: () => import("../../../../../script.js")});
     const noteInput = root.querySelector(".lt-run-note");
     const floorSelect = root.querySelector(".lt-floor-select");
     const avatarChk = root.querySelector(".lt-avatar-chk");
@@ -17015,6 +17022,7 @@ button.lt-btn.danger {
   }
 
   function closePanel() {
+    resetRoll?.();
     state.panelAbort?.abort();
     state.panelAbort = null;
 
@@ -17050,8 +17058,9 @@ button.lt-btn.danger {
     state.presetBoostEnabled = false;
     presetEngine.stop();
     clearTokenizerCache();
+    renderBudget.destroy();
     regexLite.destroy();
-    swipeManager?.close();
+    resetRoll?.();
     mobileGuard.destroy();
     uninstallBlackBoxHooks();
     removeAllListenerShieldHooks();
@@ -17079,6 +17088,7 @@ button.lt-btn.danger {
         if (!state.cleaned && state.shieldRules.length > 0) ensureListenerShieldGuard();
       }, 2000);
     }
+    renderBudget.boot();
     regexLite.boot();
     mobileGuard.boot();
     checkPreviousCrashOnBoot();
@@ -17266,7 +17276,7 @@ button.lt-btn.danger {
     refreshProfile: mobileGuard.refreshProfile,
     refreshExperiments() { mobileGuard.render(); updateTabBadges(); },
     getSummaryState, getEnabledBoostSummary, virtualizerStatus,
-    setRegexLiteEnabled: regexLite.setEnabled, restoreRegexLite: regexLite.boot, openSwipeManager,
+    setRegexLiteEnabled: regexLite.setEnabled, restoreRegexLite: regexLite.boot, restoreRenderBudget: renderBudget.boot,
   };
 }
 

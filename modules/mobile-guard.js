@@ -598,7 +598,7 @@ function summary(h) {
   ].filter(Boolean).join("\n");
 }
 
-export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors, refreshOptions, context, copy, close, version, regexShield, listenerSource, blackBoxKey }) {
+export function createMobileGuard({ win, quietWrites = () => false, suiteProfile, fakeStream, hiddenFloors, refreshOptions, context, copy, close, version, regexShield, listenerSource, blackBoxKey }) {
   const doc = win.document, clock = () => win.performance.now();
   const fps = nativeFps(win, context), visual = visualGuard(win, context);
   const read = key => tryRead(() => JSON.parse(win.localStorage.getItem(prefKey(key))));
@@ -752,62 +752,67 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
   const el = k => root?.querySelector('[data-m="' + k + '"]');
   function render(msg) {
     if (!root) return;
+    const quiet = quietWrites();
+    function put(target,key,value) {
+      if (!quiet || target[key] !== value) target[key] = value;
+    }
     const busy = Boolean(armed || run);
     const rx = shield();
-    el("shield").textContent = rx?.enabled ?
+    put(el("shield"),"textContent",rx?.enabled ?
       "加速侠正则盾已开启 · 当前会话已熔断 " + rx.tripped + " 条。报告会区分开测前与测试中拦截。" :
-      isTT(win) ? "TT 原生正则优先 · 加速侠正则盾关闭" : "";
+      isTT(win) ? "TT 原生正则优先 · 加速侠正则盾关闭" : "");
     profile.refresh();
-    el("config").textContent = describeSettings(settings(), isTT(win));
-    el("stream").textContent = el("series").checked ? "开始跟测" :
-      isTT(win) && managedChat(win) && el("detail").checked ? "测下一次生成 · ChatSurface" : "测下一次生成";
-    el("fps").textContent = "当前 " + (fps.current() ?? "未知") + " FPS";
-    el("target").options[0].textContent = "建议 · " + suggestCap(history) + " FPS";
+    put(el("config"),"textContent",describeSettings(settings(), isTT(win)));
+    put(el("stream"),"textContent",el("series").checked ? "开始跟测" :
+      isTT(win) && managedChat(win) && el("detail").checked ? "测下一次生成 · ChatSurface" : "测下一次生成");
+    put(el("fps"),"textContent","当前 " + (fps.current() ?? "未知") + " FPS");
+    put(el("target").options[0],"textContent","建议 · " + suggestCap(history) + " FPS");
     const backup = fps.saved();
-    el("restore").textContent = "恢复原值" + (backup?.applied === fps.current() ? " " + backup.original : "");
-    el("restore").disabled = busy || !backup || backup.applied !== fps.current();
-    for (const k of ["read", "stream", "apply", "visual", "target", "clear", "series", "storage", "owner", "detail"]) el(k).disabled = busy;
-    el("visual").checked = visual.enabled();
-    el("extend").disabled = busy || !visual.enabled();
-    el("extend").checked = visual.extended();
-    el("ownerLine").style.display = isTT(win) ? "" : "none";
-    el("owner").checked = Boolean(owners);
-    el("ownerStatus").textContent = owners ? "仅追踪新加载脚本，已关联 " + owners.status.linked +
-      " 次注册。名称仅在本页显示，复制时用编号。结束或 15 分钟后停止。" : "";
-    el("coverage").textContent = "";
+    put(el("restore"),"textContent","恢复原值" + (backup?.applied === fps.current() ? " " + backup.original : ""));
+    put(el("restore"),"disabled",busy || !backup || backup.applied !== fps.current());
+    for (const k of ["read", "stream", "apply", "visual", "target", "clear", "series", "storage", "owner", "detail"]) put(el(k),"disabled",busy);
+    put(el("visual"),"checked",visual.enabled());
+    put(el("extend"),"disabled",busy || !visual.enabled());
+    put(el("extend"),"checked",visual.extended());
+    put(el("ownerLine").style,"display",isTT(win) ? "" : "none");
+    put(el("owner"),"checked",Boolean(owners));
+    put(el("ownerStatus"),"textContent",owners ? "仅追踪新加载脚本，已关联 " + owners.status.linked +
+      " 次注册。名称仅在本页显示，复制时用编号。结束或 15 分钟后停止。" : "");
+    let coverage = "";
     if (!busy && el("storage").checked) {
       const missing = unavailableWrites(win);
-      el("coverage").textContent = missing.length ? "预计无法监测写入 " + missing.join("/") :
+      coverage = missing.length ? "预计无法监测写入 " + missing.join("/") :
         "3 个写入接口均可尝试监测，实际覆盖见报告。";
     }
-    el("stop").style.display = busy ? "" : "none";
-    el("attempt").textContent = attemptLabel();
-    el("copy").disabled = busy || !currentHistory().length;
-    el("trace").disabled = busy;
-    el("lastTrace").disabled = false;
-    el("lastTrace").textContent = latest() ? "复制本轮排查" : "免生成自检并复制";
+    put(el("coverage"),"textContent",coverage);
+    put(el("stop").style,"display",busy ? "" : "none");
+    put(el("attempt"),"textContent",attemptLabel());
+    put(el("copy"),"disabled",busy || !currentHistory().length);
+    put(el("trace"),"disabled",busy);
+    put(el("lastTrace"),"disabled",false);
+    put(el("lastTrace"),"textContent",latest() ? "复制本轮排查" : "免生成自检并复制");
     const fake = fakeStream?.snapshot?.();
     const folded = hiddenFloors?.enabled?.() === true;
-    el("fake").checked = !!fake?.enabled;
-    el("tune").disabled = busy || !fake?.enabled;
-    el("undoTune").disabled = busy || !tuning.hasBackup() || Boolean(fake?.enabled);
-    el("tuneStatus").textContent = tuneStatus().message;
-    el("fold").checked = folded;
-    el("fake").disabled = el("fold").disabled = busy;
-    el("fakeStatus").textContent = fake?.reason || "保留流式传输，延迟正文显示。";
-    el("foldStatus").textContent = folded ? "已开启，已挂载的隐藏楼层可逐条展开。" : "已关闭";
-    el("applyMessage").textContent = applyMessage;
-    el("ttHint").style.display = isTT(win) ? "" : "none";
+    put(el("fake"),"checked",!!fake?.enabled);
+    put(el("tune"),"disabled",busy || !fake?.enabled);
+    put(el("undoTune"),"disabled",busy || !tuning.hasBackup() || Boolean(fake?.enabled));
+    put(el("tuneStatus"),"textContent",tuneStatus().message);
+    put(el("fold"),"checked",folded);
+    put(el("fake"),"disabled",el("fold").disabled = busy);
+    put(el("fakeStatus"),"textContent",(fake?.reason || "保留流式传输，延迟正文显示。") + (fake?.lastResult?.finalMs != null ? " · 原生末次更新 " + fake.lastResult.finalMs + " ms" : ""));
+    put(el("foldStatus"),"textContent",folded ? "已开启，已挂载的隐藏楼层可逐条展开。" : "已关闭");
+    put(el("applyMessage"),"textContent",applyMessage);
+    put(el("ttHint").style,"display",isTT(win) ? "" : "none");
     el("detailHint").hidden = !isTT(win) || !el("detail").checked;
-    el("modes").textContent = (isTT(win) ? "TT" : "ST") + " · 假流式" +
-      (fake?.enabled ? "开" : "关") + " · 折叠" + (folded ? "开" : "关");
+    put(el("modes"),"textContent",(isTT(win) ? "TT" : "ST") + " · 假流式" +
+      (fake?.enabled ? "开" : "关") + " · 折叠" + (folded ? "开" : "关"));
     const current = currentHistory();
-    el("readComparison").textContent = readComparison(current);
-    el("comparison").textContent = previewComparison(current);
-    el("recent").textContent = current.slice(0, 2).map(summary).join("\n");
-    el("tip").textContent = (msg || (armed ? (remaining ? "跟测中 · 剩余 " + remaining + " 次。可正常聊天或停止测试。" : "等待发送一条消息，" + attempt.waitSeconds + " 秒后取消等待。") : run ?
+    put(el("readComparison"),"textContent",readComparison(current));
+    put(el("comparison"),"textContent",previewComparison(current));
+    put(el("recent"),"textContent",current.slice(0, 2).map(summary).join("\n"));
+    put(el("tip"),"textContent",(msg || (armed ? (remaining ? "跟测中 · 剩余 " + remaining + " 次。可正常聊天或停止测试。" : "等待发送一条消息，" + attempt.waitSeconds + " 秒后取消等待。") : run ?
       "采集中 · " + phases[run.phase] : applyMessage || "测试会关闭面板，完成后重新打开本页查看结果。")) +
-      (saved ? "" : " 本地存储不可写，当前结果可能无法恢复。");
+      (saved ? "" : " 本地存储不可写，当前结果可能无法恢复。"));
   }
   function archive(h) {
     history = [h, ...history.filter(x => x.at !== h.at)].slice(0, 8);

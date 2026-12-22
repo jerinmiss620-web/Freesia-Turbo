@@ -1,4 +1,4 @@
-// Loaded on demand. Only the final, explicit confirmation can call commit().
+// Inline in the performance pane. Only the final, explicit confirmation can call commit().
 const STALE = '聊天、楼层或版本有变化，请重新预览。';
 const BUSY = '请先结束生成、编辑或切换版本，等酒馆保存完成后重试。';
 const fail = message => { throw new Error(message); };
@@ -174,76 +174,91 @@ export async function commit(plan, { context, host, doc, authorized }) {
   return {floors:plan.rows.length,count:plan.count,warn};
 }
 
-export function openSwipeManager({win,context,host,closed}) {
-  const doc = win.document;
-  const dialog = doc.createElement('dialog');
-  dialog.style.maxWidth = 'min(94vw, 32rem)';
-  dialog.style.maxHeight = '85dvh';
-  dialog.style.overflowY = 'auto';
-  dialog.className = 'popup';
-  dialog.setAttribute('aria-label','重 Roll 管家');
-  dialog.innerHTML = `
-    <div class="flex-container flexFlowColumn" style="text-align:start;gap:8px">
-      <strong class="standoutHeader">重 Roll 管家</strong>
-      <div>只清理当前聊天里角色回复的其他版本。保留当前正文、对应的酒馆助手变量、楼层和隐藏状态。</div>
-      <label class="checkbox_label"><input type="radio" name="ft-scope" value="manual" checked>指定楼层</label>
-      <input class="text_pole" type="text" autocomplete="off" data-ids aria-label="指定楼层" placeholder="例如 #3, 8-12，楼层号从 0 开始">
-      <label class="checkbox_label"><input type="radio" name="ft-scope" value="hidden">已隐藏的角色回复（不发送给 AI）</label>
-      <small>隐藏按酒馆消息标记判断。折叠和滚出屏幕都不算隐藏。</small>
-      <button type="button" class="menu_button" data-preview>预览清理范围</button>
-      <div role="status" data-status></div>
-      <div data-list style="white-space:pre-wrap;max-height:26vh;overflow:auto;overflow-wrap:anywhere"></div>
-      <div data-confirm hidden>
-        <strong>此操作不可逆。其他版本的正文和对应变量将一起删除，建议先导出聊天备份。</strong>
-        <label class="checkbox_label"><input type="checkbox" data-consent>我已核对楼层，确认永久删除列出的其他版本</label>
-        <button type="button" class="menu_button redWarningBG" data-commit disabled>永久清理</button>
-      </div>
-      <button type="button" class="menu_button" data-close>取消并关闭</button>
-    </div>`;
-  const el = q => dialog.querySelector(q);
+export const rollMarkup = `
+            <div class="lt-box lt-butler-box lt-roll-box">
+              <div class="lt-row">
+                <span class="lt-section-label">重 Roll 执事</span>
+                <button type="button" class="lt-btn primary" data-preview>预览清理范围</button>
+              </div>
+              <div class="lt-row">
+                <label class="lt-switch-label"><input type="radio" name="ft-scope" value="manual" checked>指定楼层</label>
+                <input class="lt-input" data-ids aria-label="指定楼层" autocomplete="off" size="15" placeholder="例如 #3, 8-12">
+                <label class="lt-switch-label"><input type="radio" name="ft-scope" value="hidden">已隐藏的角色回复</label>
+              </div>
+              <div class="lt-sub-status">仅保留当前版本及对应的酒馆助手变量。楼层从 #0 开始，隐藏指不发给 AI，折叠不算。</div>
+              <div class="lt-sub-status" role="status" data-status hidden></div>
+              <div class="lt-sub-status" data-list hidden></div>
+              <div data-confirm hidden>
+                <div class="lt-sub-status">此操作不可逆。其他版本和对应变量将永久删除，建议先导出聊天备份。</div>
+                <div class="lt-row">
+                  <label class="lt-switch-label"><input type="checkbox" data-consent>已核对楼层，确认永久删除其他版本</label>
+                  <button type="button" class="lt-btn" data-commit disabled>永久清理</button>
+                  <button type="button" class="lt-btn" data-cancel>取消</button>
+                </div>
+              </div>
+            </div>`;
+
+export function bindRollButler({box, context, loadHost}) {
+  const doc = box.ownerDocument;
+  const el = q => box.querySelector(q);
   const input = el('[data-ids]'), go = el('[data-commit]'), consent = el('[data-consent]');
-  const summary = el('[data-status]'), list = el('[data-list]'), cancel = el('[data-close]');
+  const summary = el('[data-status]'), list = el('[data-list]'), scan = el('[data-preview]');
   const mode = () => el('input[name="ft-scope"]:checked').value;
-  const fields = Array.from(dialog.querySelectorAll('input,button'));
-  let plan, busy = false, disposed = false, unbind;
+  const fields = Array.from(box.querySelectorAll('input,button'));
+  let plan, host, busy = false, revision = 0, unbind;
   function reset(message = '') {
+    revision++;
     plan = null;
+    unbind?.();
+    unbind = null;
     list.textContent = '';
+    list.hidden = true;
+    summary.hidden = !message;
     summary.textContent = message;
     consent.checked = false;
     el('[data-confirm]').hidden = true;
-    input.disabled = mode() === 'hidden';
+    if (!busy) {
+      input.disabled = mode() === 'hidden';
+      scan.disabled = false;
+    }
     go.disabled = true;
   }
-  function close() {
-    if (disposed) return;
-    disposed = true;
-    plan = null;
-    unbind?.();
-    dialog.remove();
-    closed?.();
-  }
-  dialog.addEventListener('cancel',e => { if (busy) e.preventDefault(); });
-  dialog.addEventListener('close',close);
-  cancel.onclick = () => { if (!busy) close(); };
-  for (const radio of dialog.querySelectorAll('input[type="radio"]')) radio.onchange = () => reset();
+  el('[data-cancel]').onclick = () => reset();
+  for (const radio of box.querySelectorAll('input[type="radio"]')) radio.onchange = () => reset();
   input.oninput = () => reset();
   consent.onchange = () => { go.disabled = !plan || !consent.checked || busy; };
-  el('[data-preview]').onclick = () => {
+  scan.onclick = async () => {
     if (busy) return;
     reset();
+    const stamp = revision;
+    scan.disabled = true;
     try {
-      const p = preview(context(),host,doc,mode(),input.value);
-      const skip = p.skipped.length ? ` 跳过 ${p.skipped.length} 楼（无多版本、非角色回复或数据不完整）。` : '';
-      summary.textContent = (p.count ? `本次涉及 ${p.rows.length} 楼，将永久删除 ${p.count} 个其他版本。` : '没有可清理的其他版本。') + skip;
-      list.textContent = p.rows.map(r => `#${r.id}${r.hidden ? '（已隐藏）' : ''}　保留第 ${r.index + 1}/${r.versions.length} 版，删除 ${r.versions.length - 1} 版`).join('\n');
-      if (p.mode === 'manual' && p.skipped.length) list.textContent += '\n跳过 #' + p.skipped.join('、#');
+      const c = context(), key = chatKey(c);
+      host ??= await loadHost();
+      if (stamp !== revision || !box.isConnected) return;
+      const live = context();
+      if (key !== chatKey(live) || live?.chat !== c?.chat) fail(STALE);
+      const p = preview(live,host,doc,mode(),input.value);
+      const skip = p.skipped.length ? ` 跳过 ${p.skipped.length} 楼（单版本、非角色回复或数据不完整）。` : '';
+      summary.hidden = false;
+      summary.textContent = (p.count ? `涉及 ${p.rows.length} 楼，将永久删除 ${p.count} 个其他版本。` : '没有可清理的其他版本。') + skip;
+      const lines = p.rows.map(r => `#${r.id}${r.hidden ? '（已隐藏）' : ''} 保留第 ${r.index + 1}/${r.versions.length} 版，删除 ${r.versions.length - 1} 版`);
+      if (p.mode === 'manual' && p.skipped.length) lines.push('跳过 #' + p.skipped.join('、#'));
+      list.hidden = !lines.length;
+      list.textContent = lines.join(' · ');
       if (!p.count) return;
+      const source = live.eventSource, event = (live.eventTypes ?? live.event_types)?.CHAT_CHANGED;
+      if (source?.on && event) {
+        const invalidate = () => reset();
+        const off = source.on(event,invalidate);
+        unbind = typeof off === 'function' ? off : () => (source.off || source.removeListener)?.call(source,event,invalidate);
+      }
       plan = p;
       plan.input = input.value;
       go.textContent = `永久删除 ${p.count} 个其他版本`;
       el('[data-confirm]').hidden = false;
-    } catch (e) { reset(e.message); }
+    } catch (e) { if (stamp === revision) reset(e.message); }
+    finally { if (stamp === revision) scan.disabled = false; }
   };
   go.onclick = async () => {
     if (busy || !plan || !consent.checked) return;
@@ -253,24 +268,15 @@ export function openSwipeManager({win,context,host,closed}) {
     summary.textContent = '正在核对版本并保存，请勿切换聊天。';
     let message;
     try {
-      const result = await commit(target, { context, host, doc, authorized:() => !disposed &&
-        dialog.open && plan === target && consent.checked && target.input === input.value && target.mode === mode() });
+      const result = await commit(target, { context, host, doc, authorized:() => box.isConnected &&
+        plan === target && consent.checked && target.input === input.value && target.mode === mode() });
       message = `已清理 ${result.floors} 楼的 ${result.count} 个其他版本。${result.warn ? '请重新打开聊天刷新计数。' : ''}`;
     } catch (e) { message = e.message || '未完成，请核对聊天。'; }
     finally {
       busy = false;
       fields.forEach(field => field.disabled = false);
       reset(message);
-      cancel.textContent = '关闭';
     }
   };
-  const c = context(), source = c?.eventSource, event = (c?.eventTypes ?? c?.event_types)?.CHAT_CHANGED;
-  if (source?.on && event) {
-    const invalidate = () => { if (!busy) close(); else plan = null; };
-    const off = source.on(event,invalidate);
-    unbind = typeof off === 'function' ? off : () => (source.off || source.removeListener)?.call(source,event,invalidate);
-  }
-  doc.body.append(dialog);
-  try { dialog.showModal(); } catch (error) { close(); throw error; }
-  return {close, dialog};
+  return () => reset();
 }

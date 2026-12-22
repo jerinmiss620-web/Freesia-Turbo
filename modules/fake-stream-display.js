@@ -12,7 +12,17 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
 
   const context = () => { try { return getContext?.() ?? null; } catch (_) { return null; } };
   const snapshot = () => ({ enabled, active: Boolean(active), reason, lastResult: lastResult && { ...lastResult } });
-  const notify = () => { try { onStatusChange(snapshot()); } catch (_) {} };
+  let version = 0;
+  const notify = (defer = false) => {
+    const ticket = ++version;
+    const publish = () => {
+      if (ticket !== version || disposed) return;
+      try { onStatusChange(snapshot()); } catch (_) {}
+    };
+    if (defer && typeof globalThis.requestAnimationFrame === "function" && !globalThis.document?.hidden) {
+      globalThis.requestAnimationFrame(() => setTimeout(publish,0));
+    } else publish();
+  };
 
   // Restore only the slots we still own. No prototype/fetch/DOM mutation.
   function restore(owner = active?.p) {
@@ -44,7 +54,7 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       h.stats.state === "stopped" ? "本轮停止，已交由酒馆收尾" :
       h.stats.state === "error" ? "发生传输异常，已交由原生流程收尾" :
       "已还原酒馆原生流式显示";
-    notify();
+    notify(h.stats.state === "completed");
   }
 
   function patch(p, overrides, stats, mode) {
@@ -125,7 +135,7 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       if (!["st","tt"].includes(stats?.mode) || stats.state !== "completed" || stats.lostWriter || !stats.finalPasses)
         return unavailable();
       return { ...info(), mode: "deferred", ...(stats.mode === "st" ? { scope: "st-progress" } : {}),
-        skipped: stats.skippedFrames, reasoningSkipped: stats.skippedReasoningDom };
+        finalMs: stats.finalMs, skipped: stats.skippedFrames, reasoningSkipped: stats.skippedReasoningDom };
     };
     if (knownST(p)) {
       if (!Object.isExtensible(p)) return unavailable;
@@ -242,8 +252,9 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
         if (isFinal === true) {
           stats.finalPasses++;
           if (stats.state === "running") stats.state = "completed";
+          const start = performance.now();
           try { return await progressOriginal.apply(this, arguments); }
-          finally { restore(p); }
+          finally { stats.finalMs = Math.round(performance.now() - start); restore(p); }
         }
         // Keep TT's canonical chat state, reasoning processing and metadata.
         return progressOriginal.apply(this, arguments);
@@ -329,8 +340,9 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       }
       if (isFinal === true) {
         stats.finalPasses++; if (stats.state === "running") stats.state = "completed";
+        const start = performance.now();
         try { return await progressOriginal.apply(this, arguments); }
-        finally { restore(p); }
+        finally { stats.finalMs = Math.round(performance.now() - start); restore(p); }
       }
       stats.skippedFrames++;
       return undefined;

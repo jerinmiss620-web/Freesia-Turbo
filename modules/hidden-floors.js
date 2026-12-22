@@ -18,6 +18,7 @@ export function hiddenHistory(ctx, id) {
 export function createHiddenFloors({ win, context, settingsStore }) {
   const doc = win.document;
   let enabled = false, disposed = false, chat, observer, source, previousLast;
+  let dedup = false;
   let opened = new WeakSet();
   const unbind = [];
   const ctx = () => { try { return context(); } catch { return null; } };
@@ -49,8 +50,9 @@ export function createHiddenFloors({ win, context, settingsStore }) {
     const show = opened.has(msg);
     const label = show ? "（收起此楼）" : "（已折叠，点击查看）";
     if (btn.textContent !== label) btn.textContent = label;
-    btn.setAttribute("aria-expanded", String(show));
-    row.setAttribute(FLAG, show ? "open" : "folded");
+    if (!dedup || btn.getAttribute("aria-expanded") !== String(show)) btn.setAttribute("aria-expanded", String(show));
+    const mode = show ? "open" : "folded";
+    if (!dedup || row.getAttribute(FLAG) !== mode) row.setAttribute(FLAG, mode);
   }
   function scan() {
     if (!chat) return;
@@ -184,6 +186,6 @@ export function createHiddenFloors({ win, context, settingsStore }) {
       folded: host?.querySelectorAll('.mes[' + FLAG + '="folded"]').length ?? 0,
       opened: host?.querySelectorAll('.mes[' + FLAG + '="open"]').length ?? 0 };
   }
-  return { boot, setEnabled, snapshot, enabled: () => enabled,
+  return { boot, setDedup(value) { dedup = value; }, setEnabled, snapshot, enabled: () => enabled,
     destroy() { disposed = true; enabled = false; stop(); } };
 }

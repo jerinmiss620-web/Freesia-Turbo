@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.49) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.50) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -15,7 +15,7 @@ import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.49";
+const VERSION = "1.4.50";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -112,13 +112,19 @@ function mountExtensionsMenuEntry() {
   return true;
 }
 
+function streamSummary(snap) {
+  const prior = snap?.lastResult;
+  return (snap?.reason || "尚未初始化") + (prior ? ` · 正文跳过 ${prior.skippedFrames} 次 · 思考预览跳过 ${prior.skippedReasoningDom ?? 0} 次 · 正文收尾 ${prior.finalPasses} 次` : "") +
+    (prior?.finalMs != null ? " · 原生末次更新 " + prior.finalMs + " ms" : "");
+}
+
 function syncSettingsDrawer() {
   const drawer = document.getElementById(DRAWER_ID);
   if (!drawer || !suite) return;
   const st = suite.getSummaryState();
   const setChk = (cls, val) => {
     const el = drawer.querySelector(cls);
-    if (el) el.checked = Boolean(val);
+    if (el && el.checked !== Boolean(val)) el.checked = Boolean(val);
   };
   setChk(".ft-d-avatar", st.avatar);
   setChk(".ft-d-wi", st.wi);
@@ -144,12 +150,12 @@ function syncSettingsDrawer() {
   const fakeStatus = drawer.querySelector(".ft-d-fakestream-status");
   if (fakeStatus) {
     const snap = fakeStream?.snapshot();
-    const prior = snap?.lastResult;
     const linked = suite.tuneStatus();
     drawer.querySelector(".ft-d-tune").disabled = !snap?.enabled;
     drawer.querySelector(".ft-d-undo-tune").disabled = !!snap?.enabled || !linked.backup;
     drawer.querySelector(".ft-d-tune-status").textContent = linked.message;
-    fakeStatus.textContent = (snap?.reason || "尚未初始化") + (prior ? ` · 正文跳过 ${prior.skippedFrames} 次 · 思考预览跳过 ${prior.skippedReasoningDom ?? 0} 次 · 正文收尾 ${prior.finalPasses} 次` : "");
+    const value = streamSummary(snap);
+    if (fakeStatus.textContent !== value) fakeStatus.textContent = value;
   }
   const { onCount, total, enabledNames } = suite.getEnabledBoostSummary();
   const status = suite.virtualizerStatus();
@@ -353,7 +359,6 @@ function mountExtensionsSettingsDrawer() {
           </div>
           <div class="ft-d-tune-status" role="status"></div>
           <label class="checkbox_label" title="100 行起按需还原管理控件，请先关闭独立轻量版和对照脚本"><input type="checkbox" class="ft-d-lite"><span>局部正则列表轻量化</span></label>
-          <button type="button" class="menu_button ft-d-roll">重 Roll 管家</button>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-hidden"><span>隐藏楼层按需展开</span></label>
           <label class="checkbox_label" title="正则防卡死与加速盾：拦截高危回溯正则并合并频繁开关"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死保护</span></label>
           <label class="checkbox_label" title="人设抽屉懒加载、最近聊天缓存与背景墙渲染隔离"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊流畅优化</span></label>
@@ -579,7 +584,6 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-preset")?.addEventListener("change", (e) => suite?.setPresetBoostEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-regex")?.addEventListener("change", (e) => regexShield?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-lite")?.addEventListener("change", e => suite?.setRegexLiteEnabled(e.currentTarget.checked));
-  wrap.querySelector(".ft-d-roll")?.addEventListener("click", () => suite?.openSwipeManager());
   wrap.querySelector(".ft-d-hidden")?.addEventListener("change", e => {
     hiddenFloors?.setEnabled(e.currentTarget.checked);
     syncSettingsDrawer();
@@ -700,7 +704,13 @@ async function main() {
   extCleaner = createDisabledExtensionsCleaner({ settingsStore });
   extUpdater = createExtensionUpdater({ currentVersion: VERSION, channel: CHANNEL, moduleUrl: import.meta.url });
   hiddenFloors = createHiddenFloors({ win: window, context: getSTContext, settingsStore });
-  fakeStream = createFakeStreamDisplay({ getContext: getSTContext, settingsStore, onStatusChange: syncSettingsDrawer });
+  fakeStream = createFakeStreamDisplay({ getContext: getSTContext, settingsStore, onStatusChange: snapshot => {
+    if (snapshot.enabled && (snapshot.active || snapshot.lastResult)) {
+      // A stream only changes the status line. Avoid syncing every setting.
+      const status = document.querySelector("#" + DRAWER_ID + " .ft-d-fakestream-status");
+      if (status) status.textContent = streamSummary(snapshot);
+    } else syncSettingsDrawer();
+  } });
   charPreflight = createCharacterPreflightController({
     settingsStore,
     getVListEnabled: () => Boolean(suite?.virtualizerStatus()?.active),
@@ -745,6 +755,7 @@ async function main() {
       fakeStream?.boot();
       hiddenFloors?.boot();
       suite?.restoreRegexLite();
+      suite?.restoreRenderBudget();
       uiBoost?.ensureDeferredHooks?.({ silentFallback: false });
       mountUiWithRetry();
     };
