@@ -143,7 +143,9 @@ export function createStreamTuning({ win, context, fps, read, store, settings, t
     });
     return true;
   }
-  return { change, canLink, message:()=>message, hasBackup:()=>Boolean(read(key)),
+  return { change, canLink,
+    changePageSize:(value,before)=>safe(()=>writeLoad(value,before),false),
+    message:()=>message, hasBackup:()=>Boolean(read(key)),
     report:()=>({liveHelper:Boolean(helperStore(win)), backup:Boolean(read(key)), status:message}),
     destroy(){ stopped=true; observer?.disconnect(); } };
 }

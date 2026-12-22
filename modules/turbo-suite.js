@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.44)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.45)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
 import { createMobileGuard, mobileMarkup, mobileBoostMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
@@ -192,7 +192,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.44";
+  const VERSION = "1.4.45";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -2610,6 +2610,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     }
 
     scheduleVirtualize(true);
+    try { onStateChange?.(); } catch {}
     log("已启用聊天 DOM 虚拟化（有界投影 + 防抖动 + 划词保护 + 宽度自适应）");
   }
 
@@ -2665,17 +2666,31 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     vEngine.rowGap = 0;
 
     updateVListUi();
+    if (!state.cleaned) { try { onStateChange?.(); } catch {} }
     log("已停用聊天 DOM 虚拟化并完整还原全部楼层");
+  }
+
+  function virtualizerStatus() {
+    const ext = getExternalSurfaceInfo();
+    let reason = "";
+    if (ext.owner === "TauriTavern") {
+      let managed;
+      try { managed = WIN.__TAURITAVERN__?.api?.chatSurface?.isManagedOwnershipRequired?.(); } catch {}
+      reason = managedChat(WIN) ? "TT 原生虚拟化已接管" :
+        managed === false ? "TT 原生虚拟化已关，使用酒馆普通分页" : "检测到 TT 聊天接口，原生虚拟化状态未知";
+    } else if (ext.active) reason = ext.owner + " 已接管";
+    return {active:vEngine.active && !ext.active, reason};
   }
 
   function getVirtualizerStats() {
     const chatEl = DOC.getElementById("chat");
     const mountedMes = chatEl ? chatEl.querySelectorAll(":scope > .mes").length : 0;
     const domNodes = chatEl ? chatEl.querySelectorAll("*").length : 0;
-    const managed = vEngine.active ? vEngine.items.length : mountedMes;
+    const {active,reason} = virtualizerStatus();
+    const managed = active ? vEngine.items.length : 0;
     const detached = Math.max(0, managed - mountedMes);
     return {
-      active: vEngine.active,
+      active, requested:state.vListEnabled, bypass:reason,
       managed,
       mountedMes,
       detached,
@@ -2719,15 +2734,14 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
         badge.textContent = "已避让";
         badge.classList.remove("on");
       } else {
-        badge.textContent = state.vListEnabled ? "运行中" : "未开启";
-        badge.classList.toggle("on", state.vListEnabled);
+        badge.textContent = vEngine.active ? "运行中" : state.vListEnabled ? "等待聊天" : "未开启";
+        badge.classList.toggle("on", vEngine.active);
       }
     }
 
     if (status) {
       const s = getVirtualizerStats();
-      const ownerInfo = ext.owner === "TauriTavern" && !managedChat(WIN)
-        ? "检测到 TT 接口，未确认原生虚拟化接管，请检查 TT 设置并重载" : ext.owner + " 已接管";
+      const ownerInfo = s.bypass;
       const ltHint = ext.active
         ? ` · ${ownerInfo}，本项自动避让防冲突`
         : ext.ltReason
@@ -2737,8 +2751,8 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
         status.textContent = `已自动避让（${ownerInfo}）· 当前 #chat 实装 ${s.mountedMes} 楼 / ${s.domNodes} DOM`;
       } else if (!state.vListEnabled) {
         status.textContent = `关闭状态 · 当前 #chat 实装 ${s.mountedMes} 楼 / ${s.domNodes} DOM${ltHint}`;
-      } else if (s.managed === 0) {
-        status.textContent = `运行中 · 进入任意聊天后自动接管楼层虚拟投影${ltHint}`;
+      } else if (!s.active || s.managed === 0) {
+        status.textContent = `等待挂载聊天楼层${ltHint}`;
       } else {
         const savedPct = s.managed > 0 ? Math.round((s.detached / s.managed) * 100) : 0;
         status.textContent = `已纳管 ${s.managed} 楼 · 实装 ${s.mountedMes} 楼 · 离屏休眠 ${s.detached} 楼 (-${savedPct}%) · 当前 ${s.domNodes} DOM${ltHint}`;
@@ -9866,7 +9880,7 @@ button.lt-btn.danger {
       triggerTarget: state.armedTarget || "未知元素",
       avatarCacheActive: Boolean(state.avatarCacheEnabled),
       wiCacheActive: Boolean(state.wiCacheEnabled),
-      vListActive: Boolean(state.vListEnabled),
+      vListActive: vStats.active,
       uiBoostActive: Boolean(uiBoost?.prefs?.enabled),
       uiBoostDelta: (() => {
         if (!uiBoost) return null;
@@ -10707,7 +10721,7 @@ button.lt-btn.danger {
     const env = d.env || {};
     const vDesc = d.vListActive
       ? `已开启(纳管${d.vStats?.managed ?? "?"}/挂载${d.vStats?.mountedMes ?? "?"}/离屏${d.vStats?.detached ?? "?"})`
-      : "未开启";
+      : d.vStats?.bypass ? "加速侠已避让 · " + d.vStats.bypass : "未运行";
     const notePart = r.note ? ` [${r.note}]` : "";
     if (d.kind === "preset" && d.presetDiag) {
       const pd = d.presetDiag;
@@ -11110,7 +11124,7 @@ button.lt-btn.danger {
 
     const vInfo = d.vListActive
       ? `开(纳管${d.vStats?.managed ?? "?"}/挂载${d.vStats?.mountedMes ?? "?"}/离屏${d.vStats?.detached ?? "?"})`
-      : "关";
+      : d.vStats?.bypass ? "加速侠已避让 · " + esc(d.vStats.bypass) : "未运行";
 
     return `
       <details class="lt-details">
@@ -11932,7 +11946,7 @@ button.lt-btn.danger {
       },
       busy: () => state.cleaned || state.running || state.measuring,
       detect: () => frontendBoosts?.detectOverlappingExtensions() ?? [],
-      state: () => ({ ...getSummaryState(), fold: hiddenFloors?.enabled() }),
+      state: () => ({ ...getSummaryState(), vlist:virtualizerStatus().active, fold: hiddenFloors?.enabled() }),
     },
     refreshOptions: () => { updateTabBadges(); onStateChange?.(); }, regexShield, context: getSTContext, copy: copyTextSafe, close: closePanel, version: VERSION,
     blackBoxKey: STORAGE_KEY_BB_PULSE, listenerSource: fn => {
@@ -15100,7 +15114,7 @@ button.lt-btn.danger {
     if (hiddenFloors?.enabled()) enabledNames.push("隐藏楼层按需展开");
     if (state.avatarCacheEnabled) enabledNames.push("人设头像缓存");
     if (state.wiCacheEnabled) enabledNames.push("世界书缓存");
-    if (state.vListEnabled) enabledNames.push("聊天DOM虚拟化");
+    if (virtualizerStatus().active) enabledNames.push("聊天DOM虚拟化");
     if (state.presetBoostEnabled) enabledNames.push("大预设加速");
     if (regexShield?.prefs?.enabled) enabledNames.push("正则防卡死盾");
     if (uiBoost?.prefs?.enabled) enabledNames.push("界面与切聊加速");
@@ -17134,7 +17148,7 @@ button.lt-btn.danger {
     bindProfile: mobileGuard.bindProfile,
     refreshProfile: mobileGuard.refreshProfile,
     refreshExperiments() { mobileGuard.render(); updateTabBadges(); },
-    getSummaryState,
+    getSummaryState, getEnabledBoostSummary, virtualizerStatus,
   };
 }
 

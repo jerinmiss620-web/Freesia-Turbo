@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.44) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.45) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -15,7 +15,7 @@ import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.44";
+const VERSION = "1.4.45";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -150,26 +150,26 @@ function syncSettingsDrawer() {
     drawer.querySelector(".ft-d-tune-status").textContent = linked.message;
     fakeStatus.textContent = (snap?.reason || "尚未初始化") + (prior ? ` · 正文跳过 ${prior.skippedFrames} 次 · 思考预览跳过 ${prior.skippedReasoningDom ?? 0} 次 · 正文收尾 ${prior.finalPasses} 次` : "");
   }
-  const onCount = [
-    st.avatar,
-    st.wi,
-    st.vlist,
-    st.preset,
-    st.regex,
-    fakeStream?.snapshot()?.enabled,
-    hiddenFloors?.enabled(),
-    st.uiBoost,
-    st.editorPerf,
-    st.charPanelBoost,
-    st.wiPanelBoost,
-    Boolean(st.avatarTemplateHints || st.saveQueue || st.parallelBackgrounds || st.mvuPreload || st.sortableLeakCleanup),
-  ].filter(Boolean).length;
+  const { onCount, total, enabledNames } = suite.getEnabledBoostSummary();
+  const status = suite.virtualizerStatus();
+  const vline = drawer.querySelector(".ft-d-vlist-note");
+  if (vline) {
+    const label = status.reason ? status.reason + " · 加速侠已避让" :
+      status.active ? "加速侠虚拟化运行中" : st.vlist ? "等待聊天挂载" : "";
+    if (vline.textContent !== label) vline.textContent = label;
+    vline.hidden = !label;
+  }
+  const names = drawer.querySelector(".ft-d-boost-names");
+  if (names) {
+    const value = "计入项目 · " + (enabledNames.join("、") || "无") + "。自动清理和黑匣子单独统计。";
+    if (names.textContent !== value) names.textContent = value;
+  }
   const statusEl = drawer.querySelector(".ft-drawer-status");
   if (statusEl) {
     const rxSnap = regexShield?.getUiSnapshot?.();
     const wasmTag = rxSnap?.wasmReady ? " · 🦀WASM就绪" : "";
     const bbTag = st.blackbox ? " · 🛫崩溃监测中" : "";
-    statusEl.textContent = `已启用 ${onCount}/12 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
+    statusEl.textContent = `已启用 ${onCount}/${total} 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
   }
 }
 
@@ -317,7 +317,7 @@ function mountExtensionsSettingsDrawer() {
       </div>
       <div class="inline-drawer-content">
         <div class="ft-drawer-body">
-          <div class="ft-drawer-status">加载中…</div>
+          <details><summary class="ft-drawer-status">加载中…</summary><div class="ft-d-boost-names"></div></details>
           ${profileMarkup(true)}
           <div class="ft-drawer-row">
             <span>更新渠道 · ${CHANNELS[CHANNEL]}</span>
@@ -341,6 +341,7 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="微任务直出缓存人设头像接口，减少切聊与打开面板卡顿"><input type="checkbox" class="ft-d-avatar"><span>⚡ 人设头像加载加速</span></label>
           <label class="checkbox_label" title="微任务直出缓存世界书读取接口，切换聊天/查看世界书更快"><input type="checkbox" class="ft-d-wi"><span>📚 世界书读取加速</span></label>
           <label class="checkbox_label" title="聊天 DOM 虚拟化：长聊天时只渲染当前屏幕附近的楼层，滑动不掉帧"><input type="checkbox" class="ft-d-vlist"><span>🧬 长聊天滑动提速</span></label>
+          <div class="ft-d-vlist-note lt-sub-status" hidden></div>
           <label class="checkbox_label" title="大预设 Sortable 合批与渲染隔离：几百条预设切换、拖动不卡顿"><input type="checkbox" class="ft-d-preset"><span>🎛️ 大预设切换与拖动加速</span></label>
           <label class="checkbox_label" title="保留网络流式，延迟正文预览，兼容时也延迟思考预览。当前 ST/TT 不兼容时自动保留原生行为。"><input type="checkbox" class="ft-d-fakestream"><span>假流式显示（默认关闭）</span></label>
           <div class="ft-d-fakestream-status" role="status" style="font-size:.83em;opacity:.75;overflow-wrap:anywhere;padding-inline:5px;">尚未启用</div>
@@ -697,7 +698,7 @@ async function main() {
   fakeStream = createFakeStreamDisplay({ getContext: getSTContext, settingsStore, onStatusChange: syncSettingsDrawer });
   charPreflight = createCharacterPreflightController({
     settingsStore,
-    getVListEnabled: () => Boolean(suite?.getSummaryState?.()?.vlist),
+    getVListEnabled: () => Boolean(suite?.virtualizerStatus()?.active),
     setVListEnabled: (v) => suite?.setVListEnabled?.(v),
     getRegexShieldEnabled: () => Boolean(regexShield?.prefs?.enabled),
     setRegexShieldEnabled: (v) => regexShield?.setEnabled?.(v),

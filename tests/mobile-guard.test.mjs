@@ -1261,7 +1261,34 @@ test("TT native virtualization off is explicitly reported without enabling it",t
   f.win.__TAURITAVERN__.api.chatSurface.isManagedOwnershipRequired=()=>false;
   const g=f.open(),c=f.controls;
   c.recommend.onclick();
-  assert.match(c.profilePreview.textContent,/请在 TT 设置中开启聊天 DOM 虚拟化并重载/);
+  assert.match(c.profilePreview.textContent,/TT 虚拟化已关 · 普通分页 10/);
   assert.equal(managedChat(f.win),false);
   c.undoProfile.onclick();g.destroy();f.clean();
+});
+
+test("TT ordinary paging selects lite, backs up only page size and preserves manual changes",t=>{
+  const f=profileFixture(t), slider=nativeLoad(f,0), helper=liveHelper(f);
+  f.win.__TAURITAVERN__.api.chatSurface.isManagedOwnershipRequired=()=>false;
+  const g=f.open(),c=f.controls;
+  assert.match(c.profilePreview.textContent,/TT \+ 轻量/);
+  assert.equal(slider.value,"0");
+  c.recommend.onclick();
+  assert.equal(slider.value,"10");assert.equal(f.prefs.chat_truncation,10);
+  assert.equal(helper.writes(),0);assert.equal(f.mock.snapshot().enabled,false);
+  assert.equal(f.prefs.streaming_fps,30);assert.equal(c.visual.checked,false);
+  c.undoProfile.onclick();assert.equal(slider.value,"0");
+  c.recommend.onclick();slider.value="5";f.prefs.chat_truncation=5;
+  c.undoProfile.onclick();assert.equal(slider.value,"5");
+  c.recommend.onclick();assert.equal(slider.value,"5");
+  assert.equal(g.tuneStatus().backup,false);g.destroy();f.clean();
+});
+
+test("TT lite avoids changing host on failure to back up",t=>{
+  const f=profileFixture(t),slider=nativeLoad(f,100);
+  f.win.__TAURITAVERN__.api.chatSurface.isManagedOwnershipRequired=()=>false;
+  const g=f.open(), c=f.controls;
+  f.win.localStorage.setItem=()=>{throw Error("quota")};
+  c.recommend.onclick();assert.equal(slider.value,"100");
+  assert.match(c.profileMessage.textContent,/无法备份/);
+  g.destroy();f.clean();
 });

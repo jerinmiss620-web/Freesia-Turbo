@@ -268,3 +268,45 @@ test("failed heartbeat writes are visible and late token events cannot reopen a 
   tick(4000);fire("stream_token_received");tick(1000);
   assert.equal(api.getBlackBoxState().phase,"armed");assert.equal(raf.size,0);
 });
+
+test("TT 2.5.1 API with native virtualization off bypasses Turbo and excludes it from counts",t=>{
+  const f=setup(t,{tt:true}),api=f.win.__TAURITAVERN__.api.chatSurface;
+  api.isManagedOwnershipRequired=()=>false;
+  const c=f.bind(), before=f.win.fetch;
+  f.ctx.powerUserSettings.chat_truncation=100;
+  f.suite.setVListEnabled(true);
+  assert.ok(f.suite.getSummaryState().vlist);
+  assert.equal(f.suite.virtualizerStatus().active,false);
+  assert.match(f.suite.virtualizerStatus().reason,/普通分页/);
+  assert.equal(f.suite.getEnabledBoostSummary().onCount,0);
+  c.recommend.onclick();
+  assert.equal(f.ctx.powerUserSettings.chat_truncation,10);
+  assert.deepEqual(f.suite.getEnabledBoostSummary().enabledNames,["大文本编辑防卡顿"]);
+  assert.equal(f.win.fetch,before);
+  assert.equal(f.suite.getSummaryState().blackbox,false);
+  assert.equal(f.suite.getSummaryState().autoCleanDisabledExtensions,false);
+  assert.equal(f.ctx.powerUserSettings.streaming_fps,30);
+  c.undoProfile.onclick();
+  assert.equal(f.ctx.powerUserSettings.chat_truncation,100);
+  assert.equal(f.suite.getEnabledBoostSummary().onCount,0);
+  assert.ok(f.suite.getSummaryState().vlist);
+  api.isManagedOwnershipRequired=()=>true;
+  assert.match(f.suite.virtualizerStatus().reason,/已接管/);
+  api.isManagedOwnershipRequired=()=>{throw Error("not ready")};
+  assert.match(f.suite.virtualizerStatus().reason,/未知/);
+});
+
+test("manual lite leaves enabled options alone, avoids panel optimizations and respects other plugins",t=>{
+  const f=setup(t,{tt:true}),c=f.bind();
+  f.ctx.powerUserSettings.chat_truncation=100;
+  f.libraryBoost.prefs.charPanelBoost=true;
+  c.profileMode.value="lite";c.profileMode.onchange();
+  assert.match(c.profilePreview.textContent,/仍已开启.*角色卡/);
+  c.recommend.onclick();
+  assert.equal(f.ctx.powerUserSettings.chat_truncation,100);
+  assert.equal(f.fakeStream.snapshot().enabled,false);
+  assert.equal(f.libraryBoost.prefs.charPanelBoost,true);
+  assert.equal(f.libraryBoost.prefs.wiPanelBoost,false);
+  c.undoProfile.onclick();assert.equal(f.libraryBoost.prefs.charPanelBoost,true);
+  assert.deepEqual(recommend({tt:true,ids:["baibaixiang"],mode:"lite",settings:{managed:false}}).keys,[]);
+});
