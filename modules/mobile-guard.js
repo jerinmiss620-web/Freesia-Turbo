@@ -244,12 +244,15 @@ ${profileMarkup()}
 export const mobileMarkup = `
 <div class="lt-box lt-mobile-tests">
   <div class="lt-row"><b>流式与滑动对照</b><span class="lt-sub-status" data-m="modes"></span></div>
+  <div class="lt-sub-status" data-m="attempt" role="status"></div>
   <div class="lt-sub-status" data-m="shield"></div>
   <div class="lt-row">
     <button type="button" class="lt-btn primary" data-m="trace">联动设置并排查收尾</button>
-    <button type="button" class="lt-btn" data-m="lastTrace">复制本轮排查</button>
+    <button type="button" class="lt-btn" data-m="lastTrace">免生成自检并复制</button>
   </div>
-  <div class="lt-sub-status">开启假流式并适配酒馆加载、帧率和助手渲染。手动发一条消息，回复结束再等 5 秒。仅测试当前配置请选「测下一次生成」。</div>
+  <div class="lt-sub-status" data-m="receipt" role="status"></div>
+  <textarea data-m="output" aria-label="本次导出原文，长按可手动复制" rows="4" readonly hidden></textarea>
+  <div class="lt-sub-status">自检不会请求模型或修改设置。联动排查会开启假流式并适配酒馆加载、帧率和助手渲染。手动发一条消息，回复结束再等 5 秒。仅测试当前配置请选「测下一次生成」。</div>
   <label class="lt-switch-label" data-m="ownerLine"><input type="checkbox" data-m="owner">本次定位酒馆助手子脚本（打开角色前勾选）</label>
   <div class="lt-sub-status" data-m="ownerStatus"></div>
   <div class="lt-sub-status" data-m="ttHint">TT 生成测试会临时跟踪 iframe 创建和收尾监听器，可能影响计时。</div>
@@ -266,9 +269,9 @@ export const mobileMarkup = `
   <div class="lt-sub-status" data-m="comparison" style="white-space:pre-line"></div>
   <div class="lt-sub-status" data-m="tip" role="status"></div>
   <div class="lt-sub-status" data-m="recent" style="white-space:pre-line"></div>
-  <div class="lt-row"><button type="button" class="lt-btn" data-m="copy">复制对照报告</button>
+  <div class="lt-row"><button type="button" class="lt-btn" data-m="copy">复制本版对照记录</button>
     <button type="button" class="lt-btn" data-m="clear">清空记录</button></div>
-  <textarea data-m="output" aria-label="手动复制报告" rows="5" readonly hidden></textarea>
+
 </div>`;
 
 function visualGuard(win, context) {
@@ -596,6 +599,50 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
   let armed = false, saved = true, stopped = false, mounted = false;
   let requested = null, applyMessage = "";
   let probe, timeline, storageProbe, owners, ownerExpiry, remaining = 0, lastChunk = null, baseline, lastTextMutation, lastTextChunks;
+  // Track the latest attempt separately: an aborted wait has no generation
+  // sample. A previous successful test must not become that attempt's result.
+  let attempt = read("-attempt");
+  if (!attempt || attempt.version !== version) attempt = null;
+  const currentHistory = () => history.filter(item => item.version === version);
+  const latest = () => currentHistory().find(h => h.kind === "stream" &&
+    (!attempt || (attempt.status === "saved" && h.at === attempt.sampleAt)));
+  const reasons = {
+    unavailable:"聊天或事件接口未就绪", generating:"生成尚未结束", conflict:"助手流式设置冲突",
+    setup:"联动未完成", busy:"有其他测试运行中", fps:"帧率与目标不符", timeout:"等待超时",
+    stopped:"已手动停止", changed:"切换聊天", exit:"页面离开", interrupted:"上次采集未正常结束",
+    mixed:"测试期间又开始生成", noStream:"未收到流式块", complete:"已完成", next:"下一轮已开始",
+    subscribe:"事件监听未能启动", missing:"未找到对应样本",
+  };
+  function mark(status, reason, sampleAt) {
+    if (!attempt) return;
+    attempt.status = status;
+    attempt.reason = reason;
+    if (sampleAt != null) attempt.sampleAt = sampleAt;
+    saved = store("-attempt",attempt) && saved;
+  }
+  function newAttempt(linked) {
+    const at = Date.now();
+    attempt = {version,at,linked,quiet:0,dry:0,unmatchedChunks:0};
+    mark("preparing");
+    clearExport();
+  }
+  function clearExport() {
+    if (!root) return;
+    el("output").hidden = true;
+    el("output").value = "";
+    el("receipt").textContent = "";
+  }
+  function attemptLabel() {
+    const sample = latest();
+    const label = "v" + version + " · ";
+    if (armed) return label + "已待命，等待发送 · " + ((attempt?.waitSeconds === 900) ? "15 分钟" : "90 秒") + "内有效";
+    if (run?.kind === "stream") return label + "采集中 · " + phases[run.phase];
+    if (sample) return label + new Date(sample.at).toLocaleTimeString() + " · " +
+      (reasons[sample.reason] || "未完成") + " · " + (sample.parts.stream?.tokens ?? 0) + " 块";
+    const old = history.filter(h=>h.version!==version).length;
+    return label + (reasons[attempt?.reason] || "本版尚无生成样本") +
+      (old ? " · 已排除 " + old + " 条旧版记录" : "") + " · 可直接自检，无需生成";
+  }
   const settings = () => renderSettings(win, context());
   const activeTest = () => run ? { at: run.at, kind: run.kind, phase: run.phase } : null;
   const generating = () => context()?.streamingProcessor || doc.body?.dataset?.generating === "true";
@@ -716,9 +763,11 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
         "3 个写入接口均可尝试监测，实际覆盖见报告。";
     }
     el("stop").style.display = busy ? "" : "none";
-    el("copy").disabled = !history.length;
+    el("attempt").textContent = attemptLabel();
+    el("copy").disabled = busy || !currentHistory().length;
     el("trace").disabled = busy;
-    el("lastTrace").disabled = busy || !history.some(h=>h.kind==="stream" && h.version===version);
+    el("lastTrace").disabled = false;
+    el("lastTrace").textContent = latest() ? "复制本轮排查" : "免生成自检并复制";
     const fake = fakeStream?.snapshot?.();
     const folded = hiddenFloors?.enabled?.() === true;
     el("fake").checked = !!fake?.enabled;
@@ -733,10 +782,11 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     el("ttHint").hidden = !isTT(win);
     el("modes").textContent = (isTT(win) ? "TT" : "ST") + " · 假流式" +
       (fake?.enabled ? "开" : "关") + " · 折叠" + (folded ? "开" : "关");
-    el("readComparison").textContent = readComparison(history);
-    el("comparison").textContent = previewComparison(history);
-    el("recent").textContent = history.slice(0, 2).map(summary).join("\n");
-    el("tip").textContent = (msg || (armed ? (remaining ? "跟测中 · 剩余 " + remaining + " 次。可正常聊天或停止测试。" : "等待发送一条消息，90 秒后取消等待。") : run ?
+    const current = currentHistory();
+    el("readComparison").textContent = readComparison(current);
+    el("comparison").textContent = previewComparison(current);
+    el("recent").textContent = current.slice(0, 2).map(summary).join("\n");
+    el("tip").textContent = (msg || (armed ? (remaining ? "跟测中 · 剩余 " + remaining + " 次。可正常聊天或停止测试。" : "等待发送一条消息，" + attempt.waitSeconds + " 秒后取消等待。") : run ?
       "采集中 · " + phases[run.phase] : applyMessage || "测试会关闭面板，完成后重新打开本页查看结果。")) +
       (saved ? "" : " 本地存储不可写，当前结果可能无法恢复。");
   }
@@ -752,6 +802,11 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
       archive({ ...previous, reason: "interrupted" });
     }
     if (previous && saved) store("-pending", null);
+    if (attempt && !["saved","failed"].includes(attempt.status)) {
+      const recovered = currentHistory().find(h=>h.kind==="stream" && h.at===attempt.sampleAt);
+      mark(recovered ? "saved" : "failed", recovered?.reason || "interrupted");
+    }
+    if (attempt?.status==="saved" && !latest()) mark("failed","missing");
     if (read("-visual") === true) visual.enable();
     visual.setExtend(read("-extend") === true);
   }
@@ -899,8 +954,11 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
       }
       currentChat = null;
       archive(run);
+      if (run.kind==="stream") mark("saved",run.reason,run.at);
       if (saved) store("-pending", null);
     }
+    if (armed && !run) mark("failed",reason);
+    if (armed || run) clearExport();
     deadline = pulse = run = part = observer = tracker = chat = startDispatch = last = raf = null;
     boundaries.length = 0;
     armed = false;
@@ -913,7 +971,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     }
     if (!stopped) {
       if (root) { el("series").checked = false; el("storage").checked = false; }
-      render(reason === "timeout" ? "测试已超时，未改动生成。" : "测试已结束，可查看或复制对照报告。");
+      render(reason === "timeout" ? "测试已超时，未改动生成。" : "测试已结束，请查看上方采样状态。");
       if (reason === "complete") win.toastr?.info?.("采集结束，可回到测速诊断查看报告。", "加速侠");
     }
   }
@@ -922,6 +980,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     deadline = win.setTimeout(() => finish(reason), ms);
   }
   function begin(kind) {
+    clearExport();
     armed = false;
     const managed = managedChat(win);
     run = { version, kind, shield: shield(), at: Date.now(), fps: fps.current(), visual: visual.enabled(), managed,
@@ -930,6 +989,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
       activeFpsAtFirstChunk: null,
       tt: isTT(win),
       background: Boolean(doc.hidden), parts: {}, before: tryRead(() => sampleCard(win, chat)) };
+    if (kind === "stream") mark("sampling",null,run.at);
     run.foldEnabled = hiddenFloors?.enabled?.() === true;
     if (kind === "read" && hiddenFloors) {
       run.floors = tryRead(() => hiddenFloors.snapshot());
@@ -990,15 +1050,20 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
       run.storage = storageProbe.coverage;
     }
   }
-  function start(kind, follow = false) {
+  function start(kind, follow = false, linked = false) {
     if (run || armed || stopped) return;
-    saved = true;
+    if (!linked) saved = true;
+    if (kind === "stream" && !linked) newAttempt(false);
+    const reject = (code,msg) => {
+      if (kind === "stream") mark("failed",code);
+      render(msg);
+    };
     const ctx = context();
     chat = doc.getElementById("chat");
-    if (!chat || !ctx?.eventSource?.on || !win.MutationObserver) return render("请在酒馆就绪后打开聊天。");
-    if (!follow && (ctx.streamingProcessor || doc.body?.dataset?.generating === "true")) return render("请等当前生成结束。");
+    if (!chat || !ctx?.eventSource?.on || !win.MutationObserver) return reject("unavailable","请在酒馆就绪后打开聊天。");
+    if (!follow && (ctx.streamingProcessor || doc.body?.dataset?.generating === "true")) return reject("generating","请等当前生成结束。");
     if (kind === "stream" && requested !== null && fps.current() !== requested)
-      return render("未开始测试。目标 " + requested + " FPS，当前 " + (fps.current() ?? "未知") +
+      return reject("fps","未开始测试。目标 " + requested + " FPS，当前 " + (fps.current() ?? "未知") +
         " FPS。请重新应用，或重新选择档位以按当前设置测试。");
     applyMessage = "";
     const watch = (name, fn, method) => unbind.push(listen(ctx, name, fn, method));
@@ -1015,7 +1080,10 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     unbind.push(() => win.removeEventListener("pagehide", exit), () => doc.removeEventListener("visibilitychange", visibility));
     watch("CHAT_CHANGED", () => finish("changed"));
     watch("GENERATION_STARTED", (type, opts, dry) => {
-      if (dry || type === "quiet") return;
+      if (dry || type === "quiet") {
+        if (armed) attempt[dry ? "dry" : "quiet"]++;
+        return;
+      }
       if (run?.phase === "tail" && remaining > 1 && run.parts.stream) {
         // A user may send again before the 5 s tail expires. A fresh listener
         // does not receive this already-dispatched event.
@@ -1030,10 +1098,13 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     else {
       armed = true;
       if (!follow) remaining = el("series")?.checked ? 3 : 0;
-      limit(remaining ? 900000 : 90000, "timeout");
+      attempt.waitSeconds = (linked || remaining) ? 900 : 90;
+      mark("armed");
+      limit(attempt.waitSeconds*1000, "timeout");
       const canTime = ctx.eventSource.makeFirst && ctx.eventSource.makeLast;
       // Bracket the listener group using the public bus, never wrap callbacks.
       watch("STREAM_TOKEN_RECEIVED", () => {
+        if (armed && !run) attempt.unmatchedChunks++;
         if (!run || run.phase === "tail") return;
         if (run.phase === "wait") {
           run.activeFpsAtFirstChunk = fps.current();
@@ -1100,6 +1171,49 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     win.toastr?.info?.(kind === "read" ? "请上下滑动聊天 20 秒。" :
       "当前 " + (fps.current() ?? "未知") + " FPS，请发送或重新生成，结束后再等 5 秒。", "加速侠");
   }
+  function selfCheck() {
+    // Test the observer on a detached node and the storage round trip on a
+    // temporary key. Never dispatch synthetic model events to other plugins.
+    const ctx = context(), bus = ctx?.eventSource;
+    const observerOK = tryRead(() => {
+      const box = doc.createElement("div");
+      const mo = new win.MutationObserver(()=>{});
+      try {
+        mo.observe(box,{childList:true});
+        box.appendChild(doc.createElement("span"));
+        return mo.takeRecords().length > 0;
+      } finally { mo.disconnect(); }
+    }, false);
+    const key = "-selfcheck-" + Date.now();
+    const storageOK = store(key,1) && read(key) === 1;
+    store(key,null);
+    const snapshot = fakeStream?.snapshot?.();
+    return { type:"preflight", version, checkedAt:Date.now(), tt:isTT(win), status:attemptLabel(),
+      attempt, phase:run?.phase || null, armed, historyCount:currentHistory().length,
+      excludedOlder:history.filter(h=>h.version!==version).length,
+      settings:settings(), tuning:tuning.report(), fakeEnabled:!!snapshot?.enabled,
+      readiness:{chat:!!doc.getElementById("chat"), subscription:typeof bus?.on==="function",
+        groupedTiming:!!(bus?.makeFirst && bus?.makeLast), observerOK, storageOK,
+        generating:!!generating(), suiteBusy:!!suiteProfile?.busy?.(), background:!!doc.hidden,
+        activeProcessor:!!ctx?.streamingProcessor, sampledHistorySaved:saved},
+      samples:[] };
+  }
+  async function exportReport(data, title) {
+    const txt=JSON.stringify(data,null,2);
+    const area=el("output");
+    area.value=txt; area.hidden=false; area.scrollTop=0;
+    const receipt=el("receipt");
+    receipt.textContent = "正在复制" + title;
+    try {
+      await copy(txt);
+      if (area.value===txt) receipt.textContent = "已请求复制" + title + " · 首行标识 " + data.type + "。若粘贴不符，请长按下方原文复制。";
+    } catch {
+      if (area.value===txt) {
+        receipt.textContent = "自动复制失败，请长按下方原文复制。";
+        area.select?.();
+      }
+    }
+  }
   function mount(node) {
     root = node;
     bindProfile(node, "panel");
@@ -1146,36 +1260,49 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
       render();
     };
     el("trace").onclick = () => {
-      if (!doc.getElementById("chat") || !context()?.eventSource?.on || !win.MutationObserver)
-        return render("请在酒馆就绪后打开聊天。");
-      if (!tune("on")) return render(tuneWarning);
-      el("series").checked = false;
-      start("stream");
+      if (armed || run || stopped) return;
+      saved=true;
+      newAttempt(true);
+      try {
+        if (!doc.getElementById("chat") || !context()?.eventSource?.on || !win.MutationObserver) {
+          mark("failed","unavailable");
+          return render("请在酒馆就绪后打开聊天。");
+        }
+        if (!tune("on")) {
+          mark("failed",generating() ? "generating" : suiteProfile?.busy?.() ? "busy" :
+            settings().streaming ? "conflict" : "setup");
+          return render(tuneWarning);
+        }
+        el("series").checked = false;
+        start("stream",false,true);
+      } catch {
+        finish("subscribe");
+        mark("failed","subscribe");
+        render("开测失败，可直接复制自检。");
+      }
     };
-    el("lastTrace").onclick = async () => {
-      const h = history.find(item=>item.kind==="stream" && item.version===version);
-      if (!h) return;
-      const txt = JSON.stringify({version, summary:tailReport(h), samples:[h]},null,2);
-      const area = el("output");
-      try { await copy(txt); area.hidden=true; render("已复制最近一轮生成排查。"); }
-      catch { area.hidden=false; area.value=txt; area.select(); render("请在下方手动复制。"); }
+    el("lastTrace").onclick = () => {
+      const h = latest();
+      if (!h) return exportReport(selfCheck(),"自检报告");
+      return exportReport({type:"trace",version,summary:tailReport(h),samples:[h]},"本轮排查");
     };
     el("read").onclick = () => start("read");
     el("stream").onclick = () => start("stream");
     el("stop").onclick = () => finish("stopped");
     el("clear").onclick = () => {
       history = [];
+      attempt=null;
+      store("-attempt",null);
+      clearExport();
       lastRead = lastStream = null;
       saved = store("-history", []) && store("-pending", null);
-      el("output").value = "";
-      el("output").hidden = true;
       render("已清空测试记录。");
     };
-    el("copy").onclick = async () => {
-      const txt = JSON.stringify({ version, comparison: previewComparison(history), readComparison: readComparison(history), samples: history }, null, 2);
-      const area = el("output");
-      try { await copy(txt); area.hidden = true; render("已复制最近 " + history.length + " 次测试。"); }
-      catch { area.hidden = false; area.value = txt; area.select(); render("请在下方手动复制。"); }
+    el("copy").onclick = () => {
+      const samples=currentHistory();
+      if (!samples.length) return exportReport(selfCheck(),"自检报告");
+      return exportReport({type:"comparison",version,attempt,comparison:previewComparison(samples),
+        readComparison:readComparison(samples),samples},"本版对照记录");
     };
     render();
   }

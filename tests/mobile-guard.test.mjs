@@ -1044,3 +1044,74 @@ test("unconfirmed helper persistence is visible and repeated activation does not
   assert.match(g.tuneStatus().message,/保留手动改动/);
   g.destroy();f.clean();
 });
+
+test("legacy-only history produces an explicit preflight without touching the chat or settings",async t=>{
+  const f=profileFixture(t), key="freesia-turbo-01-mobile-v1-history";
+  const old=[{kind:"stream",at:1797911719880,version:"1.4.38",parts:{stream:{tokens:5806}}},
+    {kind:"read",version:"1.4.38",parts:{}},{kind:"read",version:"1.4.38",parts:{}}];
+  f.store.set(key,JSON.stringify(old));
+  const before=JSON.stringify([f.prefs,f.render]);
+  let disconnected=false;
+  f.win.MutationObserver=class {
+    observe(box){this.box=box}
+    takeRecords(){return this.box.added?[{}]:[]}
+    disconnect(){disconnected=true}
+  };
+  f.doc.createElement=()=>({appendChild(){this.added=true;}});
+  const g=f.open(), c=f.controls;
+  assert.equal(c.lastTrace.textContent,"免生成自检并复制");
+  assert.equal(c.copy.disabled,true);
+  assert.match(c.attempt.textContent,/已排除 3 条旧版/);
+  assert.equal(c.recent.textContent,"");
+  await c.lastTrace.onclick();
+  const data=JSON.parse(c.copied);
+  assert.equal(data.type,"preflight");
+  assert.equal(data.readiness.storageOK && data.readiness.observerOK && disconnected,true);
+  assert.equal(data.excludedOlder,3);assert.deepEqual(data.samples,[]);
+  assert.doesNotMatch(c.copied,/private|secret|5806/);
+  assert.equal(c.output.value,c.copied);assert.equal(c.output.hidden,false);
+  assert.equal(JSON.stringify([f.prefs,f.render]),before);
+  assert.equal(f.store.get(key),JSON.stringify(old));
+  assert.equal(f.store.size,1);
+  g.destroy();f.clean();
+});
+
+test("failed attempt supersedes previous trace, explains waiting and persists timeout across page reload",async t=>{
+  const f=profileFixture(t),g=f.open(),c=f.controls;
+  g.start("stream");f.es.emit("generation_started");f.es.emit("stream_token_received");
+  f.es.emit("generation_ended");f.tick(5000);
+  await c.lastTrace.onclick();assert.equal(JSON.parse(c.copied).type,"trace");
+  f.doc.body.dataset.generating="true";c.trace.onclick();
+  assert.equal(c.output.hidden,true);
+  await c.lastTrace.onclick();
+  assert.equal(JSON.parse(c.copied).attempt.reason,"generating");
+  delete f.doc.body.dataset.generating;
+  c.trace.onclick();f.tick(90000);
+  f.es.emit("generation_started","quiet");f.es.emit("generation_started","normal",{},true);
+  f.es.emit("stream_token_received","secret");
+  await c.lastTrace.onclick();
+  const waiting=JSON.parse(c.copied);
+  assert.equal(waiting.armed,true);assert.equal(waiting.attempt.waitSeconds,900);
+  assert.equal(waiting.attempt.unmatchedChunks,1);assert.equal(waiting.attempt.quiet,1);
+  assert.equal(waiting.attempt.dry,1);assert.deepEqual(waiting.samples,[]);
+  f.tick(810000);
+  assert.match(c.attempt.textContent,/等待超时/);
+  g.destroy();f.clean();
+  const next=f.open();
+  await c.lastTrace.onclick();
+  const result=JSON.parse(c.copied);
+  assert.equal(result.attempt.reason,"timeout");assert.deepEqual(result.samples,[]);
+  c.clear.onclick();await c.lastTrace.onclick();assert.equal(JSON.parse(c.copied).attempt,null);
+  next.destroy();f.clean();
+});
+
+test("linked wait cancelled by chat switch and listener failures retain a usable preflight",async t=>{
+  const f=profileFixture(t),g=f.open(),c=f.controls;
+  c.trace.onclick();f.es.emit("switch");await c.lastTrace.onclick();
+  assert.equal(JSON.parse(c.copied).attempt.reason,"changed");
+  f.es.makeFirst=()=>{throw Error("private internal error")};
+  c.trace.onclick();await c.lastTrace.onclick();
+  assert.equal(JSON.parse(c.copied).attempt.reason,"subscribe");
+  assert.doesNotMatch(c.copied,/private/);
+  g.destroy();f.clean();
+});
