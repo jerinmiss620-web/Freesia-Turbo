@@ -264,7 +264,7 @@ export const mobileMarkup = `
     <button type="button" class="lt-btn primary" data-m="stream">测下一次生成</button>
     <button type="button" class="lt-btn" data-m="stop">停止测试</button>
   </div>
-  <div class="lt-sub-status" data-m="how">在「性能优化」只改一项，同一聊天各测一轮。假流式选「测下一次生成」，保持原生流式开启。助手深度 2 和 1 或折叠开关选「测滑动 20 秒」，两次滑过同一段历史。</div>
+  <div class="lt-sub-status" data-m="how">在「性能优化」只改一项，同一聊天各测一轮。假流式选「测下一次生成」，保持原生流式开启。TLE 渐隐侠开关、助手深度 2 和 1 或折叠开关选「测滑动 20 秒」，两次滑过同一段历史。</div>
   <div class="lt-sub-status" data-m="readComparison" style="white-space:pre-line"></div>
   <div class="lt-sub-status" data-m="comparison" style="white-space:pre-line"></div>
   <div class="lt-sub-status" data-m="tip" role="status"></div>
@@ -446,7 +446,8 @@ export function previewComparison(history) {
   const [off, on] = latest.preview.requested ? [prev, latest] : [latest, prev];
   if (latest.settingsChanged || prev.settingsChanged || JSON.stringify(latest.settings) !== JSON.stringify(prev.settings))
     return "两轮宿主或助手渲染设置不一致，请固定配置再测。";
-  if (latest.tt !== prev.tt || latest.preview.scope !== prev.preview.scope ||
+  if (latest.fadeClass !== prev.fadeClass || latest.fadeChanged || prev.fadeChanged ||
+      latest.tt !== prev.tt || latest.preview.scope !== prev.preview.scope ||
       latest.foldEnabled !== prev.foldEnabled || latest.foldChanged || prev.foldChanged ||
       latest.previousStreamAt !== prev.at || pair.some(h => h.shieldChanged || h.fps == null ||
       h.activeFpsAtFirstChunk !== h.fps) || off.fps !== on.fps || off.visual !== on.visual ||
@@ -490,7 +491,12 @@ export function readComparison(history) {
   const foldTest = h.floors.enabled !== prev.floors.enabled;
   const depthTest = h.settings && prev.settings && h.settings.depth != null &&
     prev.settings.depth != null && h.settings.depth !== prev.settings.depth;
-  if (!foldTest && !depthTest) return "未观察到折叠或助手深度切换。只改其中一项，再测相同路段。";
+  const fadeTest = typeof h.fadeClass === "boolean" && typeof prev.fadeClass === "boolean" && h.fadeClass !== prev.fadeClass;
+  if (h.fadeChanged || prev.fadeChanged) return "采样期间渐隐标记发生变化，请先等聊天区稳定。";
+  if (!foldTest && !depthTest && !fadeTest) return "未观察到渐隐侠、折叠或助手深度切换。只改其中一项，再测相同路段。";
+  if (fadeTest && (foldTest || depthTest || h.totalFloors !== prev.totalFloors ||
+      h.shieldChanged || prev.shieldChanged || h.shield?.enabled !== prev.shield?.enabled))
+    return "渐隐之外的设置或楼数也有变化，暂不对比。";
   if (h.settingsChanged || prev.settingsChanged || Boolean(h.settings) !== Boolean(prev.settings) ||
       (h.settings && Object.keys(h.settings).some(k => (foldTest || k !== "depth") && h.settings[k] !== prev.settings[k])))
     return "宿主或助手设置同时变化，请一次只测一项。";
@@ -498,14 +504,17 @@ export function readComparison(history) {
   if (h.previousReadAt !== prev.at || h.tt !== prev.tt || h.visual !== prev.visual ||
       [h, prev].some(x => !x.parts.read?.scrolls || !x.parts.read.frames))
     return "滑动对照需在同一聊天保持前台和减效设置一致，两轮都要实际滑动。";
-  if (!foldTest && !h.settings.helper) return "未确认酒馆助手渲染已启用，无法比较深度。";
+  if (depthTest && !h.settings.helper) return "未确认酒馆助手渲染已启用，无法比较深度。";
   if (foldTest && !on.foldPeak) return "未观察到折叠楼层，请滑过包含隐藏消息的历史区域再测。";
   const a = off.parts.read, b = on.parts.read;
-  return [foldTest ? "最近两轮 · 隐藏楼层折叠关 → 开" :
+  return [fadeTest ? "最近两轮 · TLE 渐隐标记 " + (prev.fadeClass ? "开 → 关" : "关 → 开") :
+    foldTest ? "最近两轮 · 隐藏楼层折叠关 → 开" :
       "最近两轮 · 助手渲染深度 " + prev.settings.depth + " → " + h.settings.depth,
     foldTest ? "最多同时观察到 " + on.foldPeak + " 个折叠楼层" :
       "iframe 新增 " + a.iframeRebuilds + " → " + b.iframeRebuilds + " · 加载 " + a.iframeLoads + " → " + b.iframeLoads,
     "最长帧间隔 " + a.maxGap + " → " + b.maxGap + " ms · ≥250 ms " + a.stalls + " → " + b.stalls + " 次",
+    ...(fadeTest ? ["平均回调帧率 " + (a.frames*1000/a.ms).toFixed(1) + " → " + (b.frames*1000/b.ms).toFixed(1) +
+      " · ≥50 ms 间隔 " + (a.slowFrames ?? 0) + " → " + (b.slowFrames ?? 0) + " 次"] : []),
     "滚动事件 " + a.scrolls + " → " + b.scrolls + " 次 · 路径和速度不同会影响结果"].join("\n");
 }
 
@@ -553,6 +562,8 @@ function summary(h) {
       h.floors.mounted + " 楼 · 折叠观测峰值 " + h.foldPeak + " 楼" : "",
     h.settings ? "开测时 · " + (h.tt ? "TT 虚拟化" + (h.settings.managed == null ? "未知" : h.settings.managed ? "开" : "关") + " · " : "") +
       "加载 " + (h.settings.load ?? "?") + " · 助手深度 " + (h.settings.depth ?? "?") : "",
+    h.fadeClass != null ? "TLE 渐隐标记" + (h.fadeClass ? "开" : "关") +
+      (h.fadeChanged ? "（测试中变化）" : "") : "",
     h.settingsChanged ? "测试期间渲染设置发生变化。" : "",
     h.mountedPeak != null ? "实装楼层采样峰值 " + h.mountedPeak + " / " + (h.totalFloors ?? "?") +
       " · 聊天区 style 采样峰值 " + (h.stylePeak ?? "?") : "",
@@ -704,6 +715,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
   }
   function updateStats() {
     part.ms = elapsed();
+    if (run.fadeClass !== chat?.classList?.contains?.("tle-chat-fade-active")) run.fadeChanged = true;
     const current = settings();
     if (JSON.stringify(run.settings) !== JSON.stringify(current)) {
       run.settingsChanged = true;
@@ -874,6 +886,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
           part.maxGapAtMs = Math.round(now - since);
           part.maxGapFromMs = Math.round(last - since);
         }
+        if (gap >= 50 && run.kind === "read") part.slowFrames = (part.slowFrames || 0) + 1;
         if (gap >= 250) part.stalls++;
       }
     }
@@ -992,6 +1005,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
       tt: isTT(win),
       background: Boolean(doc.hidden), parts: {}, before: tryRead(() => sampleCard(win, chat)) };
     if (kind === "stream") mark("sampling",null,run.at);
+    run.fadeClass = chat.classList?.contains?.("tle-chat-fade-active");
     run.foldEnabled = hiddenFloors?.enabled?.() === true;
     if (kind === "read" && hiddenFloors) {
       run.floors = tryRead(() => hiddenFloors.snapshot());
@@ -1193,6 +1207,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     return { type:"preflight", version, checkedAt:Date.now(), tt:isTT(win), status:attemptLabel(),
       attempt, phase:run?.phase || null, armed, historyCount:currentHistory().length,
       excludedOlder:history.filter(h=>h.version!==version).length,
+      fadeClass:doc.getElementById("chat")?.classList?.contains?.("tle-chat-fade-active"),
       settings:settings(), tuning:tuning.report(), fakeEnabled:!!snapshot?.enabled,
       readiness:{chat:!!doc.getElementById("chat"), subscription:typeof bus?.on==="function",
         groupedTiming:!!(bus?.makeFirst && bus?.makeLast), observerOK, storageOK,

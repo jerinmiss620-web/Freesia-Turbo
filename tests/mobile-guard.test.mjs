@@ -1177,3 +1177,23 @@ test("TT leaves a later console wrapper intact and stops sampling on chat switch
   assert.equal(s.signal,"displaced");assert.equal(s.completed,0);assert.equal(seen,1);
   g.destroy();f.clean();
 });
+
+test("TLE fade comparison tracks actual class and rejects mixed settings or mid-run switches",async t=>{
+  const f=profileFixture(t),g=f.open(),c=f.controls;
+  let enabled=true;
+  f.chat.classList={contains:n=>enabled && n==="tle-chat-fade-active"};
+  const read=(v,gap,edit)=>{
+    enabled=v;g.start("read");f.chat.dispatchEvent(new Event("scroll"));
+    f.frame(gap);edit?.();f.tick(20000);
+  };
+  read(true,180);read(false,26);
+  assert.match(c.readComparison.textContent,/渐隐标记 开 → 关/);
+  assert.match(c.readComparison.textContent,/≥50 ms 间隔 1 → 0/);
+  await c.copy.onclick();
+  assert.deepEqual(JSON.parse(c.copied).samples.map(h=>h.fadeClass),[false,true]);
+  f.render.depth=1;read(true,90);
+  assert.doesNotMatch(c.readComparison.textContent,/最长帧间隔/);
+  read(false,25,()=>enabled=true);
+  assert.match(c.readComparison.textContent,/采样期间渐隐标记发生变化/);
+  g.destroy();f.clean();
+});

@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.42) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.43) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -15,7 +15,7 @@ import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "tt-mobile-guard";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.42";
+const VERSION = "1.4.43";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -363,7 +363,7 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="仅回收已脱离页面的柏宝箱预设拖拽列表"><input type="checkbox" class="ft-d-sortable"><span>柏宝箱离屏拖拽实例回收</span></label>
           <label class="checkbox_label" title="自动清理已卸载旧扩展遗留在 disabledExtensions 的残留记录"><input type="checkbox" class="ft-d-extclean"><span>🧹 自动清理已卸载旧扩展残留</span></label>
           <label class="checkbox_label" title="切换角色时检查源码线索，仅提示，不修改正则或脚本"><input type="checkbox" class="ft-d-charpf"><span>🔎 切换角色时自动静态体检</span></label>
-          <label class="checkbox_label" title="流式崩溃监测：极轻量记录异常前最后一个卡顿来源"><input type="checkbox" class="ft-d-blackbox"><span>🛫 崩溃记录监测（极轻量）</span></label>
+          <label class="checkbox_label" title="生成和收尾 5 秒内记录卡顿与中断线索"><input type="checkbox" class="ft-d-blackbox"><span>🛫 崩溃记录监测（极轻量）</span></label>
         </div>
       </div>
     </div>

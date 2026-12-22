@@ -178,3 +178,93 @@ test("manual combination survives reload, restore failure retains only pending s
   els.undoProfile.onclick();
   assert.equal(f.memory.has(key),false);
 });
+
+const prefix = "freesia-turbo-01-blackbox-";
+function monitorFixture(t) {
+  t.mock.timers.enable({apis:["setTimeout","setInterval","Date"],now:10000});
+  const f=setup(t,{tt:true}), api=f.suite._lifecycleTestApi, notices=[],raf=new Map();
+  let id=0;
+  Object.assign(f.win,{
+    requestAnimationFrame:fn=>{raf.set(++id,fn);return id},cancelAnimationFrame:k=>raf.delete(k),
+    setInterval,clearInterval,performance:{now:()=>Date.now()},
+    toastr:{info:m=>notices.push(m),warning:m=>notices.push(m)}
+  });
+  f.ctx.event_types={};
+  f.ctx.chat=[{mes:"private-long-text".repeat(1024)}];
+  const tick=ms=>t.mock.timers.tick(ms);
+  const frame=ms=>{tick(ms);for(const [n,fn] of [...raf]){raf.delete(n);fn(Date.now())}};
+  const read=key=>JSON.parse(f.memory.get(prefix+key)||"null");
+  const fire=name=>f.ctx.eventSource.emit(name);
+  t.after(()=>api.uninstallBlackBoxHooks());
+  return {...f,api,notices,frame,fire,read,tick,raf};
+}
+
+test("black box stays armed without idle work and records 5 s of tail without message text",t=>{
+  const {api,fire,read,tick,frame,raf,memory,notices}=monitorFixture(t);
+  api.setBlackBoxEnabled(true);
+  assert.equal(raf.size,0);assert.equal(read("pulse"),null);
+  fire("generation_started");assert.equal(read("pulse").phase,"wait");
+  fire("stream_token_received");frame(100);
+  fire("generation_ended");assert.equal(api.getBlackBoxState().phase,"tail");
+  assert.equal(read("pulse").phase,"tail");assert.equal(read("pulse").tokenCount,1);
+  frame(264);tick(1500);
+  assert.equal(read("pulse").tailMaxGapMs,264);
+  assert.equal(read("pulse").lastChars,17*1024);
+  assert.doesNotMatch(JSON.stringify([...memory]),/private-long-text/);
+  fire("generation_ended");tick(3235);assert.equal(read("pulse").phase,"tail");
+  tick(1);assert.equal(read("pulse"),null);assert.equal(raf.size,0);
+  assert.equal(api.getBlackBoxState().phase,"armed");assert.equal(notices.length,0);
+});
+
+test("black box doesn't let a prior tail stop a new reply, normal page exit clears the marker",t=>{
+  const {api,fire,read,tick,win,raf,notices}=monitorFixture(t);
+  api.setBlackBoxEnabled(true);fire("generation_started");fire("generation_ended");
+  tick(200);fire("generation_started");fire("stream_token_received");tick(5000);
+  assert.equal(read("pulse").phase,"stream");
+  fire("generation_ended");win.dispatchEvent(new Event("pagehide"));
+  assert.equal(read("pulse"),null);assert.equal(read("start"),null);
+  api.checkPreviousCrashOnBoot();tick(6000);
+  assert.equal(api.getRecoveredCrash(),null);assert.equal(raf.size,0);assert.equal(notices.length,0);
+});
+
+test("background, missing chunks and missing unload alone do not warn, retain a neutral record",t=>{
+  const {api,fire,read,tick,doc,memory,notices}=monitorFixture(t);
+  api.setBlackBoxEnabled(true);fire("generation_started");fire("stream_token_received");
+  doc.hidden=true;doc.dispatchEvent(new Event("visibilitychange"));
+  const old=read("pulse");assert.equal(old.visibilityState,"hidden");
+  fire("generation_stopped");
+  for(const pulse of [{...old,freezeCount:3},{...old,visibilityState:"visible",tokenCount:0,freezeCount:3},
+    {...old,visibilityState:"visible",tokenCount:30,durationMs:8000}]){
+    memory.set(prefix+"pulse",JSON.stringify(pulse));api.checkPreviousCrashOnBoot();tick(1600);
+    assert.equal(notices.length,0);assert.equal(read("pulse"),null);
+    assert.equal(api.getRecoveredCrash().tokenCount,pulse.tokenCount);
+  }
+  assert.match(api.getRecoveredCrash().crashType,/无法确认闪退/);
+});
+
+test("interrupted tail records visible freezes, healthy manual close cannot displace stronger evidence",t=>{
+  const {api,fire,read,frame,tick,memory,notices}=monitorFixture(t);
+  api.setBlackBoxEnabled(true);fire("generation_started");fire("stream_token_received");
+  fire("generation_ended");frame(900);tick(600);
+  const pulse=read("pulse"),start=read("start");fire("chat_changed");
+  assert.equal(read("pulse"),null);
+  memory.set(prefix+"pulse",JSON.stringify(pulse));memory.set(prefix+"start",JSON.stringify(start));
+  api.checkPreviousCrashOnBoot();tick(1600);
+  assert.equal(notices.length,1);
+  const report=api.buildCrashAutopsyMarkdown(api.getRecoveredCrash());
+  assert.match(report,/生成已结束 · 收尾 1500 ms/);assert.match(report,/最长帧间隔 900 ms/);
+  assert.doesNotMatch(report,/private-long-text|验尸/);
+  memory.set(prefix+"pulse",JSON.stringify({...pulse,tokenCount:0}));
+  api.checkPreviousCrashOnBoot();tick(1600);
+  assert.equal(read("crash").tokenCount,1);assert.equal(notices.length,1);
+});
+
+test("failed heartbeat writes are visible and late token events cannot reopen a tail",t=>{
+  const {api,fire,tick,win,raf}=monitorFixture(t);
+  api.setBlackBoxEnabled(true);
+  win.localStorage.setItem=()=>{throw new Error("quota")};
+  fire("generation_started");fire("stream_token_received");fire("generation_ended");
+  assert.equal(api.getBlackBoxState().storageFailed,true);
+  tick(4000);fire("stream_token_received");tick(1000);
+  assert.equal(api.getBlackBoxState().phase,"armed");assert.equal(raf.size,0);
+});

@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.42)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.43)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
 import { createMobileGuard, mobileMarkup, mobileBoostMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
@@ -192,7 +192,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.42";
+  const VERSION = "1.4.43";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -11912,7 +11912,7 @@ button.lt-btn.danger {
      - 极简低开销设计：
        1) 不读取、不复制、不存储任何 AI 生成文本草稿。
        2) 静态/动态分离：GENERATION_STARTED 时仅写一次配置与正则快照，
-          流式期间每 1500ms 仅写入 ~250 字节纯数字心跳，不扫全量 DOM。
+          每 1500ms 写入心跳，另在收尾开始与前后台切换时保存阶段。
        3) STREAM_TOKEN_RECEIVED 仅执行一次整数 ++，几乎零主线程开销。
   ══════════════════════════════════════════════════════════════════ */
 
@@ -11953,6 +11953,8 @@ button.lt-btn.danger {
     inBackground: false,
     justResumedFromBg: false,
     heartbeatTimer: null,
+    tailTimer: null,
+    storageFailed: false,
     startMeta: null,
     pulse: null,
     sessionMetrics: {
@@ -11973,13 +11975,14 @@ button.lt-btn.danger {
   };
 
   function getBlackBoxState() {
-    const phase = bbEngine.streaming ? "streaming" : bbEngine.installed ? "armed" : "disabled";
+    const phase = bbEngine.tailTimer !== null ? "tail" : bbEngine.streaming ? "streaming" : bbEngine.installed ? "armed" : "disabled";
     bbEngine.phase = phase;
     return {
       enabled: Boolean(state.blackboxEnabled),
       installed: Boolean(bbEngine.installed),
       streaming: Boolean(bbEngine.streaming),
       phase,
+      storageFailed: bbEngine.storageFailed,
       activeHandles: {
         rafActive: bbEngine.rafId !== null,
         heartbeatActive: bbEngine.heartbeatTimer !== null,
@@ -12001,7 +12004,7 @@ button.lt-btn.danger {
 
   function saveStoredJson(key, obj) {
     try {
-      WIN.localStorage?.setItem(key, JSON.stringify(obj));
+      WIN.localStorage.setItem(key, JSON.stringify(obj));
       return true;
     } catch (_) {
       return false;
@@ -12202,6 +12205,13 @@ button.lt-btn.danger {
     const p = bbEngine.pulse;
     const now = Date.now();
     p.activeTest = mobileGuard.activeTest();
+    p.phase = p.endedAt != null ? "tail" : p.tokenCount ? "stream" : "wait";
+    if (p.phase === "tail") p.tailMs = Math.max(0, now - p.endedAt);
+    // Only keep numeric JS string lengths, never text or serialized chat data.
+    try {
+      const last = getSTContext()?.chat?.at(-1)?.mes;
+      if (typeof last === "string") p.lastChars = last.length;
+    } catch {}
     p.lastHeartbeatAt = now;
     p.durationMs = Math.max(0, now - bbEngine.startMeta.startedAt);
     p.visibilityState = isDocHidden() ? "hidden" : "visible";
@@ -12227,6 +12237,7 @@ button.lt-btn.danger {
     const chatEl = DOC.getElementById("chat");
     if (chatEl) {
       p.mountedMesLast = chatEl.getElementsByClassName("mes").length;
+      p.fadeClass = chatEl.classList?.contains("tle-chat-fade-active");
       p.iframeCount = chatEl.getElementsByTagName("iframe").length;
       p.styleCount = chatEl.getElementsByTagName("style").length;
     }
@@ -12238,8 +12249,8 @@ button.lt-btn.danger {
     try {
       const raw = JSON.stringify(p);
       serializedLen = raw.length;
-      WIN.localStorage?.setItem(STORAGE_KEY_BB_PULSE, raw);
-    } catch (_) {}
+      WIN.localStorage.setItem(STORAGE_KEY_BB_PULSE, raw);
+    } catch (_) { bbEngine.storageFailed = true; }
     const t1 = safePerfNow();
     bbEngine.sessionMetrics.pulseFlushes += 1;
     if (t0 !== null && t1 !== null) {
@@ -12335,6 +12346,8 @@ button.lt-btn.danger {
           bbEngine.justResumedFromBg = false;
         }
       } else {
+        if (bbEngine.pulse.endedAt != null)
+          bbEngine.pulse.tailMaxGapMs = Math.max(bbEngine.pulse.tailMaxGapMs, Math.round(gap));
         if (gap > bbEngine.pulse.maxFrameGapMs) {
           bbEngine.pulse.maxFrameGapMs = Math.round(gap);
         }
@@ -12362,7 +12375,24 @@ button.lt-btn.danger {
     bbEngine.rafId = WIN.requestAnimationFrame(tick);
   }
 
+  function beginBlackBoxTail() {
+    const p = bbEngine.pulse;
+    if (!bbEngine.streaming || !p || p.endedAt != null) return;
+    p.endedAt = Date.now();
+    p.tailStartFrames = p.iframeRebuilds;
+    p.tailMaxGapMs = 0;
+    bbEngine.tailTimer = WIN.setTimeout(() => {
+      if (bbEngine.pulse === p) stopBlackBoxStreamSession("ended");
+    }, 5000);
+    flushBlackBoxPulse();
+    updateBlackBoxUi();
+  }
+
   function stopBlackBoxStreamSession(reason = "ended", options = null) {
+    if (bbEngine.tailTimer !== null) {
+      WIN.clearTimeout(bbEngine.tailTimer);
+      bbEngine.tailTimer = null;
+    }
     const silentUi = Boolean(options && options.silentUi);
     if (bbEngine.rafId !== null) {
       WIN.cancelAnimationFrame(bbEngine.rafId);
@@ -12485,7 +12515,7 @@ button.lt-btn.danger {
         errors: [],
       };
 
-      saveStoredJson(STORAGE_KEY_BB_START, bbEngine.startMeta);
+      bbEngine.storageFailed = !saveStoredJson(STORAGE_KEY_BB_START, bbEngine.startMeta);
       flushBlackBoxPulse();
 
       attachStreamingMesObserver();
@@ -12538,10 +12568,10 @@ button.lt-btn.danger {
       crashType = "⚠️ 未正常退出标记的异常中断 · 存在明显前台主线程冻结证据（疑似主线程阻塞导致卡死或重载；缺少内存证据，不直接定性为 OOM）";
     } else if (hasJsErrorEvidence) {
       crashCategory = "unclean_js_error";
-      crashType = "⚠️ 未正常退出标记的异常中断 · 崩前捕获到明确 JS 运行时异常（缺少内存证据，不直接定性为 OOM）";
+      crashType = "⚠️ 未正常退出标记的异常中断 · 监测期捕获到明确 JS 运行时异常（缺少内存证据，不直接定性为 OOM）";
     } else {
       crashCategory = "unclean_unknown";
-      crashType = "⚠️ 检测到未正常退出标记的异常中断（原因未明：仅缺失正常退出信号，缺少内存/冻结/JS 报错证据，不能定性为 OOM）";
+      crashType = "未收到结束信号。手动关闭、更新或系统中断均有可能，无法确认闪退。";
     }
 
     if (merged.iframeRebuilds >= 8 || merged.repeatLoads >= 4 || merged.iframeWrites >= 8) {
@@ -12599,12 +12629,12 @@ button.lt-btn.danger {
 
     if ((merged.errors || []).length > 0) {
       const lastErr = merged.errors[merged.errors.length - 1];
-      suspects.push(`【崩前 JS 报错】${lastErr.message}${lastErr.source ? ` (${lastErr.source})` : ""}`);
+      suspects.push(`【监测期 JS 报错】${lastErr.message}${lastErr.source ? ` (${lastErr.source})` : ""}`);
     }
 
     if (suspects.length === 0) {
       suspects.push(
-        "未捕获到单一极端前端尖峰，请结合下方「已启用正则、流式监听器清单」以及是否使用手机 Termux/低配云服务器后端（后端 OOM 重启也会导致断连刷新）排查。"
+        "本次未采到明显的内存、长帧或脚本异常证据。"
       );
     }
 
@@ -12620,6 +12650,17 @@ button.lt-btn.danger {
       probeMetrics,
       suspects,
     };
+  }
+
+  // A missing unload signal cannot distinguish a force-close from a crash.
+  function notableInterruption(c) {
+    return Boolean(c && !c.cleanExit && c.visibilityState === "visible" && c.tokenCount > 0 &&
+      (c.hasMemoryEvidence || c.hasForegroundFreezeEvidence || c.hasJsErrorEvidence));
+  }
+
+  function blackBoxPhase(c) {
+    if (c.phase === "tail") return "生成已结束 · 收尾 " + (c.tailMs ?? 0) + " ms";
+    return c.tokenCount > 0 ? "已收到流式分块" : "未观测到流式分块";
   }
 
   function checkPreviousCrashOnBoot() {
@@ -12642,33 +12683,29 @@ button.lt-btn.danger {
     const prevPulse = loadStoredJson(STORAGE_KEY_BB_PULSE);
     const prevStart = loadStoredJson(STORAGE_KEY_BB_START);
     if (prevPulse && prevPulse.active) {
-      // 关键修复：若捕获过 beforeunload / pagehide 正常卸载事件，属于用户主动刷新、关闭或重启酒馆，绝不误报验尸报告！
+      // A normal unload needs no recovered record.
       if (prevPulse.cleanExit === true) {
         removeStoredKey(STORAGE_KEY_BB_START);
         removeStoredKey(STORAGE_KEY_BB_PULSE);
-        log("检测到上次流式期为正常卸载/主动重启，已忽略（不生成崩溃验尸报告）");
+        log("上次监测已正常卸载");
         return;
       }
-      // 尚未收到任何流式 token 且持续不足 1 秒的瞬间退出，亦不误报
-      if ((prevPulse.tokenCount || 0) === 0 && (prevPulse.durationMs || 0) < 1000) {
-        removeStoredKey(STORAGE_KEY_BB_START);
-        removeStoredKey(STORAGE_KEY_BB_PULSE);
-        return;
-      }
-
       const merged = { ...(prevStart || {}), ...prevPulse };
       const report = analyzeCrashAutopsy(merged);
-      state.recoveredCrash = report;
-      saveStoredJson(STORAGE_KEY_BB_CRASH, report);
+      // Do not replace an earlier foreground incident with a weak signal.
+      if (notableInterruption(report) || !notableInterruption(state.recoveredCrash)) {
+        state.recoveredCrash = report;
+        if (!saveStoredJson(STORAGE_KEY_BB_CRASH, report)) bbEngine.storageFailed = true;
+      }
       removeStoredKey(STORAGE_KEY_BB_START);
       removeStoredKey(STORAGE_KEY_BB_PULSE);
-      log("⚠️ 上次监测未正常结束，已保留最后一次心跳。", report.suspects);
-
+      if (!notableInterruption(report)) return;
       WIN.setTimeout(() => {
+        if (state.cleaned || state.recoveredCrash !== report) return;
         try {
-          WIN.toastr?.warning(
-            "上次监测未正常结束。已生成验尸报告，打开「Freesia 加速侠」查看。",
-            "流式崩溃监测",
+          WIN.toastr?.info?.(
+            "上次监测中断，已保留异常线索。手动关闭也会中断监测，可在加速侠查看。",
+            "加速侠 · " + blackBoxPhase(report),
             { timeOut: 8000 }
           );
         } catch (_) {}
@@ -12702,14 +12739,18 @@ button.lt-btn.danger {
     // 极简计数：收到流式块仅做一次整数自增，不做任何 DOM 读取、字符串处理或存储写入
     bindEv("STREAM_TOKEN_RECEIVED", () => {
       if (!state.blackboxEnabled) return;
+      // Late events must not reopen a completed generation indefinitely.
+      // A new GENERATION_STARTED always cancels the previous tail.
+      if (bbEngine.tailTimer !== null) return;
       if (!bbEngine.streaming || !bbEngine.pulse) {
         beginBlackBoxStreamSession();
       }
       if (bbEngine.pulse) bbEngine.pulse.tokenCount += 1;
     });
 
-    bindEv("GENERATION_ENDED", () => {
-      if (bbEngine.streaming) stopBlackBoxStreamSession("ended");
+    bindEv("GENERATION_ENDED", beginBlackBoxTail);
+    bindEv("CHAT_CHANGED", () => {
+      if (bbEngine.streaming) stopBlackBoxStreamSession("changed");
     });
 
     bindEv("GENERATION_STOPPED", () => {
@@ -12743,6 +12784,7 @@ button.lt-btn.danger {
         bbEngine.justResumedFromBg = true;
         bbEngine.lastRafAt = safePerfNow() ?? Date.now();
       }
+      flushBlackBoxPulse();
     };
     DOC.addEventListener("visibilitychange", onVisibilityChange, sig);
 
@@ -12828,22 +12870,28 @@ button.lt-btn.danger {
     if (!c) return "";
     const risks = c.risks || {};
     const lines = [
-      `# SillyTavern 流式崩溃监测验尸报告 (v${VERSION})`,
-      `崩溃开始时间：${c.startedTimeStr || "-"} | 重载检出时间：${c.recoveredAt || "-"} | 角色：${c.charName || "-"} | 聊天：${c.chatId || "-"}`,
+      `# SillyTavern 生成监测中断记录 (v${c.version || "未知"})`,
+      `监测开始时间：${c.startedTimeStr || "-"} | 重载检出时间：${c.recoveredAt || "-"} | 角色：${c.charName || "-"} | 聊天：${c.chatId || "-"}`,
       "",
-      "## 崩溃定性",
+      "## 中断线索",
+      "- " + blackBoxPhase(c) + " · " + ({hidden:"后台",visible:"前台"}[c.visibilityState] || "可见性未知") +
+        " · 缺少结束信号无法区分手动关闭和闪退。",
+      ...(c.phase === "tail" ? ["- 收尾新增 iframe " + (c.iframeRebuilds - c.tailStartFrames) +
+        " · 收尾及跨界最长帧间隔 " + c.tailMaxGapMs + " ms"] : []),
+      ...(c.lastChars != null ? ["- 末楼原文长度 " + c.lastChars + "（JS 字符串长度，不代表模型 Token 数）"] : []),
+      ...(c.fadeClass != null ? ["- 聊天区 TLE 渐隐样式标记 " + (c.fadeClass ? "有" : "无")] : []),
       `- ${c.crashType}`,
       "",
-      "## 主要死因嫌疑排查",
+      "## 监测观察",
       ...(c.suspects || []).map((s) => `- ${s}`),
       "",
-      "## 崩前最后一次轻量心跳快照",
+      "## 最后一次轻量心跳快照",
       ...(c.renderSettings ? ["- 开始时配置 · " + describeSettings(c.renderSettings, c.ttHost).replaceAll("\n", " / ")] : []),
       ...[["开始时", c.initialTest], ["最后心跳", c.activeTest]].filter(([, t]) => t).map(([when, t]) =>
         "- " + when + " · 对照测试 " + t.at + " · " +
           ({read:"滑动",wait:"等待首块",stream:"流式",tail:"收尾"}[t.phase] || "阶段未知")),
       `- 监测时长：${fmtShort(c.durationMs)} · 收到 Token 事件：${c.tokenCount || 0} 次`,
-      `- JS 堆内存：开始 ${c.heapStartMB ?? "N/A"} MB → 峰值 ${c.heapPeakMB ?? "N/A"} MB → 崩前 ${c.heapLastMB ?? "N/A"} MB${c.memDelta !== null ? ` (${c.memDelta >= 0 ? "+" : ""}${c.memDelta} MB)` : ""}`,
+      `- JS 堆内存：开始 ${c.heapStartMB ?? "N/A"} MB → 峰值 ${c.heapPeakMB ?? "N/A"} MB → 最后 ${c.heapLastMB ?? "N/A"} MB${c.memDelta !== null ? ` (${c.memDelta >= 0 ? "+" : ""}${c.memDelta} MB)` : ""}`,
       `- 楼层与高频重建：总楼层 ${c.totalFloors ?? "-"} · 实装 ${c.mountedMesLast ?? "-"} 楼 · iframe ${c.iframeCount ?? 0} 个（新增 ${c.iframeRebuilds ?? 0} 个、移动 ${c.iframeMoves ?? "-"} 次、来源变更 ${c.iframeWrites ?? "-"} 次、加载 ${c.iframeLoads ?? "-"} 次、重复加载 ${c.repeatLoads ?? "-"} 次）· style 重建 ${c.styleRebuilds ?? 0} 次 · DOM 变动 ${c.domMutations ?? 0} 次`,
       `- 前台主线程冻结：单帧最长 ${fmtShort(c.maxFrameGapMs)} · ≥250ms 冻结 ${c.freezeCount ?? 0} 次（后台节流样本 ${c.bgThrottleSamples ?? 0} 次，已排除）`,
       `- 探针自身开销：RAF ${c.probeMetrics?.rafFrames ?? "unavailable"}帧/${c.probeMetrics?.rafCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.rafCallbackMaxMs ?? "unavailable"}ms) · MO ${c.probeMetrics?.moCallbacks ?? "unavailable"}次/${c.probeMetrics?.moCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.moCallbackMaxMs ?? "unavailable"}ms) · 心跳 ${c.probeMetrics?.pulseFlushes ?? "unavailable"}次/${c.probeMetrics?.pulseFlushTotalMs ?? "unavailable"}ms`,
@@ -12872,7 +12920,7 @@ button.lt-btn.danger {
     }
 
     if ((c.errors || []).length > 0) {
-      lines.push("", "## 崩前捕获的 JS 报错");
+      lines.push("", "## 监测期捕获的 JS 报错");
       for (const e of c.errors) {
         lines.push(`- [${e.time}] ${e.message}${e.source ? ` (${e.source})` : ""}`);
       }
@@ -12895,10 +12943,10 @@ button.lt-btn.danger {
     if (chk) chk.checked = state.blackboxEnabled;
     if (badge) {
       if (state.recoveredCrash) {
-        badge.textContent = "检出崩溃!";
-        badge.className = "lt-badge-pill warn";
+        badge.textContent = "有中断记录";
+        badge.className = notableInterruption(state.recoveredCrash) ? "lt-badge-pill warn" : "lt-badge-pill";
       } else if (bbEngine.streaming) {
-        badge.textContent = "流式采集中";
+        badge.textContent = bbEngine.tailTimer !== null ? "收尾采集中" : "生成采集中";
         badge.className = "lt-badge-pill on";
       } else if (bbEngine.installed && state.blackboxEnabled) {
         badge.textContent = "已待命";
@@ -12911,7 +12959,7 @@ button.lt-btn.danger {
 
     if (status) {
       if (bbEngine.streaming && bbEngine.pulse) {
-        status.textContent = `生成监测中 · Token ${bbEngine.pulse.tokenCount} 次 · 最长帧冻结 ${fmtShort(bbEngine.pulse.maxFrameGapMs)} · iframe 新增 ${bbEngine.pulse.iframeRebuilds} 次`;
+        status.textContent = `${blackBoxPhase(bbEngine.pulse)} · Token ${bbEngine.pulse.tokenCount} 次 · 最长帧冻结 ${fmtShort(bbEngine.pulse.maxFrameGapMs)} · iframe 新增 ${bbEngine.pulse.iframeRebuilds} 次`;
       } else if (!state.blackboxEnabled) {
         status.textContent = "关闭状态（零后台开销 · 无 RAF/心跳/DOM监听）";
       } else if (state.lastGenHealth) {
@@ -12924,6 +12972,7 @@ button.lt-btn.danger {
       }
     }
 
+    if (status && bbEngine.storageFailed) status.textContent += " · 本机写入失败，重启后记录可能缺失";
     if (crashArea) {
       const c = state.recoveredCrash;
       if (!c) {
@@ -12936,14 +12985,14 @@ button.lt-btn.danger {
           .join("");
 
         crashArea.innerHTML = `
-          <div class="lt-crash-title">🚨 上次监测未正常结束（${esc(c.startedTimeStr || "-")} · ${esc(c.charName || "-")}）</div>
+          <div class="lt-crash-title">监测中断 · ${esc(blackBoxPhase(c))}（${esc(c.startedTimeStr || "-")} · ${esc(c.charName || "-")}）</div>
           <div style="font-size:12px;">${esc(c.crashType)}</div>
           <div class="lt-crash-suspects">${suspectsHtml}</div>
           <div style="font-size:12px;opacity:.88;">
             持续 ${fmtShort(c.durationMs)} · 实装 ${c.mountedMesLast ?? "-"} 楼 · iframe 新增 ${c.iframeRebuilds ?? 0} 次 · 最长冻结 ${fmtShort(c.maxFrameGapMs)}${c.heapPeakMB !== null ? ` · 峰值堆 ${c.heapPeakMB}MB` : ""}
           </div>
           <div class="lt-row" style="margin-top:4px;">
-            <button type="button" class="lt-btn primary lt-bb-copy-report" style="flex:1;">复制崩溃验尸报告</button>
+            <button type="button" class="lt-btn primary lt-bb-copy-report" style="flex:1;">复制中断记录</button>
             <button type="button" class="lt-btn lt-bb-dismiss">清除</button>
           </div>
         `;
@@ -14402,9 +14451,9 @@ button.lt-btn.danger {
 
     const benchBadge = root.querySelector(".lt-tab-count-bench");
     if (benchBadge) {
-      benchBadge.classList.toggle("warn", !!state.recoveredCrash);
-      benchBadge.textContent = state.recoveredCrash ? "!" : String(state.records.length);
-      benchBadge.style.display = state.recoveredCrash || state.records.length ? "inline-block" : "none";
+      benchBadge.classList.toggle("warn", notableInterruption(state.recoveredCrash));
+      benchBadge.textContent = notableInterruption(state.recoveredCrash) ? "!" : String(state.records.length);
+      benchBadge.style.display = notableInterruption(state.recoveredCrash) || state.records.length ? "inline-block" : "none";
     }
     const boostBadge = root.querySelector(".lt-tab-count-boost");
     if (boostBadge) {
@@ -15166,7 +15215,7 @@ button.lt-btn.danger {
       const { onCount, total, enabledNames } = getEnabledBoostSummary();
       const rxTrips = regexShield?.getUiSnapshot?.()?.stats?.trippedCount || 0;
       countBadge.classList.remove("warn");
-      if (state.recoveredCrash) {
+      if (notableInterruption(state.recoveredCrash)) {
         countBadge.textContent = `🚨 优化 ${onCount}/${total}`;
         countBadge.classList.add("warn");
       } else if (rxTrips > 0) {
@@ -15457,6 +15506,7 @@ button.lt-btn.danger {
               <div class="lt-row">
                 <button type="button" class="lt-btn lt-bb-precheck" style="flex:1;" title="立即扫描当前角色卡/预设/全局正则与流式渲染开关，提前排查崩溃隐患">体检当前流式崩溃风险</button>
               </div>
+              <div class="lt-sub-status">勾选后覆盖生成和结束后 5 秒。手动关闭也可能留下中断记录。仅在有前台异常线索且收到过分块时提示。分享前可删去角色名、聊天名和报错详情。</div>
               <div class="lt-sub-status lt-bb-status">关闭状态</div>
               <div class="lt-bb-crash-area"></div>
               <div class="lt-bb-risk-area"></div>
@@ -17043,6 +17093,7 @@ button.lt-btn.danger {
       }),
       flushBlackBoxPulse,
       analyzeCrashAutopsy,
+      buildCrashAutopsyMarkdown,
       setWiCacheEnabled,
       clearWiCacheEntries,
       invalidateWorldInfoCache,
