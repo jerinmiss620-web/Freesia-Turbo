@@ -1,7 +1,8 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.48)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.49)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
 import { createMobileGuard, mobileMarkup, mobileBoostMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
+import { createRegexPanelLite } from "./regex-panel-lite.js";
 import { describeSettings } from "./tt-profile.js";
 import { localRegistrationHint } from "./mobile-timeline.js";
 import { createInternalAnalyzers } from "./internal-analyzers.js";
@@ -226,7 +227,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.48";
+  const VERSION = "1.4.49";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -11978,6 +11979,37 @@ button.lt-btn.danger {
   const REDOS_RISK_RE = /(\([^)]*[*+][^)]*\)\s*[*+{])|(\.\*[^)]*\.\*[^)]*\.\*)|(\[\\s\\S\]\*[^)]*\[\\s\\S\]\*)|(\(\?:[^)]*[*+][^)]*\)[*+])/;
   const HEAVY_REPLACE_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
 
+  const regexLite = createRegexPanelLite({win: WIN, settingsStore, changed() {
+    const panel = DOC.getElementById(PANEL_ID);
+    if (panel?.__tiRoot) {
+      updateRegexLiteUi(panel.__tiRoot);
+      updateTabBadges();
+    }
+    onStateChange?.();
+  }});
+  function updateRegexLiteUi(root) {
+    const check = root.querySelector(".lt-lite-chk");
+    if (check) check.checked = regexLite.enabled();
+    const status = root.querySelector(".lt-lite-status");
+    if (status) status.textContent = regexLite.status();
+  }
+  let swipeManager, openingManager = false;
+  async function openSwipeManager() {
+    if (state.cleaned || openingManager || swipeManager) return;
+    openingManager = true;
+    try {
+      const [module, host] = await Promise.all([
+        import("./swipe-manager.js"), import("../../../../../script.js"),
+      ]);
+      if (!state.cleaned) swipeManager = module.openSwipeManager({
+        win: WIN, context: getSTContext, host, closed: () => { swipeManager = null; },
+      });
+    } catch (e) {
+      WIN.toastr?.error?.("重 Roll 管家未能打开，请刷新酒馆后重试");
+      console.warn("[Freesia Turbo] 重 Roll 管家加载失败", e);
+    } finally { openingManager = false; }
+  }
+
   const mobileGuard = createMobileGuard({ win: WIN, fakeStream, hiddenFloors,
     suiteProfile: {
       controls: {
@@ -14309,6 +14341,7 @@ button.lt-btn.danger {
     if (!root || !paneVisible(panel, state.activeTab)) return;
     updateTabBadges();
     if (state.activeTab === "boost") {
+      updateRegexLiteUi(root);
       updateAvatarCacheUi();
       updateWiCacheUi();
       updateVListUi();
@@ -15203,6 +15236,7 @@ button.lt-btn.danger {
     const enabledNames = [];
     if (fakeStream?.snapshot()?.enabled) enabledNames.push("假流式显示");
     if (hiddenFloors?.enabled()) enabledNames.push("隐藏楼层按需展开");
+    if (regexLite.enabled()) enabledNames.push("局部正则列表轻量化");
     if (state.avatarCacheEnabled) enabledNames.push("人设头像缓存");
     if (state.wiCacheEnabled) enabledNames.push("世界书缓存");
     if (virtualizerStatus().active) enabledNames.push("聊天DOM虚拟化");
@@ -15218,7 +15252,7 @@ button.lt-btn.danger {
     if (fbp && (fbp.avatarTemplateHints || fbp.saveQueue || fbp.parallelBackgrounds || fbp.mvuPreload || fbp.sortableLeakCleanup)) {
       enabledNames.push("前端协同加速");
     }
-    const total = 9 + (hasLib ? 2 : 0) + (hasFb ? 1 : 0);
+    const total = 10 + (hasLib ? 2 : 0) + (hasFb ? 1 : 0);
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
@@ -15231,6 +15265,7 @@ button.lt-btn.danger {
       blackbox: state.blackboxEnabled,
       regex: Boolean(regexShield?.prefs?.enabled),
       uiBoost: Boolean(uiBoost?.prefs?.enabled),
+      regexLite: regexLite.enabled(),
       editorPerf: Boolean(editorPerf?.prefs?.enabled),
       charPanelBoost: Boolean(libraryBoost?.prefs?.charPanelBoost),
       wiPanelBoost: Boolean(libraryBoost?.prefs?.wiPanelBoost),
@@ -15689,6 +15724,18 @@ button.lt-btn.danger {
               在这里设置显示和性能选项。开关前后对照请到「测速诊断」。
             </div>
             ${mobileBoostMarkup}
+            <div class="lt-box lt-boost-box">
+              <label class="lt-switch-label">
+                <input type="checkbox" class="lt-lite-chk">
+                <span>局部正则列表轻量化</span>
+              </label>
+              <div class="lt-sub-status">局部正则达到 100 行时，在隐藏的列表中临时移开按钮区。保留分组和正则执行。请先关闭独立轻量版及对照脚本。</div>
+              <div class="lt-sub-status lt-lite-status"></div>
+            </div>
+            <div class="lt-box lt-boost-box">
+              <button type="button" class="lt-btn lt-roll-open">重 Roll 管家</button>
+              <div class="lt-sub-status">手动清理指定楼层或已隐藏回复的其他版本。保留当前版本，删除不可逆。</div>
+            </div>
             <div class="lt-info-tip lt-overlap-banner" style="display:none;"></div>
 
             <div class="lt-box lt-boost-box">
@@ -15974,6 +16021,8 @@ button.lt-btn.danger {
       });
     });
 
+    root.querySelector(".lt-lite-chk").addEventListener("change", e => regexLite.setEnabled(e.currentTarget.checked));
+    root.querySelector(".lt-roll-open").addEventListener("click", openSwipeManager);
     const noteInput = root.querySelector(".lt-run-note");
     const floorSelect = root.querySelector(".lt-floor-select");
     const avatarChk = root.querySelector(".lt-avatar-chk");
@@ -17001,6 +17050,8 @@ button.lt-btn.danger {
     state.presetBoostEnabled = false;
     presetEngine.stop();
     clearTokenizerCache();
+    regexLite.destroy();
+    swipeManager?.close();
     mobileGuard.destroy();
     uninstallBlackBoxHooks();
     removeAllListenerShieldHooks();
@@ -17028,6 +17079,7 @@ button.lt-btn.danger {
         if (!state.cleaned && state.shieldRules.length > 0) ensureListenerShieldGuard();
       }, 2000);
     }
+    regexLite.boot();
     mobileGuard.boot();
     checkPreviousCrashOnBoot();
     if (state.blackboxEnabled) {
@@ -17214,6 +17266,7 @@ button.lt-btn.danger {
     refreshProfile: mobileGuard.refreshProfile,
     refreshExperiments() { mobileGuard.render(); updateTabBadges(); },
     getSummaryState, getEnabledBoostSummary, virtualizerStatus,
+    setRegexLiteEnabled: regexLite.setEnabled, restoreRegexLite: regexLite.boot, openSwipeManager,
   };
 }
 

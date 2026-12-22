@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.48) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.49) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -15,7 +15,7 @@ import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.48";
+const VERSION = "1.4.49";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -126,6 +126,7 @@ function syncSettingsDrawer() {
   setChk(".ft-d-preset", st.preset);
   setChk(".ft-d-regex", st.regex);
   setChk(".ft-d-hidden", hiddenFloors?.enabled());
+  setChk(".ft-d-lite", st.regexLite);
   setChk(".ft-d-fakestream", fakeStream?.snapshot()?.enabled);
   setChk(".ft-d-uiboost", st.uiBoost);
   setChk(".ft-d-editor", st.editorPerf);
@@ -351,6 +352,8 @@ function mountExtensionsSettingsDrawer() {
             <button type="button" class="menu_button ft-d-undo-tune">恢复联动前设置</button>
           </div>
           <div class="ft-d-tune-status" role="status"></div>
+          <label class="checkbox_label" title="100 行起按需还原管理控件，请先关闭独立轻量版和对照脚本"><input type="checkbox" class="ft-d-lite"><span>局部正则列表轻量化</span></label>
+          <button type="button" class="menu_button ft-d-roll">重 Roll 管家</button>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-hidden"><span>隐藏楼层按需展开</span></label>
           <label class="checkbox_label" title="正则防卡死与加速盾：拦截高危回溯正则并合并频繁开关"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死保护</span></label>
           <label class="checkbox_label" title="人设抽屉懒加载、最近聊天缓存与背景墙渲染隔离"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊流畅优化</span></label>
@@ -575,6 +578,8 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-vlist")?.addEventListener("change", (e) => suite?.setVListEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-preset")?.addEventListener("change", (e) => suite?.setPresetBoostEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-regex")?.addEventListener("change", (e) => regexShield?.setEnabled(e.currentTarget.checked));
+  wrap.querySelector(".ft-d-lite")?.addEventListener("change", e => suite?.setRegexLiteEnabled(e.currentTarget.checked));
+  wrap.querySelector(".ft-d-roll")?.addEventListener("click", () => suite?.openSwipeManager());
   wrap.querySelector(".ft-d-hidden")?.addEventListener("change", e => {
     hiddenFloors?.setEnabled(e.currentTarget.checked);
     syncSettingsDrawer();
@@ -739,6 +744,7 @@ async function main() {
       settingsStore.syncPendingToExtensionSettings();
       fakeStream?.boot();
       hiddenFloors?.boot();
+      suite?.restoreRegexLite();
       uiBoost?.ensureDeferredHooks?.({ silentFallback: false });
       mountUiWithRetry();
     };
