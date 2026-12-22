@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/blackhole-radar.js (Blackhole Radar 2.0.0)
+// Freesia Turbo · modules/blackhole-radar.js (Blackhole Radar 2.0.1)
 // 脚本与正则性能黑洞雷达（Blackhole Radar）：
 //   - 纯只读静态扫描 + 源码 SHA-256 已核验记录匹配 + 正则盾运行期熔断记录联动，绝不自动禁用或修改第三方脚本
 //   - 严格区分「性能风险 / 兼容性风险 / 安全及行为风险 / 外部资源依赖」，互不污染性能 HIGH 结论
@@ -41,6 +41,43 @@ export {
   extractRemoteScriptUrls,
   verifyHotPathEvidence,
 };
+
+export const RADAR_VERSION = "2.0.1";
+
+export function summarizeCombination(scripts, regexGroups = null) {
+  const observers = { chat: 0, page: 0, total: 0 };
+  for (const script of scripts) {
+    if (!script.enabled) continue;
+    // Multiple observe() calls can belong to the same declaration.
+    const chat = new Set(), page = new Set();
+    for (const instance of script.moAnalysis?.instances || []) {
+      if (!instance.observed || !instance.hasSubtree) continue;
+      const key = instance.declIndex ?? instance;
+      if (instance.scope === "chat_container") chat.add(key);
+      if (instance.isRoot) page.add(key);
+    }
+    observers.chat += chat.size;
+    observers.page += page.size;
+    observers.total += new Set([...chat, ...page]).size;
+  }
+  const byId = new Map(), seen = new Set();
+  for (const [scope, entries] of regexGroups || []) {
+    if (!Array.isArray(entries)) continue;
+    for (const r of entries) {
+      if (!r?.id || seen.has(r)) continue;
+      seen.add(r);
+      const id = String(r.id).trim();
+      if (!id) continue;
+      if (!byId.has(id)) byId.set(id, []);
+      byId.get(id).push({ scope, name: String(r.scriptName || "未命名").slice(0, 64), disabled: Boolean(r.disabled) });
+    }
+  }
+  const duplicates = [];
+  for (const [id, entries] of byId) {
+    if (entries.length > 1) duplicates.push({ id, entries, enabled: entries.filter(e => !e.disabled).length });
+  }
+  return { observers, duplicates, regexChecked: regexGroups !== null };
+}
 
 export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
   const WIN = typeof window !== "undefined" ? window : globalThis;
@@ -669,9 +706,9 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
     return { ...scriptRep, benchmarkNote, recentMaxMeasuredMs: maxMeasuredMs };
   }
 
-  function collectHostRegexHtmlRisks() {
+  function collectHostRegexGroups() {
     const ctx = getSTContext();
-    if (!ctx) return [];
+    if (!ctx) return null;
     const results = [];
     try {
       const globalArr = ctx.extensionSettings?.regex;
@@ -682,24 +719,24 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
           if (r && (r.scope === "preset" || r.isPreset)) preset.push(r);
           else normal.push(r);
         }
-        results.push(...inspectRegexEntriesList(normal, "全局正则"));
-        results.push(...inspectRegexEntriesList(preset, "预设正则"));
+        results.push(["全局正则", normal]);
+        results.push(["预设正则", preset]);
       }
     } catch (_) {}
     try {
       const chid = ctx.characterId;
       const charObj = chid !== undefined && chid !== null ? ctx.characters?.[chid] : null;
       const charRx = charObj?.data?.extensions?.regex_scripts || charObj?.extensions?.regex_scripts;
-      results.push(...inspectRegexEntriesList(charRx, "当前角色卡自带正则"));
+      results.push(["当前角色卡自带正则", charRx]);
     } catch (_) {}
     try {
       const presetRx =
         ctx.chatCompletionSettings?.extensions?.regex_scripts ||
         WIN.oai_settings?.extensions?.regex_scripts ||
         ctx.getPresetManager?.()?.getPresetSettings?.()?.extensions?.regex_scripts;
-      results.push(...inspectRegexEntriesList(presetRx, "当前预设自带正则"));
+      results.push(["当前预设自带正则", presetRx]);
     } catch (_) {}
-    return results.sort((a, b) => (b.score || 0) - (a.score || 0));
+    return results;
   }
 
   async function scanBlackholes({
@@ -902,11 +939,14 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
       : activeFlaggedScripts;
 
     const regexAlerts = getRegexTrippedAlerts();
-    const regexHtmlRisks = scriptTrees === null ? collectHostRegexHtmlRisks() : [];
+    const regexGroups = scriptTrees === null ? collectHostRegexGroups() : null;
+    const regexHtmlRisks = (regexGroups || []).flatMap(([scope, entries]) => inspectRegexEntriesList(entries, scope))
+      .sort((a, b) => (b.score || 0) - (a.score || 0));
 
     return {
       scannedAt: new Date().toISOString(),
-      radarVersion: "2.0.0",
+      radarVersion: RADAR_VERSION,
+      combination: summarizeCombination(scriptReports, regexGroups),
       totalScriptsScanned: scriptReports.length,
       sourceDiagnostics,
       sourceCoverageComplete,

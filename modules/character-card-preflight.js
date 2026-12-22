@@ -102,6 +102,25 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
   const tags = [];
   let score = 0;
 
+  const htmlTemplate = /<!doctype\s+html\b|<iframe\b|(?:```|~~~)\s*html\b/i.test(repStr);
+  const wideDepth = entry.maxDepth == null || entry.maxDepth === "" || Number(entry.maxDepth) >= 50;
+  const broadHtml = Boolean(entry.markdownOnly && wideDepth && htmlTemplate);
+  const openingMarker = /^(?:\/\^?)?【开场白】(?:\$?\/[gimu]*)?$/.test(findStr.trim());
+  const renderLoads = [];
+  if (broadHtml) {
+    if (/\.(?:ttf|otf)\b/i.test(repStr)) renderLoads.push("TTF/OTF 字体");
+    if (/@import\b[^;]*https?:/i.test(repStr) && fonts.hasExternalFont) renderLoads.push("外链字体导入");
+    if (infiniteAnimCount && /animation(?:-iteration-count)?\s*:[^;}]*\binfinite\b/i.test(repStr)) {
+      renderLoads.push(/(?:text|box)-shadow\s*:/i.test(repStr) ? "无限动画与阴影" : "无限动画");
+    }
+    if (hasAudioObj || /<audio\b|createElement\s*\(\s*['"]audio['"]/i.test(repStr)) renderLoads.push("音频");
+    tags.push(openingMarker ? "开场白标记 HTML" : "多楼 HTML / iframe 风险");
+    reasons.push((openingMarker ? "匹配开场白标记，未限定楼号。" : "显示深度不限或较大。") +
+      "多楼命中时，渲染器可能重复创建 iframe，实际数量取决于挂载楼层和渲染设置。" +
+      (renderLoads.length ? "叠加" + renderLoads.join("、") + "，请留意内存与绘制负担。" : ""));
+    if (!openingMarker) score = renderLoads.length ? 4 : 2;
+  }
+
   if (repStr.length >= 45000) {
     score += 2;
     tags.push(`超长替换模板`);
@@ -123,7 +142,7 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
     score += 1;
     tags.push(`毛玻璃(${backdrop.declaredCount})`);
   }
-  if (moAnalysis.declaredCount >= 2 || intervalAnalysis.declaredTotal >= 1) {
+  if (moAnalysis.declaredCount >= 2 || intervalAnalysis.activeCandidateCount >= 1) {
     score += 2;
     tags.push(`Observer(${moAnalysis.declaredCount})/定时器(${intervalAnalysis.declaredTotal})`);
     reasons.push(
@@ -163,7 +182,7 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
   }
 
   const heavyHtml =
-    heavyTagMatch || repStr.length >= 15000 || score >= 2
+    broadHtml || heavyTagMatch || repStr.length >= 15000 || score >= 2
       ? {
           tag: heavyTagMatch ? heavyTagMatch[0].replace(/\s*:$/, "") : "heavy-html",
           replaceLength: repStr.length,
@@ -175,6 +194,8 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
           intervalCount: intervalAnalysis.declaredTotal,
           infiniteAnimCount,
           hasExternalFont: fonts.hasExternalFont,
+          externalFontCount: fonts.cdnUrls.length,
+          broadHtml, openingMarker, renderLoads,
         }
       : null;
 
@@ -336,7 +357,7 @@ export function inspectCharacterCardBundle(ctx, { resolvedRemoteMap = null, mana
         remoteUrls: remoteSpec.urls,
         hasCacheBusterQuery: remoteSpec.hasCacheBusterQuery,
         tags: [...cls.performanceRisk.tags, ...(isRemoteLoader && unresolvedUrls.length > 0 ? ["远程动态脚本黑盒"] : [])],
-        facts: [...cls.performanceRisk.facts, ...cls.compatibilityRisk.facts, ...cls.unknownReasons],
+        facts: [...cls.performanceRisk.facts, ...cls.compatibilityRisk.facts, ...cls.resourceDependencies.facts, ...cls.unknownReasons],
       });
     }
   }

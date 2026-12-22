@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.45)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.46)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
 import { createMobileGuard, mobileMarkup, mobileBoostMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
@@ -6,7 +6,7 @@ import { describeSettings } from "./tt-profile.js";
 import { localRegistrationHint } from "./mobile-timeline.js";
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
-import { createBlackholeRadar } from "./blackhole-radar.js";
+import { createBlackholeRadar, RADAR_VERSION } from "./blackhole-radar.js";
 import { createScriptButler, buildButlerMarkdown } from "./script-butler.js";
 import { inspectRegexEntryRisk } from "./character-card-preflight.js";
 
@@ -42,7 +42,7 @@ function getBlackholeExecutionText(s) {
 
 export function formatSingleTrippedRegexMarkdown(r, meta = {}) {
   const ver = meta.version || "未知";
-  const radarVer = meta.radarVersion || "未知";
+  const radarVer = meta.radarVersion || RADAR_VERSION;
   const label = r?.label || (Array.isArray(r?.ruleNames) && r.ruleNames.length
     ? r.ruleNames.map((x) => `${x.name}${x.disabled ? "(已停用)" : ""}`).join("、")
     : r?.patternKey || "动态/匿名正则");
@@ -58,9 +58,13 @@ export function formatSingleTrippedRegexMarkdown(r, meta = {}) {
   return lines.join("\n");
 }
 
+function lowRegexCost(rx) {
+  return rx?.measuredSamples !== 0 && !rx?.timedOut && Number.isFinite(rx?.worstMs) && rx.worstMs < 5;
+}
+
 export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
   const ver = meta.version || "未知";
-  const radarVer = meta.radarVersion || "未知";
+  const radarVer = meta.radarVersion || RADAR_VERSION;
   const scope = rx?.scope || rx?.scopeName || "未知范围";
   const name = rx?.name || "未命名正则";
   const level = rx?.timedOut
@@ -75,16 +79,19 @@ export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
   if (Array.isArray(rx?.tags) && rx.tags.length) {
     lines.push(`- 风险特征：${rx.tags.join("、")}`);
   }
-  if (rx?.worstMs !== undefined) {
+  if (rx?.measuredSamples === 0 && !rx.timedOut) {
+    lines.push("- 无有效计时样本，仅作静态提示。");
+  } else if (rx?.worstMs !== undefined) {
     lines.push(`- 排毒压力测试：最坏耗时 ${rx.worstMs}ms${rx.timedOut ? "（已超时触发熔断）" : ""}`);
   }
+  if (lowRegexCost(rx)) lines.push("- 本轮样本耗时低。静态回溯特征仅提示其他输入的潜在风险，压测不含 HTML 渲染。");
   if (Array.isArray(rx?.reasons) && rx.reasons.length) {
     for (const reason of rx.reasons) {
       lines.push(`- 检测说明：${reason}`);
     }
   }
   if (rx?.redos) {
-    lines.push(`- 回溯判定：[${rx.redos.kind || "redos"}] ${rx.redos.reason || ""}`);
+    lines.push(`- 静态回溯线索：[${rx.redos.kind || "redos"}] ${rx.redos.reason || ""}`);
   }
   if (rx?.heavyHtml) {
     const h = rx.heavyHtml;
@@ -93,7 +100,8 @@ export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
       h.intervalCount ? `setInterval ${h.intervalCount}` : "",
       h.rafLoopCount ? `rAF循环 ${h.rafLoopCount}` : "",
       h.backdropCount ? `backdrop-filter ${h.backdropCount}` : "",
-      h.hasExternalFont ? `外链字体(${(h.externalFontUrls || []).length})` : "",
+      h.hasExternalFont ? `外链字体(${h.externalFontCount || h.externalFontUrls?.length || rx.tags?.join(" ").match(/外链字体\((\d+)\)/)?.[1] || "未计数"})` : "",
+      ...(h.renderLoads || []),
     ].filter(Boolean);
     if (hParts.length) lines.push(`- 渲染炸弹明细：${hParts.join(" · ")}`);
   }
@@ -104,9 +112,28 @@ export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
   return lines.join("\n");
 }
 
+export function combinationLines(summary) {
+  if (!summary) return [];
+  const { observers, duplicates, regexChecked } = summary;
+  const lines = [`已启用脚本的 subtree Observer 静态声明共 ${observers.total} 个（#chat ${observers.chat}，全页 ${observers.page}，跨目标去重，实际活跃数未知）`];
+  if (!regexChecked) return [...lines, "本轮未读取宿主正则。"];
+  lines.push(`全局、当前预设与角色卡的重复正则 ID 共 ${duplicates.length} 组。${duplicates.length ? "同 ID 不代表实际执行两次。" : ""}`);
+  for (const item of duplicates) {
+    const labels = item.entries.map(e => e.scope + " / " + e.name + (e.disabled ? "（已停用）" : ""));
+    lines.push(`${item.id} · ${item.enabled} 条未停用 · ${labels.join("、")}`);
+  }
+  return lines;
+}
+
+function observerSummary(s) {
+  const mo = s?.moAnalysis;
+  if (!mo?.declaredCount) return "";
+  return `Observer 静态监听位置 · 常驻候选 ${mo.persistentCount || 0} · 按需 ${mo.onDemandCount || 0} · 一次性挂载 ${mo.oneShotMountCount || 0} · 卸载守卫 ${mo.selfCleanupGuardCount || 0}（实际活跃数未知）`;
+}
+
 export function formatSingleScriptBlackholeMarkdown(s, meta = {}) {
   const ver = meta.version || "未知";
-  const radarVer = meta.radarVersion || "未知";
+  const radarVer = meta.radarVersion || RADAR_VERSION;
   const execLabel = getBlackholeExecutionText(s);
   const perfLevel = String(s?.performanceRisk?.level || s?.severity || "none").toUpperCase();
   const perfTags = s?.performanceRisk?.tags?.length ? s.performanceRisk.tags : s?.riskTags || [];
@@ -123,6 +150,7 @@ export function formatSingleScriptBlackholeMarkdown(s, meta = {}) {
     `- **${s?.folder || "(未分组)"} → ${s?.name || "未命名脚本"}**（状态：${execLabel} · 来源：${s?.origin || "未知"} · 体积：${apparentKB}KB → 解包 ${unpackedKB}KB）`,
     `- 静态指标：性能评级=${perfLevel} · Observer=${s?.moCount || 0} · 事件订阅=${s?.eventSubscriptionCount || 0} · setInterval=${s?.intervalCount || 0} · 独立 IIFE=${s?.bundleInfo?.iifeCount || 0}`,
   ];
+  if (observerSummary(s)) lines.push("- " + observerSummary(s));
   if (perfTags.length) lines.push(`- 性能标签：${perfTags.join("、")}`);
   for (const fact of perfFacts) lines.push(`- 静态性能线索：${fact}`);
   for (const ev of s?.performanceRisk?.evidenceChains || []) {
@@ -192,7 +220,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.45";
+  const VERSION = "1.4.46";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -4258,7 +4286,9 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
                 ? `<span class="lt-badge-pill warn">☠️超时 &gt;${it.worstMs}ms</span>`
                 : it.worstMs >= 40
                   ? `<span class="lt-badge-pill warn">🐢偏慢 ${it.worstMs}ms</span>`
-                  : `<span class="lt-badge-pill">⚠️静态高危</span>`;
+                  : lowRegexCost(it)
+                    ? `<span class="lt-badge-pill">实测 ${it.worstMs}ms · 仅静态提示</span>`
+                    : `<span class="lt-badge-pill">静态风险${it.measuredSamples === 0 ? " · 未计时" : ""}</span>`;
               const copyIdx = resPayloads.length;
               resPayloads.push(formatSingleRegexBlackholeMarkdown(it, { version: VERSION }));
               return `<div class="lt-rec-card" style="${it.timedOut ? "border:1px solid rgba(248,113,113,.55);background:rgba(185,75,75,.14);" : ""}">
@@ -13191,7 +13221,7 @@ button.lt-btn.danger {
     const rep = state.blackholeReport;
     const rxAlerts = blackholeRadar.getRegexTrippedAlerts();
     const lines = [
-      `# Freesia Turbo 性能黑洞雷达体检报告 (v${VERSION} · Radar ${rep?.radarVersion || "未知"})`,
+      `# Freesia Turbo 性能黑洞雷达体检报告 (v${VERSION} · Radar ${rep?.radarVersion || RADAR_VERSION})`,
       `扫描时间：${rep?.scannedAt || nowTimeStr()}`,
       `> 💡 **阅读与排查指南（可直接把本报告整段发给 AI 分析）**：优先关注「🔥 已实锤熔断正则」与「第一部分：高危静态风险」；「第二部分」为扩展兼容/改设置行为提示，不等于卡顿；「第六部分」是纯静态扫描的能力边界说明，**不要去手动打开标着“按需加载·保持关闭”的子脚本**。如需确认某个脚本到底卡不卡，可在「测速诊断」页点「测一次」切个长聊天做实测印证。`,
       "",
@@ -13223,6 +13253,7 @@ button.lt-btn.danger {
       }
       lines.push("");
     }
+    if (rep?.combination) lines.push("## 组合体检", ...combinationLines(rep.combination).map(line => "- " + line), "");
     const rxHtmlRisks = Array.isArray(rep?.regexHtmlRisks) ? rep.regexHtmlRisks : [];
     if (rxHtmlRisks.length > 0) {
       lines.push(`## 🧨 重型前端渲染与回溯风险正则 (${rxHtmlRisks.length} 条 · 全局/预设/当前角色卡)`);
@@ -13266,6 +13297,7 @@ button.lt-btn.danger {
           `- **[${String(s.performanceRisk?.level || s.severity || "high").toUpperCase()}] ${s.folder} → ${s.name}**（状态：${formatBlackholeExecutionLabel(s)} · ${(s.unpackedChars / 1024).toFixed(1)}KB · 性能标签：${perfTags.join("、")}）`
         );
         for (const fact of perfFacts) lines.push(`  - 静态性能线索：${fact}`);
+        for (const rf of s.resourceDependencies?.facts || []) lines.push(`  - 资源与外部依赖：${rf}`);
         if (s.staticRiskScenes?.length) lines.push(`  - 可能涉及：${s.staticRiskScenes.join("、")}（静态归类）`);
         for (const ev of s.performanceRisk?.evidenceChains || []) {
           lines.push(
@@ -13412,6 +13444,7 @@ button.lt-btn.danger {
     lines.push(`## 第八部分：完整扫描清单（${allScripts.length} 个 · 包含所有未命中风险规则的脚本）`);
     if (allScripts.length === 0) lines.push("- 本次没有读取到脚本条目；请先核对上方来源覆盖状态。");
     else {
+      const reportedResources = new Set([...activeHighPerf, ...activeLightNotices]);
       for (const script of allScripts) {
         const perf = script.performanceRisk?.level || "none";
         const tags = [
@@ -13423,6 +13456,10 @@ button.lt-btn.danger {
           x.events.join("/") + "：" + [x.callbackName, ...(x.calledNames || []).filter((name) => name !== x.callbackName)].filter(Boolean).join(" → ")
         ).join("；");
         lines.push(`- **${script.folder} → ${script.name}**（来源：${script.origin || "未知"} · ${script.enabled ? "已启用" : "未启用"} · 性能：${perf} · Observer ${script.moCount || 0} · 事件 ${script.eventSubscriptionCount || 0} · setInterval ${script.intervalCount || 0} · IIFE ${script.bundleInfo?.iifeCount || 0}）${tags.length ? " — " + tags.join("、") : " — 未命中当前风险规则"}${eventChains ? " | 事件调用链：" + eventChains : ""}`);
+        if (observerSummary(script)) lines.push("  - " + observerSummary(script));
+        if (!reportedResources.has(script)) {
+          for (const rf of script.resourceDependencies?.facts || []) lines.push("  - 资源与外部依赖：" + rf);
+        }
       }
     }
     lines.push("");
@@ -13471,6 +13508,9 @@ button.lt-btn.danger {
       );
     }
 
+    if (showFullRadar && rep?.combination) {
+      blocks.push(`<div class="lt-diag-item"><b>组合体检</b><br>${combinationLines(rep.combination).map(line => esc(line)).join("<br>")}</div>`);
+    }
     const rxHtmlRisks = showFullRadar && Array.isArray(rep?.regexHtmlRisks) ? rep.regexHtmlRisks : [];
     if (rxHtmlRisks.length > 0) {
       const renderRxRiskRow = (rx) =>
@@ -13596,10 +13636,12 @@ button.lt-btn.danger {
           pillClass = "lt-pill-warn";
           summaryFact = (s.facts || [])[0] || "";
         }
+        const loadLines = [observerSummary(s), ...(s.resourceDependencies?.facts || [])].filter(Boolean);
+        const resourceLine = loadLines.length ? "<br>" + loadLines.map(line => esc(line)).join("<br>") : "";
         const benchLine = s.benchmarkNote && tierKind !== "disabled" ? `<br><span style="opacity:.75;">⏱️ ${esc(s.benchmarkNote)}</span>` : "";
         return `<div class="lt-diag-item" style="${boxStyle}">
           <span><b>${icon} [${esc(stateTag)}] ${esc(s.folder)} → ${esc(s.name)}</b> ${pills.length ? `<span class="${pillClass}">${esc(pills.slice(0, 3).join(" · "))}</span>` : ""}<br>
-          <span style="opacity:.86;">${esc(summaryFact)}</span>${benchLine}</span>
+          <span style="opacity:.86;">${esc(summaryFact)}</span>${resourceLine}${benchLine}</span>
           ${makeBhCopyBtn(formatSingleScriptBlackholeMarkdown(s, bhMeta))}
         </div>`;
       };
@@ -13645,7 +13687,7 @@ button.lt-btn.danger {
         ).join("；");
         return `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:4px 6px;border-top:1px solid var(--SmartThemeBorderColor,rgba(127,127,127,.25));">
           <span><b>${esc(s.folder)} → ${esc(s.name)}</b> <span style="opacity:.82;">[${esc(s.enabled ? "已启用" : "未启用")} · 性能 ${esc(level)}]</span><br>
-          <span style="opacity:.78;">来源：${esc(s.origin || "未知")} · Observer ${s.moCount || 0} · 事件 ${s.eventSubscriptionCount || 0} · setInterval ${s.intervalCount || 0} · IIFE ${s.bundleInfo?.iifeCount || 0}${tags.length ? " · " + esc(tags.join(" / ")) : " · 未命中当前风险规则"}${eventChains ? "<br>事件调用链：" + esc(eventChains) : ""}${s.staticRiskScenes?.length ? "<br>静态场景：" + esc(s.staticRiskScenes.join("、")) : ""}${s.dynamicSourceClues ? "<br>动态代码加载线索；后续源码未扫描" : ""}</span></span>
+          <span style="opacity:.78;">来源：${esc(s.origin || "未知")} · Observer ${s.moCount || 0} · 事件 ${s.eventSubscriptionCount || 0} · setInterval ${s.intervalCount || 0} · IIFE ${s.bundleInfo?.iifeCount || 0}${tags.length ? " · " + esc(tags.join(" / ")) : " · 未命中当前风险规则"}${observerSummary(s) ? "<br>" + esc(observerSummary(s)) : ""}${s.resourceDependencies?.facts?.length ? "<br>" + esc(s.resourceDependencies.facts.join(" ")) : ""}${eventChains ? "<br>事件调用链：" + esc(eventChains) : ""}${s.staticRiskScenes?.length ? "<br>静态场景：" + esc(s.staticRiskScenes.join("、")) : ""}${s.dynamicSourceClues ? "<br>动态代码加载线索；后续源码未扫描" : ""}</span></span>
           ${makeBhCopyBtn(formatSingleScriptBlackholeMarkdown(s, bhMeta))}
         </div>`;
       }).join("");

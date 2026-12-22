@@ -2508,7 +2508,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
           continue;
         }
 
-        let worstMs = 0;
+        let worstMs = 0, measuredSamples = 0;
         let timedOut = false;
         if (!Number(b.rule.substituteRegex)) {
           for (let i = 0; i < samples.length; i++) {
@@ -2519,7 +2519,10 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
               worstMs = res.budgetMs;
               break;
             }
-            if (Number.isFinite(res.ms) && res.ms > worstMs) worstMs = res.ms;
+            if (Number.isFinite(res.ms) && !res.error) {
+              measuredSamples++;
+              worstMs = Math.max(worstMs, res.ms);
+            }
           }
         }
 
@@ -2536,6 +2539,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
             source,
             flags,
             timedOut,
+            measuredSamples,
             worstMs: Number(worstMs.toFixed(1)),
             hazardous: hazard.hazardous,
             reasons: hazard.reasons,

@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/blackhole-risk-classifier.js (Blackhole Radar 2.0.0)
+// Freesia Turbo · modules/blackhole-risk-classifier.js (Blackhole Radar 2.0.1)
 // 性能黑洞雷达诊断校准与风险分类引擎：
 //   - 任务 1：基于实际源码 SHA-256 的已核验评估记录（verified-assessments.json）匹配与源码变更失效重检
 //   - 任务 2：MutationObserver 四维诊断（监听范围 / 回调执行成本 / 调度方式 / 生命周期 + 重复扫描识别）
@@ -277,6 +277,18 @@ function extractBalancedSegment(code, openIdx, openChar, closeChar, maxLen = 800
       i = close === -1 ? endLimit : close + 2;
       continue;
     }
+    // Skip regex literals in expression positions. Quotes, braces and slashes in a
+    // character class must not consume the remaining function or outer IIFE.
+    if (ch === "/" && /(?:[({[=,:;!?&|>]|\breturn)\s*$/.test(code.slice(Math.max(0, i - 32), i))) {
+      let inClass = false, j = i + 1;
+      for (; j < endLimit && code[j] !== "\n" && code[j] !== "\r"; j++) {
+        if (code[j] === "\\") j++;
+        else if (code[j] === "[") inClass = true;
+        else if (code[j] === "]") inClass = false;
+        else if (code[j] === "/" && !inClass) break;
+      }
+      if (code[j] === "/") { i = j + 1; continue; }
+    }
     if (ch === openChar) depth += 1;
     else if (ch === closeChar) {
       depth -= 1;
@@ -343,11 +355,14 @@ function collectIifeScopeRanges(code) {
     /\(\s*(?:async\s*)?\(\s*\)\s*=>\s*\{/g,
     /\(\s*(?:async\s+)?function\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{/g,
   ];
+  let remaining = source.length * 4 + 120000;
   for (const pattern of patterns) {
     let match;
     while ((match = pattern.exec(source)) !== null) {
       const openBrace = match.index + match[0].lastIndexOf("{");
-      const body = extractBalancedSegment(source, openBrace, "{", "}", 120000);
+      if (remaining <= 0) break;
+      const body = extractBalancedSegment(source, openBrace, "{", "}", remaining);
+      remaining -= body.length;
       if (!body) continue;
       const bodyEnd = openBrace + body.length;
       if (!/^\s*\)\s*\(/.test(source.slice(bodyEnd, bodyEnd + 24))) continue;
@@ -679,7 +694,7 @@ function classifyObserverScope(obsTarget, optionsStr) {
     /(?:getElementById|querySelector|Block|Container|Panel|Menu|Drawer|Root)/i.test(t.split("||")[0]) &&
     /(?:documentElement|\.body\b)/.test(t.split("||").slice(1).join("||"))
   );
-  const isRootTarget = !isLocalWithRootFallback && /(?:documentElement|\.body\b|^body$)/.test(t);
+  const isRootTarget = !isLocalWithRootFallback && /(?:documentElement|\.body\b|^body$|^document$)/.test(t);
 
   if (isLocalWithRootFallback) {
     return {
@@ -742,7 +757,37 @@ function detectNestedLengthLoops(code) {
   return false;
 }
 
-function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
+// A write to a freshly created node is not evidence of replacing live children.
+// Limit the exemption to that receiver and its first, adjacent initialization.
+function hasPossibleLiveHtmlWrite(code) {
+  for (const m of code.matchAll(/(?:\b([A-Za-z_$][\w$]*))?\.(?:innerHTML|outerHTML)\s*=(?!=|>)/g)) {
+    if (!m[1]) return true;
+    const before = code.slice(Math.max(0, m.index - 300), m.index);
+    const fresh = new RegExp("\\b(?:const|let|var)\\s+" + escapeRegex(m[1]) +
+      "\\s*=\\s*[\\w$.]+\\.(?:createElement(?:NS)?|attachShadow)\\s*\\([^;]*?\\)\\s*;?\\s*$");
+    if (!fresh.test(before)) return true;
+  }
+  return false;
+}
+
+function scanGuards(code, weakCaches) {
+  const gate = code.match(/if\s*\(\s*(?:this\.window\.visible|!?(?:this\.)?(?:visible|isVisible|isOpen|panelOpen|modalOpen|drawerOpen|dialogOpen|isEnabled|enabled))\b[^)]*\)/i);
+  const early = /if\s*\([^;{}\n]{0,140}(?:!?\b(?:activeCard|isMine|[a-z_$]\w*Enabled)\b|!\s*\/[^;\n]{1,100}\/[igmu]*\.test\s*\()[^;\n]{0,120}\)\s*\{?\s*(?:return|continue)\b/i.test(code);
+  const cache = /(?:lastProcessed|processedIds|processedSet|alreadyProcessed|\.slice\s*\(\s*-\d+\s*\)|Math\.max\s*\(\s*0\s*,\s*chat\.length\s*-|cache\.has\s*\(|memo\b|incremental)/i.test(code) ||
+    Array.from(code.matchAll(/\b([\w$]+)\.(?:get|has)\s*\([^)]*\)[^{}]{0,180}?\b(?:return|continue)\b/g)).some(m => weakCaches.has(m[1]));
+  return {
+    hasVisibilityGate: Boolean(gate),
+    onDemandCondition: gate ? gate[0].trim() : early ? "角色、开关或内容条件早退" : "未确认按需条件",
+    hasContentGate: early,
+    hasIncrementalOrCacheGuard: cache,
+  };
+}
+
+function weakCacheNames(text) {
+  return new Set(Array.from(text.matchAll(/\b([\w$]+)\s*=\s*new\s+WeakMap\b/g), m => m[1]));
+}
+
+function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo, weakCaches) {
   const raw = String(cbRaw || "");
   const code = String(combinedCode || raw);
 
@@ -775,13 +820,17 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
     /(?:target|addedNodes|removedNodes|matches|closest|contains|querySelector)/.test(code)
   );
 
-  const layoutReads = (code.match(/\b(?:getBoundingClientRect|offsetHeight|offsetWidth|scrollHeight|clientHeight|getComputedStyle)\b/g) || []).length;
+  const guards = scanGuards(code, weakCaches);
+  const guarded = guards.hasVisibilityGate || guards.hasContentGate || guards.hasIncrementalOrCacheGuard;
+  const styleReads = (code.match(/\bgetComputedStyle\s*\(/g) || []).length;
+  const frequentStyleReads = styleReads >= 4 || (styleReads > 0 && /(?:for\s*\(|while\s*\(|\.forEach\s*\()/.test(code));
+  const layoutReads = (code.match(/\b(?:getBoundingClientRect|offsetHeight|offsetWidth|scrollHeight|clientHeight|clientWidth|scrollWidth)\b/g) || []).length;
   const hasLoopWithLayoutRead = Boolean(
     layoutReads >= 1 && /(?:for\s*\(|while\s*\(|\.forEach\s*\()/.test(code)
   );
   const frequentLayoutReads = Boolean(hasLoopWithLayoutRead || layoutReads >= 4);
 
-  const hasInnerHtmlWrite = /\.innerHTML\s*=|\.outerHTML\s*=/.test(code);
+  const hasInnerHtmlWrite = hasPossibleLiveHtmlWrite(code);
   const looksLikeOneTimeEntryHtml = Boolean(
     hasInnerHtmlWrite &&
     /createElement\s*\(/.test(code) &&
@@ -797,7 +846,7 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
     /(?:for\s*\(|\.forEach\s*\(|while\s*\()/.test(code)
   );
 
-  const mutatesChildListInCb = /(?:innerHTML\s*=|outerHTML\s*=|appendChild|insertBefore|replaceChildren|\.(?:append|prepend)\s*\()/.test(code);
+  const mutatesChildListInCb = innerHtmlRewrite || /(?:appendChild|insertBefore|replaceChildren|\.(?:append|prepend)\s*\()/.test(code);
   const mutatesAttrInCb = /(?:setAttribute|classList\.(?:add|remove|toggle))/.test(code);
   const hasIdempotentMountGuard = Boolean(
     /(?:parentElement\s*!==|parentNode\s*!==|!\s*[\w$.]*getElementById\s*\(|!\s*[\w$.]*\.isConnected|alreadyMounted)/i.test(code) &&
@@ -830,12 +879,14 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
 
   const reasons = [];
   if (hasUniversalQsa) reasons.push("回调执行 querySelectorAll('*') / getElementsByTagName('*') 全量 DOM 扫描");
-  else if (hasBroadPageScan) reasons.push("回调在无局部过滤条件下执行全页面 querySelectorAll 遍历");
-  if (hasFullChatTraversal) reasons.push("回调遍历完整聊天记录（chat.length / .mes / processAllMessages）");
+  else if (hasBroadPageScan) reasons.push("回调链含文档级 querySelectorAll 与遍历，命中范围取决于选择器");
+  if (hasFullChatTraversal) reasons.push("存在聊天记录或已挂载消息遍历线索");
+  if (guarded && hasFullChatTraversal) reasons.push("存在按需条件或缓存线索，实际遍历范围待测");
+  if (frequentStyleReads) reasons.push("多次或循环读取 getComputedStyle，可能触发样式重算");
   if (frequentLayoutReads) reasons.push("回调在循环中高频读取布局属性（易触发强制回流）");
   if (innerHtmlRewrite) reasons.push("回调执行 innerHTML/outerHTML 重写");
-  if (repeatedNodeChurn) reasons.push("回调在循环中反复创建并销毁 DOM 节点");
-  if (hasHeavyComputeKeyword) reasons.push("回调包含重型同步计算或大循环处理");
+  if (repeatedNodeChurn) reasons.push("回调链同时含循环和节点增删，实际重建频率待测");
+  if (hasHeavyComputeKeyword) reasons.push("回调链含同步计算或循环处理线索");
   if (hasNestedLengthLoops) reasons.push("回调调用链存在嵌套数组长度遍历，最坏情况下工作量呈 O(n²) 增长");
   if (cascadingObserverRisk) reasons.push("回调直接改写被监听 DOM 且缺少防重入保护，可能触发观察器连锁执行");
   if (hasGlobalMutationRecordFilter) reasons.push("全页面 subtree 监听下，每批 MutationRecord 都进入相关性筛选；目标过滤不能消除整页回调派发成本");
@@ -844,13 +895,13 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
   if (
     hasUniversalQsa ||
     hasBroadPageScan ||
-    hasFullChatTraversal ||
+    (hasFullChatTraversal && !guarded) ||
     hasHeavyComputeKeyword ||
     hasNestedLengthLoops ||
     (innerHtmlRewrite && (frequentLayoutReads || repeatedNodeChurn))
   ) {
     costLevel = "heavy";
-  } else if (innerHtmlRewrite || frequentLayoutReads || repeatedNodeChurn || cascadingObserverRisk || hasGlobalMutationRecordFilter) {
+  } else if (hasFullChatTraversal || frequentStyleReads || innerHtmlRewrite || frequentLayoutReads || repeatedNodeChurn || cascadingObserverRisk || hasGlobalMutationRecordFilter) {
     costLevel = "moderate";
   }
 
@@ -865,7 +916,7 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo) {
     hasUniversalQsa,
     hasBroadPageScan,
     hasFullChatTraversal,
-    frequentLayoutReads,
+    frequentLayoutReads, frequentStyleReads, guarded,
     innerHtmlRewrite,
     repeatedNodeChurn,
     cascadingObserverRisk,
@@ -922,7 +973,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
 
   const declarations = [];
   const moDeclRe = new RegExp(
-    `(?:(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*|((?:this\\.)?[A-Za-z_$][\\w$]*)\\s*=\\s*)?new\\s+(?:[\\w$.]+\\.)?(?:${ctorNames})\\s*\\(`,
+    `(?:^|[^\\w$])(?:(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*|((?:this\\.)?[A-Za-z_$][\\w$]*)\\s*=\\s*)?new\\s+(?:[\\w$.]+\\.)?(?:${ctorNames})\\s*\\(`,
     "g"
   );
   let dm;
@@ -958,7 +1009,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
   }
 
   const observeCalls = [];
-  const obsCallRe = /((?:this\.)?[A-Za-z_$][\w$]*)\s*\??\.observe\s*\(/g;
+  const obsCallRe = /(?:^|[^\w$])((?:this\.)?[A-Za-z_$][\w$]*)\s*\??\.observe\s*\(/g;
   let om;
   while ((om = obsCallRe.exec(text)) !== null) {
     const obsVar = om[1].trim();
@@ -1033,6 +1084,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
   }
 
   const instances = [];
+  const weakCaches = weakCacheNames(text);
   let selfCleanupGuardCount = 0;
   let oneShotMountCount = 0;
   let unobservedCount = 0;
@@ -1064,7 +1116,17 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
     }
 
     for (const call of d.observeCalls) {
-      const scopeInfo = classifyObserverScope(call.obsTarget, call.obsOptions);
+      let target = call.obsTarget.trim();
+      if (/^[\w$]+$/.test(target)) {
+        const nearby = text.slice(Math.max(0, call.pos - 2000), call.pos);
+        const decl = new RegExp("\\b(?:const|let|var)\\s+" + escapeRegex(target) + "\\s*=\\s*([^;\\n]{1,180})", "g");
+        for (const assign of nearby.matchAll(decl)) target = assign[1];
+      }
+      const scopeInfo = classifyObserverScope(target, call.obsOptions);
+      if (scopeInfo.scope === "local_with_root_fallback" && /#chat\b|getElementById\(['"]chat['"]\)/.test(target)) {
+        scopeInfo.scope = "chat_container";
+        scopeInfo.label = "聊天容器（可能回退至全页）";
+      }
       const isBareIframeDoc = /^document\.(?:documentElement|body)$/.test(call.obsTarget.trim());
 
       const isSelfCleanup = Boolean(
@@ -1076,6 +1138,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
         d.isSelfCleanupGuard = true;
         selfCleanupGuardCount += 1;
         instances.push({
+          declIndex: d.index, hasSubtree: scopeInfo.hasSubtree, isRoot: scopeInfo.isRoot,
           varName: d.varName || "(anonymous)",
           observed: true,
           scope: scopeInfo.scope,
@@ -1094,7 +1157,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
         continue;
       }
 
-      const cost = analyzeObserverCallbackCost(d.cbExpr, d.combinedCode, scopeInfo);
+      const cost = analyzeObserverCallbackCost(d.cbExpr, d.combinedCode, scopeInfo, weakCaches);
 
       const nearAfterObserve = text.slice(call.pos, Math.min(text.length, call.pos + 520));
       const hasDisconnectInCallback = selfDisconnectRe.test(d.cbExpr);
@@ -1191,7 +1254,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
         riskLevel = (scopeInfo.scope === "full_page_subtree" || scopeInfo.scope === "page_root" || scopeInfo.scope === "chat_container") ? "high" : "medium";
         riskReasons.push(...cost.reasons);
         if (scheduling.hasBatching) {
-          riskReasons.push(`虽采用 ${scheduling.label}，但回调本身执行重型操作，不可豁免`);
+          riskReasons.push(`虽采用 ${scheduling.label}，仍需核对每批操作耗时`);
         }
       } else if (lifecycle === "panel_scoped_cleanup" || lifecycle === "on_demand_panel") {
         riskLevel = cost.costLevel === "moderate" ? "low" : "none";
@@ -1450,7 +1513,8 @@ export function analyzeSetIntervals(targetText) {
   const panelScopedTimers = activeDeclared.filter((x) => x.isPanelScoped);
 
   return {
-    declaredTotal: activeDeclared.length,
+    declaredTotal: items.length,
+    activeCandidateCount: activeDeclared.length,
     persistentShortCount: activeDeclared.filter((x) => x.isShort && !x.isPanelScoped).length,
     panelScopedCount: panelScopedTimers.length,
     interactiveScopedCount: items.filter((x) => x.isInteractiveSelfClearing).length,
@@ -1530,6 +1594,52 @@ export function analyzeBackdropFilters(targetText) {
   };
 }
 
+// Source estimates only. Never decode a data URI or materialize array contents.
+export function analyzeRenderResources(source) {
+  const text = String(source || "");
+  let base64Bytes = 0, largeStrings = 0, largeArrays = 0, largeLiteralBytes = 0;
+  for (const m of text.matchAll(/\bdata:[\w.+/-]*(?:;[\w=.+-]+)*?;base64,([a-z0-9+/]+)={0,2}/gi)) {
+    base64Bytes += Math.floor(m[1].length * 3 / 4);
+  }
+  // Assigned arrays subsume their string elements. Keep this pass linear on
+  // long tables and avoid UTF-8 buffers for megabyte-sized literals.
+  const candidates = /(?:^|[=:(,])\s*([\[`'"])/g;
+  let m;
+  while ((m = candidates.exec(text))) {
+    const start = candidates.lastIndex - 1;
+    const quote = m[1];
+    let end = start + 1;
+    if (quote === "[") {
+      end = start + extractBalancedSegment(text, start, "[", "]", text.length).length;
+    } else {
+      while (end < text.length) {
+        const ch = text[end++];
+        if (ch === "\\") end++;
+        else if (ch === quote || (quote !== "`" && ch === "\n")) break;
+      }
+    }
+    candidates.lastIndex = end;
+    if (end - start <= 50 * 1024 / 3 || text[end - 1] !== (quote === "[" ? "]" : quote)) continue;
+    let bytes = 0;
+    for (let i = start; i < end; i++) {
+      const cp = text.codePointAt(i);
+      bytes += cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+      if (cp > 65535) i++;
+    }
+    if (bytes > 50 * 1024) {
+      if (quote === "[") largeArrays++;
+      else largeStrings++;
+      largeLiteralBytes += bytes;
+    }
+  }
+  const fontFaces = (text.match(/@font-face\b/gi) || []).length;
+  const ranges = (text.match(/\bunicode-range\s*:/gi) || []).length;
+  const dynamicFonts = Boolean(fontFaces && /(?:@font-face|unicode-range)[^;\n]{0,160}(?:['"]\s*\+|\$\{)/i.test(text));
+  const shadow = /\.attachShadow\s*\(/.test(text);
+  const svg = /<svg\b|createElementNS\s*\([^,]{1,120},\s*['"](?:svg|text)['"]/i.test(text);
+  return { base64Bytes, largeStrings, largeArrays, largeLiteralBytes, fontFaces, ranges, dynamicFonts, shadow, svg };
+}
+
 export function analyzeExternalFonts(targetText) {
   const text = String(targetText || "");
   const fontFaceBlocks = text.match(/@font-face\s*\{[^}]*\}/gi) || [];
@@ -1543,6 +1653,11 @@ export function analyzeExternalFonts(targetText) {
       if (cdnUrls.length >= 6) break;
     }
   }
+  const directFontImport = /@import\s+(?:url\(\s*)?['"]?(https?:\/\/[^\s'")]+(?:\.woff2?|\.ttf|\.otf|fonts?\.css)(?:[?#][^\s'")]*)?)/gi;
+  for (const m of text.matchAll(directFontImport)) {
+    if (!cdnUrls.includes(m[1])) cdnUrls.push(m[1]);
+    if (cdnUrls.length >= 6) break;
+  }
   const importCssFontRe = /https?:\/\/(?:fonts\.googleapis\.com|fontsapi\.zeoseven\.com)[^'"\s)]+/gi;
   let fm;
   while ((fm = importCssFontRe.exec(text)) !== null) {
@@ -1550,7 +1665,7 @@ export function analyzeExternalFonts(targetText) {
     if (cdnUrls.length >= 6) break;
   }
   return {
-    hasExternalFont: cdnUrls.length > 0 && (fontFaceCount > 0 || /fonts\.googleapis\.com|fontsapi\.zeoseven\.com/i.test(text)),
+    hasExternalFont: cdnUrls.length > 0,
     fontFaceCount: Math.max(fontFaceCount, cdnUrls.length),
     cdnUrls,
   };
@@ -1681,12 +1796,39 @@ export function analyzeAnimationLoops(targetText) {
    § 7. 任务 6：高危热路径八要素证据链核验
 ══════════════════════════════════════════════════════════════════ */
 
-function resolveEventNames(eventExpression, fullText) {
-  const known = [
-    "CHAT_CHANGED", "chat_id_changed", "MESSAGE_RECEIVED", "MESSAGE_UPDATED",
-    "CHARACTER_MESSAGE_RENDERED", "STREAM_TOKEN_RECEIVED", "OAI_PRESET_CHANGED_AFTER",
-    "PRESET_CHANGED", "CHARACTER_CHANGED", "GROUP_UPDATED", "CHAT_CREATED",
-  ];
+function eventReceivers(text) {
+  const names = new Set(["eventSource"]);
+  for (const match of text.matchAll(/\b([\w$]+)\s*=\s*(?:[\w$?.()]+\.)?eventSource\b/g)) names.add(match[1]);
+  return Array.from(names, escapeRegex).join("|");
+}
+
+function findEventWrappers(text, fnMap, receivers) {
+  const wrappers = new Set();
+  const forward = new RegExp("\\b(?:eventOn|(?:" + receivers + ")\\s*\\??\\.\\s*(?:on|once|makeFirst|makeLast|addListener))\\s*(?:\\?\\.)?\\s*\\(\\s*([^,;]{1,120}),");
+  const inspect = (name, params, body) => {
+    const first = params.split(",")[0].trim();
+    if (!/^[\w$]+$/.test(first)) return;
+    const arg = forward.exec(body)?.[1];
+    if (arg && new RegExp("\\b" + escapeRegex(first) + "\\b").test(arg)) wrappers.add(name);
+  };
+  for (const [name, defs] of fnMap) {
+    for (const d of defs) {
+      const params = text.slice(d.index, d.index + 200).match(/^[^{(]*\(([^)]*)\)/)?.[1];
+      if (params) inspect(name, params, d.body);
+    }
+  }
+  for (const m of text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?\(([^)]{1,150})\)\s*=>\s*([^;\n{][^;\n]{0,260})/g)) inspect(m[1], m[2], m[3]);
+  return wrappers;
+}
+
+const chatEvents = new Set([
+  "CHAT_CHANGED", "chat_id_changed", "MESSAGE_RECEIVED", "MESSAGE_UPDATED",
+  "CHARACTER_MESSAGE_RENDERED", "STREAM_TOKEN_RECEIVED", "OAI_PRESET_CHANGED_AFTER",
+  "PRESET_CHANGED", "CHARACTER_CHANGED", "GROUP_UPDATED", "CHAT_CREATED",
+]);
+
+function resolveEventNames(eventExpression, fullText, extended = false) {
+  const known = Array.from(chatEvents);
   const source = String(fullText || "");
   const expression = String(eventExpression || "");
   const found = new Set();
@@ -1694,6 +1836,10 @@ function resolveEventNames(eventExpression, fullText) {
   let m;
   while ((m = directRe.exec(expression)) !== null) found.add(m[1]);
 
+  if (extended) {
+    for (const match of expression.matchAll(/['"`]([\w:.-]+)['"`]|\.\s*([A-Z][A-Z0-9_]+)\b/g)) found.add(match[1] || match[2]);
+  }
+  if (found.size) return Array.from(found);
   const aliases = new Set((expression.match(/[A-Za-z_$][\w$]*/g) || []).filter((x) => !known.includes(x)));
   for (const alias of aliases) {
     const escapedAlias = escapeRegex(alias);
@@ -1724,8 +1870,13 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
   const text = String(targetText || "");
   const fnMap = extractFunctionDefinitionsMap(text);
   const subscriptions = [];
+  const weakCaches = weakCacheNames(text);
 
-  const subRe = /(?:\beventOn|\b[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*(?:on|once|makeFirst|makeLast|addListener)|\bsubscribe|(?:^|[^\w.])on)\s*\(/g;
+  const receivers = eventReceivers(text);
+  const wrappers = findEventWrappers(text, fnMap, receivers);
+  const bareCalls = Array.from(new Set(["eventOn", "subscribe", "on", ...wrappers]), escapeRegex).join("|");
+  const subRe = new RegExp("\\b(?:[\\w$]+\\s*\\??\\.\\s*(?:on|once|makeFirst|makeLast|addListener)|" + bareCalls + ")\\s*(?:\\?\\.)?\\s*\\(", "g");
+  const receiverRe = new RegExp("^(?:" + receivers + ")\\s*\\??\\.");
   let m;
   while ((m = subRe.exec(text)) !== null) {
     const openParen = m.index + m[0].length - 1;
@@ -1739,18 +1890,9 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
     let evArg = args[0] || "";
     let cbArg = args[1] || "";
 
-    let eventsMatched = resolveEventNames(evArg, text);
-
-    const receiverMatch = m[0].match(/^([A-Za-z_$][\w$]*)\s*\./);
-    const receiverName = receiverMatch?.[1] || "";
-    const isEventSourceAlias = receiverName === "eventSource" || Boolean(
-      receiverName &&
-      new RegExp("(?:const|let|var)\\s+" + escapeRegex(receiverName) + "\\s*=\\s*[^;\\n]*\\beventSource\\b").test(text)
-    );
-    if (eventsMatched.length === 0 && isEventSourceAlias) {
-      const lookback = text.slice(Math.max(0, m.index - 320), m.index);
-      eventsMatched.push(...resolveEventNames(lookback, text));
-    }
+    const callee = m[0].match(/^[\w$]+/)?.[0];
+    const extended = callee === "eventOn" || wrappers.has(callee) || receiverRe.test(m[0]);
+    const eventsMatched = resolveEventNames(evArg, text, extended);
 
     if (eventsMatched.length === 0 && /\bsubscribe\s*\($/.test(m[0]) && args.length === 1) {
       if (/subscribe\s*\([^)]*\)\s*\{[\s\S]{0,320}CHAT_CHANGED/.test(text)) {
@@ -1772,25 +1914,13 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
     const resolved = resolveCallbackExpandedBody(cbArg, fnMap, 4, m.index);
     const code = resolved.combinedCode;
 
-    const onDemandMatch = code.match(
-      /if\s*\(\s*(?:this\.window\.visible|!?(?:this\.)?(?:visible|isVisible|isOpen|panelOpen|modalOpen|drawerOpen|dialogOpen|isEnabled|enabled))\b[^)]*\)/i
-    );
-    const hasVisibilityGate = Boolean(onDemandMatch);
-
-    const hasIncrementalOrCacheGuard = Boolean(
-      /(?:lastProcessed|processedIds|processedSet|alreadyProcessed|\.slice\s*\(\s*-\d+\s*\)|Math\.max\s*\(\s*0\s*,\s*chat\.length\s*-)/i.test(code) ||
-      (/cache\.has\s*\(|memo\b|incremental/i.test(code))
-    );
-
     subscriptions.push({
       events: Array.from(new Set(eventsMatched)),
       callbackName: resolved.callbackName,
       calledNames: resolved.calledNames,
       subscriptionMethod: m[0].trim().replace(/\s+/g, ""),
       code,
-      hasVisibilityGate,
-      onDemandCondition: hasVisibilityGate ? onDemandMatch[0].trim() : "无明显面板可见/按需前置门控",
-      hasIncrementalOrCacheGuard,
+      ...scanGuards(code, weakCaches),
     });
   }
 
@@ -1798,16 +1928,16 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
   const loopSubRe = /for\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+of\s+(\[[^\]]{4,400}\])\s*\)/g;
   let lm;
   while ((lm = loopSubRe.exec(text)) !== null) {
-    const loopEvents = resolveEventNames(lm[2], text);
+    const loopEvents = resolveEventNames(lm[2], text, true);
     if (loopEvents.length === 0) continue;
     const afterLoopStart = lm.index + lm[0].length;
     const afterLoop = text.slice(afterLoopStart, Math.min(text.length, afterLoopStart + 160));
     const callM = afterLoop.match(/([A-Za-z_$][\w$]*)\s*\(/);
-    if (!callM) continue;
+    if (!callM || !(wrappers.has(callM[1]) || /^(?:eventOn|subscribe|on|once|makeFirst|makeLast|addListener)$/.test(callM[1]))) continue;
     const callParen = afterLoopStart + callM.index + callM[0].length - 1;
     const callBlock = extractBalancedSegment(text, callParen, "(", ")", 1200);
     const callArgs = splitTopLevelArgs(callBlock.slice(1, -1));
-    if (callArgs.length < 2) continue;
+    if (callArgs.length < 2 || !new RegExp("\\b" + escapeRegex(lm[1]) + "\\b").test(callArgs[0])) continue;
     const loopCbExpr = callArgs[1];
     const loopCbTrim = String(loopCbExpr || "").trim();
     if (
@@ -1818,23 +1948,13 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
     }
     const resolved = resolveCallbackExpandedBody(loopCbExpr, fnMap, 4, lm.index);
     const code = resolved.combinedCode;
-    const onDemandMatch = code.match(
-      /if\s*\(\s*(?:this\.window\.visible|!?(?:this\.)?(?:visible|isVisible|isOpen|panelOpen|modalOpen|drawerOpen|dialogOpen|isEnabled|enabled))\b[^)]*\)/i
-    );
-    const hasVisibilityGate = Boolean(onDemandMatch);
-    const hasIncrementalOrCacheGuard = Boolean(
-      /(?:lastProcessed|processedIds|processedSet|alreadyProcessed|\.slice\s*\(\s*-\d+\s*\)|Math\.max\s*\(\s*0\s*,\s*chat\.length\s*-)/i.test(code) ||
-      (/cache\.has\s*\(|memo\b|incremental/i.test(code))
-    );
     subscriptions.push({
       events: Array.from(new Set(loopEvents)),
       callbackName: resolved.callbackName,
       calledNames: resolved.calledNames,
       subscriptionMethod: "for-of-loop",
       code,
-      hasVisibilityGate,
-      onDemandCondition: hasVisibilityGate ? onDemandMatch[0].trim() : "无明显面板可见/按需前置门控",
-      hasIncrementalOrCacheGuard,
+      ...scanGuards(code, weakCaches),
     });
   }
 
@@ -1849,7 +1969,8 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
       e === "MESSAGE_UPDATED"
     )
   );
-  const activeHotSubscriptions = subscriptions.filter((s) => !s.hasVisibilityGate);
+  const hotSubscriptions = subscriptions.filter(s => s.events.some(e => chatEvents.has(e)));
+  const activeHotSubscriptions = hotSubscriptions.filter((s) => !s.hasVisibilityGate);
   const onHotChatPath = activeHotSubscriptions.length > 0;
 
   const evidenceChains = [];
@@ -1870,7 +1991,7 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
   };
   const saveReemitCheck = (s) =>
     /\bsaveChat\s*\(/.test(s) && /\bupdateMessageBlock\s*\(/.test(s) && /\bMESSAGE_UPDATED\b/.test(s);
-  const domRewriteCheck = (s) => /\binnerHTML\s*=/.test(s) && /\bcreateTreeWalker\b/.test(s);
+  const domRewriteCheck = (s) => /\bcreateTreeWalker\b/.test(s) && hasPossibleLiveHtmlWrite(s);
   const treeWalkerRangeDomCheck = (s) => /\bcreateTreeWalker\b/.test(s) && /\bextractContents\s*\(/.test(s);
 
   const chatSubs = subscriptions.filter((s) =>
@@ -1883,26 +2004,26 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
       if (mTok) ops.push(`遍历完整聊天记录（命中 \`${mTok[0].trim()}\`）`);
       if (sub.calledNames.length > 0) ops.push(`调用链：${sub.calledNames.join(" → ")}`);
 
-      const gated = sub.hasVisibilityGate || sub.hasIncrementalOrCacheGuard;
+      const gated = sub.hasVisibilityGate || sub.hasContentGate || sub.hasIncrementalOrCacheGuard;
       if (!gated) confirmedFullChatScan = true;
 
       evidenceChains.push({
         kind: "chat_changed_full_scan",
         event: "CHAT_CHANGED",
-        triggerCondition: sub.hasVisibilityGate ? `切换聊天且满足 ${sub.onDemandCondition}` : "每次切换聊天触发",
+        triggerCondition: sub.hasVisibilityGate || sub.hasContentGate ? `切换聊天且满足 ${sub.onDemandCondition}` : "每次切换聊天触发",
         callbackName: sub.callbackName,
         callbackOperations: ops,
         inActivePath: hostEnabled ? "已处于当前启用路径" : "未开启（静态路径）",
-        onDemandCondition: sub.hasVisibilityGate
-          ? `存在按需门控（${sub.onDemandCondition}）`
+        onDemandCondition: sub.hasVisibilityGate || sub.hasContentGate
+          ? `存在按需门控（${sub.onDemandCondition}）${sub.hasIncrementalOrCacheGuard ? "及缓存线索" : ""}`
           : sub.hasIncrementalOrCacheGuard
             ? "存在增量/缓存提前退出机制"
-            : "无按需门控、无增量缓存提前退出",
+            : "该调用链未确认按需条件或缓存早退",
         callChainVerified: true,
         confidence: gated ? "medium" : "high",
         conclusion: gated
-          ? "存在切聊遍历调用链，但受按需门控或增量缓存限制，风险已降级"
-          : "已验证 CHAT_CHANGED 回调直接触发完整聊天记录遍历，长聊天切聊开销随楼层增长",
+          ? "切聊遍历链中有条件或缓存线索，实际跳过的工作量待测"
+          : "切聊调用链含遍历线索，长聊天切换耗时可能随楼层增长",
       });
     }
   }
@@ -1968,12 +2089,12 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
         event: sub.events.join(" / "),
         triggerCondition: "消息渲染/切聊热路径直接触发",
         callbackName: sub.callbackName,
-        callbackOperations: ["结合 createTreeWalker 与 innerHTML = 改写正文 DOM"],
+        callbackOperations: ["存在 createTreeWalker 与 HTML 赋值"],
         inActivePath: hostEnabled ? "已处于当前启用路径" : "未开启（静态路径）",
         onDemandCondition: sub.onDemandCondition,
         callChainVerified: true,
         confidence: "high",
-        conclusion: "已验证热路径事件回调内结合 createTreeWalker 与 innerHTML 重写 DOM，会销毁重建节点并连锁唤醒观察器",
+        conclusion: "调用链含节点遍历和 HTML 写入，若反复替换已挂载内容，可能唤醒观察器",
       });
       break;
     }
@@ -1999,11 +2120,11 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
 
   return {
     subscriptions,
-    eventSubscriptionCount: subscriptions.length,
+    eventSubscriptionCount: subscriptions.reduce((n, s) => n + (s.subscriptionMethod === "for-of-loop" ? s.events.length : 1), 0),
     listensChatChanged,
     listensHotMessageEvents,
     onHotChatPath,
-    allSubscriptionsGatedOnDemand: subscriptions.length > 0 && activeHotSubscriptions.length === 0,
+    allSubscriptionsGatedOnDemand: hotSubscriptions.length > 0 && activeHotSubscriptions.length === 0,
     confirmedFullChatScan,
     unverifiedFullChatScanClue,
     confirmedSaveAndReemit,
@@ -2153,7 +2274,7 @@ export function classifyScriptRisks({
   if (hotPathEvidence.confirmedFullChatScan) {
     perfTags.push("切聊全量扫楼");
     perfScore += 4;
-    perfFacts.push("已验证 CHAT_CHANGED 监听回调直接触发完整聊天记录遍历，且未检测到按需门控或增量缓存提前退出，长聊天切聊耗时随楼层线性增长");
+    perfFacts.push("CHAT_CHANGED 调用链含全聊遍历线索，未确认按需条件或缓存早退。长聊天切换耗时可能随楼层增长。");
   } else if (hotPathEvidence.unverifiedFullChatScanClue) {
     perfTags.push("疑似切聊全聊遍历(待核验)");
     perfScore += 1;
@@ -2173,9 +2294,9 @@ export function classifyScriptRisks({
   }
 
   if (hotPathEvidence.confirmedDomRewriteCombo) {
-    perfTags.push("渲染期连环 innerHTML 重写");
+    perfTags.push("热路径 HTML 写入");
     perfScore += 3;
-    perfFacts.push("已验证热路径事件回调结合 createTreeWalker 与 innerHTML 重写正文 DOM，销毁重建子节点并反复唤醒其他观察器");
+    perfFacts.push("事件调用链同时含节点遍历和 HTML 写入，是否反复替换页面节点需实测");
   } else if (hotPathEvidence.confirmedTreeWalkerDomWork) {
     perfTags.push("热路径 TreeWalker 文本节点重写");
     perfScore += 1;
@@ -2187,6 +2308,9 @@ export function classifyScriptRisks({
     unknownReasons.push(`createTreeWalker+innerHTML 热路径调用链未证实（${UNVERIFIED_STATIC_CLUE_NOTE}）`);
   }
 
+  if (moAnalysis.instances.some(i => i.callbackCost?.frequentStyleReads)) {
+    perfFacts.push("Observer 回调多次或循环读取 getComputedStyle，可能触发样式重算，几何布局读取另计。");
+  }
   if (moAnalysis.overallRisk === "high") {
     const topMo = moAnalysis.highRiskInstances[0];
     perfTags.push(
@@ -2266,7 +2390,11 @@ export function classifyScriptRisks({
   // ── B. 兼容性风险（绝不计入 perfScore！） ──
   const patchesStorageProto = /Storage\.prototype\.setItem\s*=/.test(targetText);
   const patchesGlobalFetch = /\b(?:host|hostWindow|window|window\.parent)\.fetch\s*=/.test(targetText);
-  const patchesEventSource = /eventSource\.(?:on|once|emit|emitAndWait|makeFirst|makeLast)\s*=/.test(targetText);
+  const busPattern = "\\b(?:" + eventReceivers(targetText) + ")\\s*\\??\\.\\s*";
+  const patchesEventSource = new RegExp(busPattern + "(?:on|once|emit|emitAndWait|makeFirst|makeLast)\\s*=(?!=|>)").test(targetText);
+  if (new RegExp(busPattern + "(?:makeFirst|makeLast)\\s*(?:\\?\\.)?\\s*\\(").test(targetText)) {
+    compatFacts.push("调用 makeFirst / makeLast 调整事件顺序。");
+  }
   const overridesGlobalPrototype = /\b(?:Element|Node|HTMLElement|XMLHttpRequest|WebSocket)\.prototype\.[A-Za-z_$][\w$]*\s*=/.test(targetText);
 
   if (patchesStorageProto) {
@@ -2318,7 +2446,7 @@ export function classifyScriptRisks({
   const hasStealthDynamicLoader =
     /new\s+Function\s*\([^)]*sourceURL/i.test(targetText) &&
     /\/\*@bp-mod:/i.test(targetText);
-  const hasDynamicFunctionExecution = /(?:new\s+)?(?:[A-Za-z_$][\w$]*\s*\.\s*)?Function\s*\(/.test(targetText);
+  const hasDynamicFunctionExecution = /\bFunction\s*\(/.test(targetText);
   if (hasStealthDynamicLoader) {
     secTags.push("绕过开关动态执行子脚本(new Function)");
     secScore += 3;
@@ -2354,10 +2482,31 @@ export function classifyScriptRisks({
   }
 
   // ── D. 资源加载与外部依赖提示（任务 5D：不计入主线程性能风险） ──
+  const assets = analyzeRenderResources(targetText);
+  const kib = bytes => (bytes / 1024).toFixed(1);
+  if (assets.largeLiteralBytes || assets.base64Bytes) {
+    resourceTags.push("内嵌资源");
+    resourceFacts.push(`超过 50 KiB 的字符串 ${assets.largeStrings} 个、数组 ${assets.largeArrays} 个，源码合计 ${kib(assets.largeLiteralBytes)} KiB。内联 Base64 估算解码后 ${assets.base64Bytes} 字节。两项可能重叠，不能相加推算运行内存。`);
+  }
+  if (assets.fontFaces || assets.ranges) {
+    resourceTags.push("字体规则");
+    resourceFacts.push(`源码含 @font-face ${assets.fontFaces} 处、unicode-range ${assets.ranges} 处。${assets.dynamicFonts ? "有动态拼接，生成条数需实测。" : ""}`);
+  }
+  const chatRender = moAnalysis.instances.some(i => i.scope === "chat_container") || hotPathEvidence.listensHotMessageEvents;
+  if (assets.shadow || assets.svg) {
+    resourceTags.push("渲染节点");
+    resourceFacts.push([assets.shadow && "Shadow DOM", assets.svg && "SVG"].filter(Boolean).join(" 和 ") +
+      (chatRender ? " 与聊天监听同时出现，需实测每楼节点数量。" : " 创建线索。"));
+  }
+  if (chatRender && assets.shadow && assets.svg && (assets.dynamicFonts || assets.largeLiteralBytes)) {
+    perfTags.push("聊天渲染与内嵌资源叠加");
+    perfFacts.push("聊天监听脚本同时包含 Shadow DOM、SVG 及大型数据或动态字体，多楼渲染时请检查节点和字体开销。");
+    perfScore += 1;
+  }
   if (fontAnalysis.hasExternalFont) {
-    resourceTags.push(`外链 CDN 字体(${fontAnalysis.fontFaceCount}处)`);
+    resourceTags.push(`外链 CDN 字体(${fontAnalysis.cdnUrls.length}处)`);
     resourceFacts.push(
-      `内嵌 ${fontAnalysis.fontFaceCount} 处指向外部 CDN 的 @font-face 字体规则（属于资源加载及外部依赖提示，不等同于主线程 JS 性能问题）`
+      `发现 ${fontAnalysis.cdnUrls.length} 个外链字体或字体样式地址（属于资源加载及外部依赖提示，不等同于主线程 JS 性能问题）`
     );
   }
 
@@ -2406,6 +2555,7 @@ export function classifyScriptRisks({
     facts: secFacts,
   };
   const resourceDependencies = {
+    assets,
     count: resourceTags.length,
     tags: resourceTags,
     facts: resourceFacts,
