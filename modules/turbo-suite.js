@@ -1,7 +1,8 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.37)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.38)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
 import { createMobileGuard, mobileMarkup, mobileBoostMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
+import { describeSettings } from "./tt-profile.js";
 import { localRegistrationHint } from "./mobile-timeline.js";
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
@@ -191,7 +192,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.37";
+  const VERSION = "1.4.38";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -571,7 +572,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     const ltStatus = WIN.__ltNativeSurfaceStatus;
     const ltActive = Boolean(ltSurface && ltSurface.active);
     const hasTauriSurface = Boolean(
-      WIN.__TAURITAVERN__?.api?.chatSurface && !ltSurface
+      WIN.__TAURITAVERN__?.api?.chatSurface || managedChat(WIN)
     );
     return {
       active: ltActive || hasTauriSurface,
@@ -2283,7 +2284,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     if (vEngine.active) return;
     const ext = getExternalSurfaceInfo();
     if (ext.active) {
-      log(`检测到 ${ext.owner} 已接管聊天渲染，本脚本 DOM 虚拟化自动避让`);
+      log(`检测到 ${ext.owner} 聊天接口，加速侠 DOM 虚拟化自动避让`);
       updateVListUi();
       return;
     }
@@ -2725,13 +2726,15 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
 
     if (status) {
       const s = getVirtualizerStats();
+      const ownerInfo = ext.owner === "TauriTavern" && !managedChat(WIN)
+        ? "检测到 TT 接口，未确认原生虚拟化接管，请检查 TT 设置并重载" : ext.owner + " 已接管";
       const ltHint = ext.active
-        ? ` · 检测到 ${ext.owner} 已接管，本项自动避让防冲突`
+        ? ` · ${ownerInfo}，本项自动避让防冲突`
         : ext.ltReason
           ? ` · 轻酒馆状态：${ext.ltReason}`
           : "";
       if (state.vListEnabled && ext.active) {
-        status.textContent = `已自动避让（由 ${ext.owner} 接管）· 当前 #chat 实装 ${s.mountedMes} 楼 / ${s.domNodes} DOM`;
+        status.textContent = `已自动避让（${ownerInfo}）· 当前 #chat 实装 ${s.mountedMes} 楼 / ${s.domNodes} DOM`;
       } else if (!state.vListEnabled) {
         status.textContent = `关闭状态 · 当前 #chat 实装 ${s.mountedMes} 楼 / ${s.domNodes} DOM${ltHint}`;
       } else if (s.managed === 0) {
@@ -12184,6 +12187,7 @@ button.lt-btn.danger {
     const t0 = safePerfNow();
     const p = bbEngine.pulse;
     const now = Date.now();
+    p.activeTest = mobileGuard.activeTest();
     p.lastHeartbeatAt = now;
     p.durationMs = Math.max(0, now - bbEngine.startMeta.startedAt);
     p.visibilityState = isDocHidden() ? "hidden" : "visible";
@@ -12427,6 +12431,9 @@ button.lt-btn.danger {
       bbEngine.streaming = true;
       bbEngine.phase = "streaming";
       bbEngine.startMeta = {
+        renderSettings: mobileGuard.settings(),
+        ttHost: Boolean(WIN.__TAURITAVERN__ || WIN.__TAURITAVERN_HOST__),
+        initialTest: mobileGuard.activeTest(),
         version: VERSION,
         startedAt: now,
         startedTimeStr: nowTimeStr(),
@@ -12530,14 +12537,11 @@ button.lt-btn.danger {
     }
 
     if (hasForegroundFreezeEvidence) {
-      const redosNames = (risks.redosRisks || [])
-        .slice(0, 4)
-        .map((r) => `${r.scope}「${r.name}」`)
-        .join("、");
       suspects.push(
-        `【高嫌疑 · 前台主线程阻塞】已排除后台节流样本后，前台单帧最长冻结 ${fmtShort(merged.maxFrameGapMs)}（≥250ms 冻结 ${merged.freezeCount} 次）${redosNames ? `；疑似高危回溯正则：${redosNames}` : ""}`
+        `【前台长帧】最长帧间隔 ${fmtShort(merged.maxFrameGapMs)}，≥250ms 共 ${merged.freezeCount} 次。仅凭间隔无法定位具体脚本或正则。`
       );
     }
+    if (!merged.tokenCount) suspects.push("未观测到流式分块。可能仍在等首块、使用非流式或缺少事件，无法归因于逐字渲染。");
 
     if (hasMemoryEvidence) {
       const ratioNote = typeof merged.heapRatioPeak === "number" ? `，堆占比峰值 ${Math.round(merged.heapRatioPeak * 100)}%` : "";
@@ -12569,14 +12573,14 @@ button.lt-btn.danger {
         .slice(0, 4)
         .map((r) => `${r.scope}「${r.name}」(${r.tag})`)
         .join("、");
-      suspects.push(`【中嫌疑 · 重型前端正则】启用中的显示正则注入了高耗标签：${names}`);
+      suspects.push(`【静态检查】显示正则模板含以下标签或特征，实际命中和耗时未知 · ${names}`);
     }
 
     if ((risks.totalStreamListeners || 0) >= 4) {
       const sList = Object.entries(risks.streamListeners || {})
         .map(([ev, arr]) => `${describeEventShort(ev)}×${arr.length}`)
         .join("、");
-      suspects.push(`【中嫌疑 · 流式高频监听过多】共 ${risks.totalStreamListeners} 个流式期监听器（${sList}）`);
+      suspects.push(`【注册清单】共 ${risks.totalStreamListeners} 个监听器，调用频次和耗时未知（${sList}）`);
     }
 
     if ((merged.errors || []).length > 0) {
@@ -12644,12 +12648,12 @@ button.lt-btn.danger {
       saveStoredJson(STORAGE_KEY_BB_CRASH, report);
       removeStoredKey(STORAGE_KEY_BB_START);
       removeStoredKey(STORAGE_KEY_BB_PULSE);
-      log("⚠️ 崩溃监测检出上次 AI 流式传输中途发生异常进程终止！", report.suspects);
+      log("⚠️ 上次监测未正常结束，已保留最后一次心跳。", report.suspects);
 
       WIN.setTimeout(() => {
         try {
           WIN.toastr?.warning(
-            "检测到上次 AI 传输中途异常进程终止（未触发正常退出）！已生成验尸报告，打开「Freesia 加速侠」查看。",
+            "上次监测未正常结束。已生成验尸报告，打开「Freesia 加速侠」查看。",
             "流式崩溃监测",
             { timeOut: 8000 }
           );
@@ -12820,7 +12824,11 @@ button.lt-btn.danger {
       ...(c.suspects || []).map((s) => `- ${s}`),
       "",
       "## 崩前最后一次轻量心跳快照",
-      `- 流式持续：${fmtShort(c.durationMs)} · 收到 Token 事件：${c.tokenCount || 0} 次`,
+      ...(c.renderSettings ? ["- 开始时配置 · " + describeSettings(c.renderSettings, c.ttHost).replaceAll("\n", " / ")] : []),
+      ...[["开始时", c.initialTest], ["最后心跳", c.activeTest]].filter(([, t]) => t).map(([when, t]) =>
+        "- " + when + " · 对照测试 " + t.at + " · " +
+          ({read:"滑动",wait:"等待首块",stream:"流式",tail:"收尾"}[t.phase] || "阶段未知")),
+      `- 监测时长：${fmtShort(c.durationMs)} · 收到 Token 事件：${c.tokenCount || 0} 次`,
       `- JS 堆内存：开始 ${c.heapStartMB ?? "N/A"} MB → 峰值 ${c.heapPeakMB ?? "N/A"} MB → 崩前 ${c.heapLastMB ?? "N/A"} MB${c.memDelta !== null ? ` (${c.memDelta >= 0 ? "+" : ""}${c.memDelta} MB)` : ""}`,
       `- 楼层与高频重建：总楼层 ${c.totalFloors ?? "-"} · 实装 ${c.mountedMesLast ?? "-"} 楼 · iframe ${c.iframeCount ?? 0} 个（新增 ${c.iframeRebuilds ?? 0} 个、移动 ${c.iframeMoves ?? "-"} 次、来源变更 ${c.iframeWrites ?? "-"} 次、加载 ${c.iframeLoads ?? "-"} 次、重复加载 ${c.repeatLoads ?? "-"} 次）· style 重建 ${c.styleRebuilds ?? 0} 次 · DOM 变动 ${c.domMutations ?? 0} 次`,
       `- 前台主线程冻结：单帧最长 ${fmtShort(c.maxFrameGapMs)} · ≥250ms 冻结 ${c.freezeCount ?? 0} 次（后台节流样本 ${c.bgThrottleSamples ?? 0} 次，已排除）`,
@@ -12889,16 +12897,16 @@ button.lt-btn.danger {
 
     if (status) {
       if (bbEngine.streaming && bbEngine.pulse) {
-        status.textContent = `流式采集中 · Token ${bbEngine.pulse.tokenCount} 次 · 最长帧冻结 ${fmtShort(bbEngine.pulse.maxFrameGapMs)} · iframe 新增 ${bbEngine.pulse.iframeRebuilds} 次`;
+        status.textContent = `生成监测中 · Token ${bbEngine.pulse.tokenCount} 次 · 最长帧冻结 ${fmtShort(bbEngine.pulse.maxFrameGapMs)} · iframe 新增 ${bbEngine.pulse.iframeRebuilds} 次`;
       } else if (!state.blackboxEnabled) {
         status.textContent = "关闭状态（零后台开销 · 无 RAF/心跳/DOM监听）";
       } else if (state.lastGenHealth) {
         const h = state.lastGenHealth;
         const pm = h.probeMetrics;
         const costHint = pm ? ` · 探针心跳 ${pm.pulseFlushes}次/${fmtShort(pm.pulseFlushTotalMs)}` : "";
-        status.textContent = `已待命（无活动采样）· 上次流式(${h.endedReason}) ${fmtShort(h.durationMs)}/${h.tokenCount}块 · 冻结 ${fmtShort(h.maxFrameGapMs)}${h.heapPeakMB !== null ? ` · 峰堆 ${h.heapPeakMB}MB` : ""}${costHint}`;
+        status.textContent = `已待命（无活动采样）· 上次监测(${h.endedReason}) ${fmtShort(h.durationMs)}/${h.tokenCount}块 · 冻结 ${fmtShort(h.maxFrameGapMs)}${h.heapPeakMB !== null ? ` · 峰堆 ${h.heapPeakMB}MB` : ""}${costHint}`;
       } else {
-        status.textContent = "已待命（当前零 RAF / 零心跳 / 零 DOM 监听；仅在 AI 流式期间启动 1.5s 轻量心跳）";
+        status.textContent = "已待命（当前零 RAF / 零心跳 / 零 DOM 监听；生成开始或收到流式块后启动 1.5s 轻量心跳）";
       }
     }
 
@@ -12914,7 +12922,7 @@ button.lt-btn.danger {
           .join("");
 
         crashArea.innerHTML = `
-          <div class="lt-crash-title">🚨 捕获到上次 AI 传输异常重启（${esc(c.startedTimeStr || "-")} · ${esc(c.charName || "-")}）</div>
+          <div class="lt-crash-title">🚨 上次监测未正常结束（${esc(c.startedTimeStr || "-")} · ${esc(c.charName || "-")}）</div>
           <div style="font-size:12px;">${esc(c.crashType)}</div>
           <div class="lt-crash-suspects">${suspectsHtml}</div>
           <div style="font-size:12px;opacity:.88;">
@@ -12956,7 +12964,7 @@ button.lt-btn.danger {
         if (r.thAllowStreaming) warnings.push("酒馆助手配置允许流式渲染，可对照实际 iframe 加载频率。");
         if (r.redosRisks.length > 0) {
           warnings.push(
-            `⚠️ 发现 ${r.redosRisks.length} 条高危回溯正则：${r.redosRisks.slice(0, 4).map((x) => `${x.scope}「${x.name}」`).join("、")}`
+            `⚠️ 发现 ${r.redosRisks.length} 条疑似回溯风险正则（静态检查） · ${r.redosRisks.slice(0, 4).map((x) => `${x.scope}「${x.name}」`).join("、")}`
           );
         }
         if (r.heavyHtmlRisks.length > 0) {

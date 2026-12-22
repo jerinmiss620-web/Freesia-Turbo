@@ -762,3 +762,130 @@ test("20-second scroll comparison captures folded rows, longest gap and excludes
   assert.doesNotMatch(f.controls.readComparison.textContent,/最长帧间隔/);
   g.destroy();f.clean();
 });
+
+function profileFixture(t) {
+  const f = fixture(t);
+  const render = f.context().extensionSettings.tavern_helper.render;
+  Object.assign(render, {enabled:true, allow_streaming:false, depth:2, depth_ignore_hidden:true,
+    collapse_code_block:"frontend_only", optimize_hljs:true, use_blob_url:false, unrelated:"private"});
+  f.prefs.chat_truncation = 10;
+  f.win.__TAURITAVERN__ = {api:{chatSurface:{isManagedOwnershipRequired:()=>true}}};
+  let enabled = false;
+  const fake = { snapshot:()=>({enabled}), setEnabled(value){enabled=value;return true;} };
+  const floors = {enabled:()=>false, snapshot:()=>({enabled:false,mounted:5,folded:0})};
+  return {...f, mock:fake, render, open:()=>f.mount(null,fake,floors)};
+}
+
+test("TT profile applies once, survives reload, restores only its own changes",t=>{
+  const f=profileFixture(t), c=f.controls, g=f.open();
+  assert.equal(c.ttProfile.hidden,false);
+  assert.match(c.config.textContent,/已接管.*\n.*加载 10.*\n.*深度 2.*仅前端/);
+  const orig = JSON.stringify(f.render);
+  c.recommend.onclick();c.recommend.onclick();
+  assert.equal(c.fake.checked && c.visual.checked && c.extend.checked,true);
+  assert.equal(c.undoProfile.disabled,false);
+  assert.equal(f.prefs.streaming_fps,10);
+  assert.equal(f.prefs.chat_truncation,10);
+  assert.equal(JSON.stringify(f.render),orig);
+  g.destroy();f.clean();
+  const g2=f.open();
+  assert.equal(c.extend.checked,true);
+  c.undoProfile.onclick();
+  assert.equal(f.prefs.streaming_fps,30);
+  assert.equal(c.fake.checked || c.visual.checked || c.extend.checked,false);
+  assert.equal(c.undoProfile.disabled,true);
+  g2.destroy();f.clean();
+});
+
+test("TT profile leaves lower/manual FPS and existing switches alone",t=>{
+  const f=profileFixture(t), c=f.controls, g=f.open();
+  c.visual.checked=true;c.visual.onchange();
+  c.target.value="15";c.apply.onclick();
+  c.recommend.onclick();
+  assert.equal(f.prefs.streaming_fps,15);
+  c.undoProfile.onclick();
+  assert.equal(c.visual.checked,true);
+  c.restore.onclick();
+  assert.equal(f.prefs.streaming_fps,30);
+  c.recommend.onclick();
+  f.slider.value="5";f.prefs.streaming_fps=5;
+  c.undoProfile.onclick();c.recommend.onclick();
+  assert.equal(f.prefs.streaming_fps,5);
+  g.destroy();f.clean();
+});
+
+test("no profile writes on ST, active generation, armed test, incompatible helper or failed backup",t=>{
+  const f=profileFixture(t), c=f.controls, g=f.open();
+  delete f.win.__TAURITAVERN__;g.render();assert.equal(c.ttProfile.hidden,true);
+  c.recommend.onclick();
+  f.win.__TAURITAVERN__={};f.render.allow_streaming=true;c.recommend.onclick();
+  assert.match(c.profileMessage.textContent,/先关闭/);
+  f.render.allow_streaming=false;
+  f.doc.body.dataset.generating="true";c.recommend.onclick();
+  delete f.doc.body.dataset.generating;
+  g.start("stream");c.recommend.onclick();c.stop.onclick();
+  f.win.localStorage.setItem=()=>{throw Error("quota");};
+  c.recommend.onclick();assert.match(c.profileMessage.textContent,/无法备份/);
+  assert.equal(c.visual.checked || c.fake.checked,false);
+  assert.equal(f.prefs.streaming_fps,30);
+  g.destroy();f.clean();
+});
+
+test("surface presence alone does not imply ownership; settings redact unknown values",async t=>{
+  const f=profileFixture(t),g=f.open();
+  const api=f.win.__TAURITAVERN__.api.chatSurface;
+  api.isManagedOwnershipRequired=()=>false;g.render();
+  assert.match(f.controls.config.textContent,/当前关闭/);
+  api.isManagedOwnershipRequired=()=>{throw Error("unavailable")};
+  f.render.depth="private";f.render.collapse_code_block="private";
+  f.chat.getElementsByClassName=()=>({length:5});
+  f.nodes.push({tagName:"STYLE"});
+  g.start("read");assert.equal(g.activeTest().phase,"read");
+  f.frame(11);f.tick(20000);
+  const [r]=g.results();
+  assert.equal(r.settings.depth,null);
+  assert.equal(r.settings.managed,null);
+  assert.equal(r.mountedPeak,5);assert.equal(r.stylePeak,1);
+  assert.equal(g.activeTest(),null);
+  await f.controls.copy.onclick();assert.doesNotMatch(f.controls.copied,/private|secret/);
+  g.destroy();f.clean();
+});
+
+test("compare only depth in same chat, ignore mixed changes or in-test edits",t=>{
+  const f=profileFixture(t), g=f.open(), c=f.controls;
+  const read=(depth,edit)=>{
+    f.render.depth=depth;g.start("read");f.chat.dispatchEvent(new Event("scroll"));
+    f.frame(22);edit?.();f.tick(20000);
+  };
+  read(2);read(1);
+  assert.match(c.readComparison.textContent,/助手渲染深度 2 → 1/);
+  f.render.depth_ignore_hidden=false;read(2);
+  assert.doesNotMatch(c.readComparison.textContent,/最长帧间隔/);
+  read(1,()=>f.prefs.chat_truncation=5);
+  assert.equal(g.results()[0].settingsChanged,true);
+  assert.doesNotMatch(c.readComparison.textContent,/最长帧间隔/);
+  g.destroy();f.clean();
+});
+
+test("first 2s isolates early stalls, callbacks, text and added frames from 5s totals",async t=>{
+  const f=fixture(t),es=f.context().eventSource=new SerialBus();
+  f.win.__TAURITAVERN__={};
+  const g=f.mount();
+  es.on("message_received",()=>f.tick(286));
+  g.start("stream");await es.emit("generation_started");await es.emit("stream_token_received");
+  f.frame(17);await es.emit("generation_ended");f.frame(16);
+  await es.emit("message_received");f.frame(12);
+  const mutate=()=>f.observers[0].cb([{type:"childList",target:{nodeType:1,closest:()=>true},addedNodes:[{tagName:"IFRAME"}]}]);
+  mutate();
+  for(let i=0;i<108;i++) f.frame(16);
+  mutate();f.frame(800);f.tick(5000);
+  const {tail}=g.results()[0].parts;
+  assert.equal(tail.maxGap,800);
+  assert.equal(tail.first2s.maxGap,298);
+  assert.equal(tail.first2s.iframeRebuilds,1);
+  assert.equal(tail.first2s.tailBatches,1);
+  assert.equal(tail.iframeRebuilds,2);
+  assert.match(f.controls.recent.textContent,/收尾前 2 秒.*298 ms/);
+  assert.match(f.controls.recent.textContent,/仅时间相关.*接收#1同步 286ms/);
+  g.destroy();f.clean();
+});

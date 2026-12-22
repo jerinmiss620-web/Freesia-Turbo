@@ -1,3 +1,4 @@
+import { renderSettings, describeSettings, ttProfile } from "./tt-profile.js";
 import { observeStorage, unavailableWrites } from "./mobile-storage.js";
 import { mobileTimeline } from "./mobile-timeline.js";
 import { trackHelperOwners, localOwnerLabel } from "./mobile-owner.js";
@@ -38,6 +39,7 @@ export function frameTracker(chat, stats, elapsed, timeline) {
     const p = stats();
     if (!p) return;
     p.iframeLoads++;
+    if (p.first2s && elapsed() <= 2000) p.first2s.iframeLoads++;
     timeline?.load(e.target);
     if (elapsed && p.firstIframeLoadAtMs == null) p.firstIframeLoadAtMs = elapsed();
     if (loaded.has(e.target)) p.repeatLoads++;
@@ -211,6 +213,16 @@ export function suggestCap(history) {
 export const mobileBoostMarkup = `
 <div class="lt-box lt-boost-box lt-mobile">
   <div class="lt-row"><b>聊天显示 · ST / TT</b><span class="lt-badge-pill" data-m="fps"></span></div>
+  <div data-m="ttProfile" hidden>
+    <div class="lt-row">
+      <button type="button" class="lt-btn primary" data-m="recommend">一键应用 TT 推荐</button>
+      <button type="button" class="lt-btn" data-m="undoProfile">恢复推荐前设置</button>
+    </div>
+    <div class="lt-sub-status">开启假流式、滑动与流式减效、延长减效 2 秒。原生帧率高于 10 时降至 10 FPS，已有备份时保留。下方 TT 和助手设置需手动核对。</div>
+    <div class="lt-sub-status" data-m="profileMessage" role="status"></div>
+  </div>
+  <div class="lt-sub-status" data-m="config" style="white-space:pre-line"></div>
+  <div class="lt-sub-status">重卡起点 · 模型流式开，助手深度 2、忽略隐藏开、折叠仅前端、Blob 关、跳过前端高亮开、允许流式关。普通分页加载 10 条。</div>
   <label class="lt-switch-label"><input type="checkbox" data-m="fake">假流式显示</label>
   <div class="lt-sub-status" data-m="fakeStatus"></div>
   <label class="lt-switch-label"><input type="checkbox" data-m="fold">隐藏楼层按需展开</label>
@@ -245,7 +257,7 @@ export const mobileMarkup = `
     <button type="button" class="lt-btn primary" data-m="stream">测下一次生成</button>
     <button type="button" class="lt-btn" data-m="stop">停止测试</button>
   </div>
-  <div class="lt-sub-status" data-m="how">在「性能优化」只改一项，同一聊天各测一轮。假流式选「测下一次生成」，保持原生流式开启。折叠选「测滑动 20 秒」，两次滑过同一段隐藏楼层。</div>
+  <div class="lt-sub-status" data-m="how">在「性能优化」只改一项，同一聊天各测一轮。假流式选「测下一次生成」，保持原生流式开启。助手深度 2 和 1 或折叠开关选「测滑动 20 秒」，两次滑过同一段历史。</div>
   <div class="lt-sub-status" data-m="readComparison" style="white-space:pre-line"></div>
   <div class="lt-sub-status" data-m="comparison" style="white-space:pre-line"></div>
   <div class="lt-sub-status" data-m="tip" role="status"></div>
@@ -425,6 +437,8 @@ export function previewComparison(history) {
     return "最近两轮有未完整测量或切后台的记录，暂不对比。";
   if (latest.preview.mode === prev.preview.mode) return hint;
   const [off, on] = latest.preview.requested ? [prev, latest] : [latest, prev];
+  if (latest.settingsChanged || prev.settingsChanged || JSON.stringify(latest.settings) !== JSON.stringify(prev.settings))
+    return "两轮宿主或助手渲染设置不一致，请固定配置再测。";
   if (latest.tt !== prev.tt || latest.preview.scope !== prev.preview.scope ||
       latest.foldEnabled !== prev.foldEnabled || latest.foldChanged || prev.foldChanged ||
       latest.previousStreamAt !== prev.at || pair.some(h => h.shieldChanged || h.fps == null ||
@@ -463,18 +477,51 @@ export function previewComparison(history) {
 
 export function readComparison(history) {
   const [h, prev] = history.filter(x => x.kind === "read");
-  if (!h?.floors || !prev?.floors || h.floors.enabled === prev.floors.enabled) return "";
-  const [off, on] = h.floors.enabled ? [prev, h] : [h, prev];
+  if (!h?.floors || !prev?.floors) return "";
+  if ([h, prev].some(x => x.reason !== "complete" || x.background || x.foldChanged))
+    return "最近两轮有中断、切后台或测试中改动折叠的记录，暂不对比。";
+  const foldTest = h.floors.enabled !== prev.floors.enabled;
+  const depthTest = h.settings && prev.settings && h.settings.depth != null &&
+    prev.settings.depth != null && h.settings.depth !== prev.settings.depth;
+  if (!foldTest && !depthTest) return "未观察到折叠或助手深度切换。只改其中一项，再测相同路段。";
+  if (h.settingsChanged || prev.settingsChanged || Boolean(h.settings) !== Boolean(prev.settings) ||
+      (h.settings && Object.keys(h.settings).some(k => (foldTest || k !== "depth") && h.settings[k] !== prev.settings[k])))
+    return "宿主或助手设置同时变化，请一次只测一项。";
+  const [off, on] = !foldTest || h.floors.enabled ? [prev, h] : [h, prev];
   if (h.previousReadAt !== prev.at || h.tt !== prev.tt || h.visual !== prev.visual ||
-      [h, prev].some(x => x.reason !== "complete" || x.background || x.foldChanged ||
-        !x.parts.read?.scrolls || !x.parts.read.frames))
+      [h, prev].some(x => !x.parts.read?.scrolls || !x.parts.read.frames))
     return "滑动对照需在同一聊天保持前台和减效设置一致，两轮都要实际滑动。";
-  if (!on.foldPeak) return "未观察到折叠楼层，请滑过包含隐藏消息的历史区域再测。";
+  if (!foldTest && !h.settings.helper) return "未确认酒馆助手渲染已启用，无法比较深度。";
+  if (foldTest && !on.foldPeak) return "未观察到折叠楼层，请滑过包含隐藏消息的历史区域再测。";
   const a = off.parts.read, b = on.parts.read;
-  return ["最近两轮 · 隐藏楼层折叠关 → 开",
-    "最多同时观察到 " + on.foldPeak + " 个折叠楼层",
+  return [foldTest ? "最近两轮 · 隐藏楼层折叠关 → 开" :
+      "最近两轮 · 助手渲染深度 " + prev.settings.depth + " → " + h.settings.depth,
+    foldTest ? "最多同时观察到 " + on.foldPeak + " 个折叠楼层" :
+      "iframe 新增 " + a.iframeRebuilds + " → " + b.iframeRebuilds + " · 加载 " + a.iframeLoads + " → " + b.iframeLoads,
     "最长帧间隔 " + a.maxGap + " → " + b.maxGap + " ms · ≥250 ms " + a.stalls + " → " + b.stalls + " 次",
     "滚动事件 " + a.scrolls + " → " + b.scrolls + " 次 · 路径和速度不同会影响结果"].join("\n");
+}
+
+// Include intervals starting in the first 2 s, even if the next frame arrives
+// later. Intervals crossing the generation boundary are reported separately.
+function earlyTail(tail) {
+  const e = tail?.first2s;
+  if (!e) return "";
+  const overlaps = [];
+  if (e.stalls) for (const [event, rows] of Object.entries(tail.listeners || {})) {
+    for (const r of rows) {
+      const end = r.atMs + r.syncMs;
+      const sync = r.atMs < e.toMs && end > e.fromMs && r.syncMs > 0;
+      const after = end < e.toMs && end + r.afterReturnMs > e.fromMs;
+      if (sync || after) overlaps.push((event === "received" ? "接收" : "渲染") + "#" +
+        r.index + (r.scriptSlot ? " " + r.scriptSlot : "") + (sync ? "同步 " + r.syncMs + "ms" : "返回后"));
+    }
+  }
+  return "收尾前 2 秒" + (tail.ms < 2000 ? "（未满）" : "") +
+    (e.frames ? " · 最长 " + e.maxGap + " ms（+" + e.fromMs + "～" + e.toMs + " ms） · ≥250 ms " + e.stalls + " 次" : " · 无完整帧间隔") +
+    " · 正文 " + e.tailBatches + " 批 · iframe 新增 " + e.iframeRebuilds + " / 加载 " + e.iframeLoads +
+    (tail.firstIframeAddAtMs != null ? " · 首次新增 +" + tail.firstIframeAddAtMs + " ms" : "") +
+    (overlaps.length ? "\n与最长停顿重叠（仅时间相关） · " + overlaps.slice(0, 4).join(" · ") : "");
 }
 
 function summary(h) {
@@ -497,6 +544,12 @@ function summary(h) {
       "首块时设置变为 " + h.activeFpsAtFirstChunk + " FPS，本轮不宜对照。" : "",
     h.floors ? "隐藏楼层折叠" + (h.floors.enabled ? "开" : "关") + " · 开始挂载 " +
       h.floors.mounted + " 楼 · 折叠观测峰值 " + h.foldPeak + " 楼" : "",
+    h.settings ? "开测时 · " + (h.tt ? "TT 虚拟化" + (h.settings.managed == null ? "未知" : h.settings.managed ? "开" : "关") + " · " : "") +
+      "加载 " + (h.settings.load ?? "?") + " · 助手深度 " + (h.settings.depth ?? "?") : "",
+    h.settingsChanged ? "测试期间渲染设置发生变化。" : "",
+    h.mountedPeak != null ? "实装楼层采样峰值 " + h.mountedPeak + " / " + (h.totalFloors ?? "?") +
+      " · 聊天区 style 采样峰值 " + (h.stylePeak ?? "?") : "",
+    earlyTail(h.parts.tail),
     previewSummary(h),
     detail,
     stage?.iframeTimeline?.[0]?.progress ? "首次新增 iframe +" + stage.iframeTimeline[0].observedAtMs +
@@ -538,6 +591,10 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
   let armed = false, saved = true, stopped = false, mounted = false;
   let requested = null, applyMessage = "";
   let timeline, storageProbe, owners, ownerExpiry, remaining = 0, lastChunk = null, baseline, lastTextMutation, lastTextChunks;
+  const settings = () => renderSettings(win, context());
+  const activeTest = () => run ? { at: run.at, kind: run.kind, phase: run.phase } : null;
+  const profile = ttProfile({ read, store, fps, fakeStream, visual, settings,
+    busy: () => !isTT(win) || armed || run || context()?.streamingProcessor || doc.body?.dataset?.generating === "true" });
   function stopOwners() {
     if (!owners) return;
     win.clearTimeout(ownerExpiry);
@@ -555,6 +612,15 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
   }
   function updateStats() {
     part.ms = elapsed();
+    const current = settings();
+    if (JSON.stringify(run.settings) !== JSON.stringify(current)) {
+      run.settingsChanged = true;
+      run.settingsLatest = current;
+    }
+    const mounted = chat?.getElementsByClassName?.("mes")?.length;
+    if (mounted != null) run.mountedPeak = Math.max(mounted, run.mountedPeak ?? 0);
+    const styles = chat?.getElementsByTagName?.("style")?.length;
+    if (styles != null) run.stylePeak = Math.max(styles, run.stylePeak ?? 0);
     if (hiddenFloors && run.foldEnabled !== hiddenFloors.enabled()) run.foldChanged = true;
     if (run.floors && run.foldEnabled) {
       const sample = tryRead(() => hiddenFloors.snapshot());
@@ -582,6 +648,11 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
     el("shield").textContent = rx?.enabled ?
       "加速侠正则盾已开启 · 当前会话已熔断 " + rx.tripped + " 条。报告会区分开测前与测试中拦截。" :
       isTT(win) ? "TT 原生正则优先 · 加速侠正则盾关闭" : "";
+    el("ttProfile").hidden = !isTT(win);
+    const applied = Boolean(profile.backup());
+    el("recommend").disabled = busy || applied;
+    el("undoProfile").disabled = busy || !applied;
+    el("config").textContent = describeSettings(settings(), isTT(win));
     el("stream").textContent = el("series").checked ? "开始跟测" : "测下一次生成";
     el("fps").textContent = "当前 " + (fps.current() ?? "未知") + " FPS";
     el("target").options[0].textContent = "建议 · " + suggestCap(history) + " FPS";
@@ -660,6 +731,7 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
       tokens: 0, scrolls: 0, changes: 0, tailBatches: 0, resizes: 0, dispatchSamples: 0, dispatchMs: 0, maxDispatchMs: 0 };
     timeline?.flush();
     if (name === "tail") {
+      part.first2s = { frames: 0, maxGap: 0, stalls: 0, tailBatches: 0, iframeRebuilds: 0, iframeLoads: 0 };
       part.events = [{ name: "ended", atMs: 0 }];
       if (lastChunk != null) part.lastChunkBeforeEndMs = Math.round(since - lastChunk);
     }
@@ -681,6 +753,16 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
           edge.part.entryAfterMs = Math.round(now - edge.at);
         }
       } else {
+        const early = part.first2s;
+        if (early && last - since < 2000) {
+          early.frames++;
+          if (early.frames === 1 || gap > early.maxGap) {
+            early.maxGap = gap;
+            early.fromMs = Math.round(last - since);
+            early.toMs = Math.round(now - since);
+          }
+          if (gap >= 250) early.stalls++;
+        }
         part.frames++;
         if (gap > part.maxGap) {
           part.maxGap = gap;
@@ -697,6 +779,8 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
   function mutations(list) {
     if (!part) return;
     let tail = false;
+    const early = part.first2s && elapsed() <= 2000 ? part.first2s : null;
+    const before = part.iframeRebuilds;
     for (const m of list) {
       tracker.record(m);
       if (m.type !== "attributes") {
@@ -704,6 +788,10 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
         const node = m.target.nodeType === 1 ? m.target : m.target.parentElement;
         if (!tail && node?.closest?.(".last_mes .mes_text")) tail = true;
       }
+    }
+    if (early) {
+      early.iframeRebuilds += part.iframeRebuilds - before;
+      if (tail) early.tailBatches++;
     }
     if (tail) {
       part.tailBatches++;
@@ -785,6 +873,7 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
     armed = false;
     const managed = managedChat(win);
     run = { version, kind, shield: shield(), at: Date.now(), fps: fps.current(), visual: visual.enabled(), managed,
+      settings: settings(), totalFloors: context()?.chat?.length ?? null,
       helperConfigured: helperStreaming(context(), false),
       activeFpsAtFirstChunk: null,
       tt: isTT(win),
@@ -960,6 +1049,16 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
   }
   function mount(node) {
     root = node;
+    for (const [key, undo] of [["recommend", false], ["undoProfile", true]]) {
+      el(key).onclick = () => {
+        if (!isTT(win)) return;
+        el("profileMessage").textContent = profile.change(undo);
+        requested = null;
+        applyMessage = "";
+        refreshOptions?.();
+        render();
+      };
+    }
     el("fake").onchange = () => {
       fakeStream?.setEnabled(el("fake").checked);
       refreshOptions?.(); render();
@@ -1022,6 +1121,6 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
     };
     render();
   }
-  return { boot, mount, render, start, results: () => history,
+  return { boot, mount, render, start, activeTest, settings, results: () => history,
     destroy() { stopped = true; fps.destroy(); visual.disable(); finish("exit"); root = null; } };
 }
