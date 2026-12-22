@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.39) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.40) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -15,7 +15,7 @@ import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "tt-mobile-guard";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.39";
+const VERSION = "1.4.40";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -144,6 +144,10 @@ function syncSettingsDrawer() {
   if (fakeStatus) {
     const snap = fakeStream?.snapshot();
     const prior = snap?.lastResult;
+    const linked = suite.tuneStatus();
+    drawer.querySelector(".ft-d-tune").disabled = !snap?.enabled;
+    drawer.querySelector(".ft-d-undo-tune").disabled = !!snap?.enabled || !linked.backup;
+    drawer.querySelector(".ft-d-tune-status").textContent = linked.message;
     fakeStatus.textContent = (snap?.reason || "尚未初始化") + (prior ? ` · 正文跳过 ${prior.skippedFrames} 次 · 思考预览跳过 ${prior.skippedReasoningDom ?? 0} 次 · 正文收尾 ${prior.finalPasses} 次` : "");
   }
   const onCount = [
@@ -340,6 +344,12 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="大预设 Sortable 合批与渲染隔离：几百条预设切换、拖动不卡顿"><input type="checkbox" class="ft-d-preset"><span>🎛️ 大预设切换与拖动加速</span></label>
           <label class="checkbox_label" title="实验功能：保留网络流式，延迟正文预览，兼容时也延迟思考预览。当前 ST/TT 不兼容时自动保留原生行为。"><input type="checkbox" class="ft-d-fakestream"><span>🧪 假流式显示（实验 · 默认关闭）</span></label>
           <div class="ft-d-fakestream-status" role="status" style="font-size:.83em;opacity:.75;overflow-wrap:anywhere;padding-inline:5px;">尚未启用</div>
+          <div class="ft-drawer-status">开启联动加载 10 条、10 FPS 和助手深度 2，保留更低值。关闭助手流式与 Blob，忽略隐藏，仅折叠前端，跳过高亮。关掉假流式后可恢复。</div>
+          <div class="ft-drawer-row">
+            <button type="button" class="menu_button ft-d-tune">补齐联动设置</button>
+            <button type="button" class="menu_button ft-d-undo-tune">恢复联动前设置</button>
+          </div>
+          <div class="ft-d-tune-status" role="status"></div>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-hidden"><span>隐藏楼层按需展开（实验）</span></label>
           <label class="checkbox_label" title="正则防卡死与加速盾：拦截高危回溯正则并合并频繁开关"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死保护</span></label>
           <label class="checkbox_label" title="人设抽屉懒加载、最近聊天缓存与背景墙渲染隔离"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊流畅优化</span></label>
@@ -570,11 +580,10 @@ function mountExtensionsSettingsDrawer() {
     suite?.refreshExperiments?.();
   });
   wrap.querySelector(".ft-d-fakestream")?.addEventListener("change", (e) => {
-    const accepted = fakeStream?.setEnabled(e.currentTarget.checked) === true;
-    suite?.refreshExperiments?.();
-    if (!accepted) e.currentTarget.checked = fakeStream?.snapshot()?.enabled === true;
-    syncSettingsDrawer();
+    suite.tune(e.currentTarget.checked ? "on" : "off");
   });
+  wrap.querySelector(".ft-d-tune").onclick = () => suite.tune("apply");
+  wrap.querySelector(".ft-d-undo-tune").onclick = () => suite.tune("restore");
   wrap.querySelector(".ft-d-uiboost")?.addEventListener("change", (e) => uiBoost?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-editor")?.addEventListener("change", (e) => editorPerf?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-lib-char")?.addEventListener("change", (e) => libraryBoost?.setPref("charPanelBoost", e.currentTarget.checked));

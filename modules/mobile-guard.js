@@ -1,3 +1,5 @@
+import { startTailProbe, tailReport } from "./tail-probe.js";
+import { createStreamTuning } from "./stream-tuning.js";
 import { renderSettings, describeSettings, ttProfile, profileMarkup } from "./tt-profile.js";
 import { observeStorage, unavailableWrites } from "./mobile-storage.js";
 import { mobileTimeline } from "./mobile-timeline.js";
@@ -218,6 +220,10 @@ ${profileMarkup()}
   <div class="lt-sub-status">重卡起点 · 模型流式开，助手深度 2、忽略隐藏开、折叠仅前端、Blob 关、跳过前端高亮开、允许流式关。普通分页加载 10 条。</div>
   <label class="lt-switch-label"><input type="checkbox" data-m="fake">假流式显示</label>
   <div class="lt-sub-status" data-m="fakeStatus"></div>
+  <div class="lt-sub-status">开启时联动加载 10 条、10 FPS、助手深度 2，保留更低值。忽略隐藏、仅折叠前端、跳过高亮，关闭助手流式与 Blob。关掉假流式可保留设置做对照。</div>
+  <div class="lt-row"><button type="button" class="lt-btn" data-m="tune">补齐联动设置</button>
+    <button type="button" class="lt-btn" data-m="undoTune">恢复联动前设置</button></div>
+  <div class="lt-sub-status" role="status" data-m="tuneStatus"></div>
   <label class="lt-switch-label"><input type="checkbox" data-m="fold">隐藏楼层按需展开</label>
   <div class="lt-sub-status" data-m="foldStatus"></div>
   <div class="lt-sub-status">保留头像位置，点击查看原文。只折叠已隐藏的历史消息，原生首次格式化和脚本仍可能执行。</div>
@@ -239,6 +245,11 @@ export const mobileMarkup = `
 <div class="lt-box lt-mobile-tests">
   <div class="lt-row"><b>流式与滑动对照</b><span class="lt-sub-status" data-m="modes"></span></div>
   <div class="lt-sub-status" data-m="shield"></div>
+  <div class="lt-row">
+    <button type="button" class="lt-btn primary" data-m="trace">联动设置并排查收尾</button>
+    <button type="button" class="lt-btn" data-m="lastTrace">复制本轮排查</button>
+  </div>
+  <div class="lt-sub-status">开启假流式并适配酒馆加载、帧率和助手渲染。手动发一条消息，回复结束再等 5 秒。仅测试当前配置请选「测下一次生成」。</div>
   <label class="lt-switch-label" data-m="ownerLine"><input type="checkbox" data-m="owner">本次定位酒馆助手子脚本（打开角色前勾选）</label>
   <div class="lt-sub-status" data-m="ownerStatus"></div>
   <div class="lt-sub-status" data-m="ttHint">TT 生成测试会临时跟踪 iframe 创建和收尾监听器，可能影响计时。</div>
@@ -543,6 +554,7 @@ function summary(h) {
     h.mountedPeak != null ? "实装楼层采样峰值 " + h.mountedPeak + " / " + (h.totalFloors ?? "?") +
       " · 聊天区 style 采样峰值 " + (h.stylePeak ?? "?") : "",
     earlyTail(h.parts.tail),
+    tailReport(h),
     previewSummary(h),
     detail,
     stage?.iframeTimeline?.[0]?.progress ? "首次新增 iframe +" + stage.iframeTimeline[0].observedAtMs +
@@ -583,14 +595,45 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
   let root, run, part, since, last, raf, pulse, deadline, tracker, observer, chat, startDispatch;
   let armed = false, saved = true, stopped = false, mounted = false;
   let requested = null, applyMessage = "";
-  let timeline, storageProbe, owners, ownerExpiry, remaining = 0, lastChunk = null, baseline, lastTextMutation, lastTextChunks;
+  let probe, timeline, storageProbe, owners, ownerExpiry, remaining = 0, lastChunk = null, baseline, lastTextMutation, lastTextChunks;
   const settings = () => renderSettings(win, context());
   const activeTest = () => run ? { at: run.at, kind: run.kind, phase: run.phase } : null;
-  const profile = ttProfile({ read, store, fps, fakeStream, visual, settings,
+  const generating = () => context()?.streamingProcessor || doc.body?.dataset?.generating === "true";
+  const refreshTuning = () => { refreshOptions?.(); render(); };
+  const tuning = createStreamTuning({win, context, fps, read, store, settings, tt:()=>isTT(win), refresh:refreshTuning});
+  let tuneWarning = "";
+  function tune(action) {
+    tuneWarning = "";
+    if (stopped || armed || run || generating() || suiteProfile?.busy?.()) {
+      tuneWarning = "请等测试和生成结束再调整。";
+    } else if (action === "restore") {
+      if (fakeStream?.snapshot?.()?.enabled) tuneWarning = "请先关闭假流式再恢复。";
+      else tuning.change(true);
+    } else if (action === "off") {
+      fakeStream?.setEnabled(false);
+    } else if (action === "on" || fakeStream?.snapshot?.()?.enabled) {
+      const old = settings();
+      if (old.helper !== false && old.streaming && !tuning.canLink())
+        tuneWarning = "助手流式已开，无法联动。请先关闭助手「允许流式渲染」。";
+      else {
+        tuning.change();
+        const next = settings();
+        if (next.helper !== false && next.streaming) tuneWarning = "助手流式仍开启，请先关闭后再试。";
+        else if (action === "on" && !fakeStream?.snapshot?.()?.enabled && fakeStream?.setEnabled(true) !== true)
+          tuneWarning = "假流式未开启，联动设置可单独恢复。";
+      }
+    }
+    requested = null;
+    refreshTuning();
+    return !tuneWarning;
+  }
+  const tuneStatus = () => ({message:tuneWarning || tuning.message(), backup:tuning.hasBackup()});
+  const profile = ttProfile({ read, store, fps, fakeStream, visual, settings, tuning,
     suite: suiteProfile, host: () => isTT(win), busy: () => stopped || armed || run,
-    generating: () => context()?.streamingProcessor || doc.body?.dataset?.generating === "true" });
+    generating });
   function bindProfile(node, place = "drawer") {
     profile.bind(node, place, () => {
+      tuneWarning = "";
       requested = null;
       applyMessage = "";
       refreshOptions?.();
@@ -674,9 +717,14 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     }
     el("stop").style.display = busy ? "" : "none";
     el("copy").disabled = !history.length;
+    el("trace").disabled = busy;
+    el("lastTrace").disabled = busy || !history.some(h=>h.kind==="stream" && h.version===version);
     const fake = fakeStream?.snapshot?.();
     const folded = hiddenFloors?.enabled?.() === true;
     el("fake").checked = !!fake?.enabled;
+    el("tune").disabled = busy || !fake?.enabled;
+    el("undoTune").disabled = busy || !tuning.hasBackup() || Boolean(fake?.enabled);
+    el("tuneStatus").textContent = tuneStatus().message;
     el("fold").checked = folded;
     el("fake").disabled = el("fold").disabled = busy;
     el("fakeStatus").textContent = fake?.reason || "保留流式传输，延迟正文显示。";
@@ -730,6 +778,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
       tokens: 0, scrolls: 0, changes: 0, tailBatches: 0, resizes: 0, dispatchSamples: 0, dispatchMs: 0, maxDispatchMs: 0 };
     timeline?.flush();
     if (name === "tail") {
+      probe = tryRead(() => startTailProbe(win,chat,part,since,clock));
       part.first2s = { frames: 0, maxGap: 0, stalls: 0, tailBatches: 0, iframeRebuilds: 0, iframeLoads: 0 };
       part.events = [{ name: "ended", atMs: 0 }];
       if (lastChunk != null) part.lastChunkBeforeEndMs = Math.round(since - lastChunk);
@@ -752,6 +801,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
           edge.part.entryAfterMs = Math.round(now - edge.at);
         }
       } else {
+        probe?.frame(last,now);
         const early = part.first2s;
         if (early && last - since < 2000) {
           early.frames++;
@@ -788,6 +838,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
         if (!tail && node?.closest?.(".last_mes .mes_text")) tail = true;
       }
     }
+    probe?.batch(list,tail,part.iframeRebuilds-before);
     if (early) {
       early.iframeRebuilds += part.iframeRebuilds - before;
       if (tail) early.tailBatches++;
@@ -822,6 +873,8 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     if (raf != null) win.cancelAnimationFrame(raf);
     if (observer) mutations(observer.takeRecords());
     if (run?.listenerCounts) run.listenerCounts.finish = listenerCounts(context());
+    probe?.stop();
+    probe = null;
     timeline?.stop();
     timeline = null;
     storageProbe?.stop();
@@ -872,7 +925,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     armed = false;
     const managed = managedChat(win);
     run = { version, kind, shield: shield(), at: Date.now(), fps: fps.current(), visual: visual.enabled(), managed,
-      settings: settings(), totalFloors: context()?.chat?.length ?? null,
+      settings: settings(), tuning: tuning.report(), totalFloors: context()?.chat?.length ?? null,
       helperConfigured: helperStreaming(context(), false),
       activeFpsAtFirstChunk: null,
       tt: isTT(win),
@@ -951,6 +1004,7 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     const watch = (name, fn, method) => unbind.push(listen(ctx, name, fn, method));
     const exit = () => finish("exit");
     const visibility = () => {
+      probe?.visibility();
       last = null;
       boundaries.length = 0;
       if (run && doc.hidden) run.background = true;
@@ -1049,10 +1103,9 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
   function mount(node) {
     root = node;
     bindProfile(node, "panel");
-    el("fake").onchange = () => {
-      fakeStream?.setEnabled(el("fake").checked);
-      refreshOptions?.(); render();
-    };
+    el("fake").onchange = () => tune(el("fake").checked ? "on" : "off");
+    el("tune").onclick = () => tune("apply");
+    el("undoTune").onclick = () => tune("restore");
     el("fold").onchange = () => {
       hiddenFloors?.setEnabled(el("fold").checked);
       refreshOptions?.(); render();
@@ -1092,6 +1145,21 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
       saved = store("-visual", visual.enabled());
       render();
     };
+    el("trace").onclick = () => {
+      if (!doc.getElementById("chat") || !context()?.eventSource?.on || !win.MutationObserver)
+        return render("请在酒馆就绪后打开聊天。");
+      if (!tune("on")) return render(tuneWarning);
+      el("series").checked = false;
+      start("stream");
+    };
+    el("lastTrace").onclick = async () => {
+      const h = history.find(item=>item.kind==="stream" && item.version===version);
+      if (!h) return;
+      const txt = JSON.stringify({version, summary:tailReport(h), samples:[h]},null,2);
+      const area = el("output");
+      try { await copy(txt); area.hidden=true; render("已复制最近一轮生成排查。"); }
+      catch { area.hidden=false; area.value=txt; area.select(); render("请在下方手动复制。"); }
+    };
     el("read").onclick = () => start("read");
     el("stream").onclick = () => start("stream");
     el("stop").onclick = () => finish("stopped");
@@ -1111,6 +1179,6 @@ export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors,
     };
     render();
   }
-  return { boot, mount, render, start, activeTest, settings, bindProfile, refreshProfile: profile.refresh, results: () => history,
-    destroy() { stopped = true; profile.destroy(); fps.destroy(); visual.disable(); finish("exit"); root = null; } };
+  return { boot, mount, render, start, activeTest, settings, tune, tuneStatus, bindProfile, refreshProfile: profile.refresh, results: () => history,
+    destroy() { stopped = true; tuning.destroy(); profile.destroy(); fps.destroy(); visual.disable(); finish("exit"); root = null; } };
 }

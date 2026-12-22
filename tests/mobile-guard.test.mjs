@@ -896,3 +896,151 @@ test("first 2s isolates early stalls, callbacks, text and added frames from 5s t
   assert.match(f.controls.recent.textContent,/仅时间相关.*接收#1同步 286ms/);
   g.destroy();f.clean();
 });
+
+function liveHelper(f, {controlled = true} = {}) {
+  const persisted=f.context().extensionSettings.tavern_helper;
+  Object.assign(persisted.render,{enabled:true, depth:0,depth_ignore_hidden:false,collapse_code_block:"none",
+    use_blob_url:true,optimize_hljs:false,allow_streaming:true,use_cleanup_protector:true});
+  const settings=structuredClone(persisted);
+  let writes=0;
+  const helper={$id:"global_settings",settings,$patch(fn) {
+    fn({settings}); writes++;
+    if(controlled) queueMicrotask(()=>{persisted.render=structuredClone(settings.render);});
+  }};
+  const app={config:{globalProperties:{$pinia:{_s:new Map([["global_settings",helper]])}}}};
+  const get=f.doc.getElementById;
+  f.doc.getElementById=id=>id==="tavern_helper"?{__vue_app__:app}:get(id);
+  return {render:settings.render,persisted,writes:()=>writes};
+}
+
+function nativeLoad(f,n=100) {
+  f.prefs.chat_truncation=n;
+  const slider={value:String(n),min:"0",max:"1000",step:"5",dispatchEvent(event) {
+    assert.equal(event.type,"input");f.prefs.chat_truncation=Number(slider.value);
+  }};
+  const get=f.doc.getElementById;
+  f.doc.getElementById=id=>id==="chat_truncation"?slider:get(id);
+  return slider;
+}
+
+test("ST toggling applies one reactive helper batch, keeps controls for comparison, restores owned changes",async t=>{
+  const f=profileFixture(t);delete f.win.__TAURITAVERN__;
+  const h=liveHelper(f),slider=nativeLoad(f,0),g=f.open(),c=f.controls;
+  c.fake.checked=true;c.fake.onchange();
+  assert.equal(c.fake.checked,true);
+  assert.deepEqual(f.prefs,{streaming_fps:10,chat_truncation:10});
+  assert.equal(slider.value,"10");
+  assert.equal(h.writes(),1);
+  assert.deepEqual(h.render,{enabled:true,depth:2,depth_ignore_hidden:true,allow_streaming:false,
+    use_blob_url:false,collapse_code_block:"frontend_only",optimize_hljs:true,unrelated:"private",use_cleanup_protector:true});
+  await Promise.resolve();
+  assert.deepEqual(h.render,h.persisted.render);
+  assert.doesNotMatch(c.tuneStatus.textContent,/未确认/);
+  c.tune.onclick();assert.equal(h.writes(),1);
+  h.render.depth=1;
+  c.fake.checked=false;c.fake.onchange();
+  assert.equal(slider.value,"10");
+  c.undoTune.onclick();
+  assert.equal(h.render.depth,1);assert.equal(h.render.allow_streaming,true);
+  assert.equal(slider.value,"0");assert.equal(f.prefs.streaming_fps,30);
+  assert.equal(g.tuneStatus().backup,false);
+  await Promise.resolve();
+  g.destroy();f.clean();
+});
+
+test("TT parked settings save, global recommendation and rollback keep narrower limits",async t=>{
+  const f=profileFixture(t), h=liveHelper(f);
+  f.prefs.chat_truncation=100;
+  let saves=0;f.context().saveSettingsDebounced=()=>saves++;
+  h.render.depth=1;h.render.allow_streaming=false;
+  const g=f.open(),c=f.controls;
+  c.recommend.onclick();
+  assert.equal(c.fake.checked,true);
+  assert.equal(h.render.depth,1);assert.equal(h.render.depth_ignore_hidden,true);
+  assert.equal(f.prefs.chat_truncation,10);assert.equal(saves,1);
+  c.undoProfile.onclick();await Promise.resolve();
+  assert.equal(saves,2);assert.equal(f.prefs.chat_truncation,100);
+  assert.equal(f.prefs.streaming_fps,30);assert.equal(h.render.depth_ignore_hidden,false);
+  assert.equal(g.tuneStatus().backup,false);
+  g.destroy();f.clean();
+});
+
+test("TT linked controls preserve manual overrides and never turn on unsupported helper streaming",async t=>{
+  const f=profileFixture(t),h=liveHelper(f);
+  f.prefs.streaming_fps=5;f.slider.value="5";
+  const slider=nativeLoad(f,5),g=f.open();
+  g.tune("on");await Promise.resolve();
+  assert.equal(h.render.allow_streaming,false);assert.equal(slider.value,"5");
+  assert.equal(f.prefs.streaming_fps,5);
+  h.render.collapse_code_block="all";
+  g.tune("off");g.tune("restore");
+  assert.equal(h.render.allow_streaming,false);
+  assert.equal(h.render.collapse_code_block,"all");
+  assert.equal(h.render.depth,0);
+  assert.match(g.tuneStatus().message,/保持关闭/);
+  g.destroy();f.clean();
+});
+
+test("stale settings copies are not edited, and disabled rendering is not forced on",t=>{
+  const f=profileFixture(t),g=f.open(),copy=f.render;
+  copy.allow_streaming=true;
+  assert.equal(g.tune("on"),false);
+  assert.equal(f.mock.snapshot().enabled,false);
+  assert.equal(copy.allow_streaming,true);
+  const h=liveHelper(f);
+  h.render.enabled=false;
+  g.tune("on");assert.equal(h.writes(),0);assert.equal(h.render.enabled,false);
+  assert.equal(h.render.depth,0);assert.equal(f.mock.snapshot().enabled,true);
+  g.destroy();f.clean();
+});
+
+test("one click arms exactly one sample, captures tail diagnostics without exporting existing history",async t=>{
+  const f=profileFixture(t),h=liveHelper(f),g=f.open(),c=f.controls;
+  f.chat.getElementsByClassName=()=>[];
+  g.start("read");f.frame(30);f.tick(20000);
+  c.series.checked=true;
+  c.trace.onclick();await Promise.resolve();
+  assert.equal(h.render.depth,2);assert.equal(c.series.checked,false);
+  f.es.emit("generation_started","normal");
+  f.es.emit("stream_token_received","private");f.frame(20);
+  f.es.emit("generation_ended");f.frame(16);f.frame(262);f.tick(5000);
+  assert.equal(g.results().length,2);assert.equal(c.lastTrace.disabled,false);
+  await c.lastTrace.onclick();
+  const data=JSON.parse(c.copied);
+  assert.equal(data.samples.length,1);
+  assert.equal(data.samples[0].settings.depth,2);
+  assert.equal(data.samples[0].tuning.liveHelper,true);
+  const d=data.samples[0].parts.tail.diagnostic;
+  assert.equal(d.gaps[0].ms,262);
+  assert.ok(d.maxTimerDelayMs>=200);
+  assert.equal(d.observer,"unavailable");
+  assert.doesNotMatch(c.copied,/private|secret/);
+  g.destroy();f.clean();
+});
+
+test("no auto settings writes while testing, on quota errors, or when another extension owns the native slider",t=>{
+  const f=profileFixture(t),h=liveHelper(f),slider=nativeLoad(f),g=f.open();
+  h.render.allow_streaming=false;
+  g.start("read");assert.equal(g.tune("on"),false);f.controls.stop.onclick();
+  assert.equal(h.writes(),0);
+  slider.value="50";f.slider.disabled=true;
+  const old=f.win.localStorage.setItem;
+  f.win.localStorage.setItem=()=>{throw Error("quota")};
+  g.tune("on");assert.equal(h.writes(),0);
+  f.win.localStorage.setItem=old;
+  g.tune("apply");assert.equal(h.render.depth,2);
+  assert.equal(f.prefs.chat_truncation,100);assert.equal(slider.value,"50");
+  assert.equal(f.prefs.streaming_fps,30);
+  g.destroy();f.clean();
+});
+
+test("unconfirmed helper persistence is visible and repeated activation does not overwrite manual changes",async t=>{
+  const f=profileFixture(t),h=liveHelper(f,{controlled:false}),g=f.open();
+  g.tune("on");await Promise.resolve();
+  assert.match(g.tuneStatus().message,/助手保存未确认/);
+  h.render.depth=4;
+  g.tune("apply");
+  assert.equal(h.render.depth,4);
+  assert.match(g.tuneStatus().message,/保留手动改动/);
+  g.destroy();f.clean();
+});

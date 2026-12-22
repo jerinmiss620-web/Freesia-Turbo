@@ -1,3 +1,4 @@
+import { liveRender } from "./stream-tuning.js";
 // Only include known settings in shareable results. Treat absent settings as
 // unknown, never as "off" or as zero (unlimited).
 const flag = value => typeof value === "boolean" ? value : null;
@@ -12,7 +13,7 @@ export function renderSettings(win, ctx) {
     managed = flag(win.__TAURITAVERN__?.api?.chatSurface?.isManagedOwnershipRequired?.());
   } catch { /* Surface may not have initialized yet. */ }
   if (win.document?.getElementById?.("chat")?.getAttribute?.("data-tt-chat-surface") === "bounded") managed = true;
-  const r = ctx?.extensionSettings?.tavern_helper?.render;
+  const r = liveRender(win) ?? ctx?.extensionSettings?.tavern_helper?.render;
   const p = ctx?.powerUserSettings;
   return {
     managed, load: count(p?.chat_truncation), fps: count(p?.streaming_fps),
@@ -48,13 +49,13 @@ const labels = {
 const names = keys => keys.map(k => labels[k]).join("、");
 
 // Manual selections add exclusions. They cannot cancel a detected conflict.
-export function recommend({ tt, ids, mode, settings }) {
+export function recommend({ tt, ids, mode, settings, canLink = false }) {
   const has = id => ids.includes(id);
   const bai = has("baibaixiang") || mode === "bai" || mode === "both";
   const cocktail = has("cocktail") || mode === "cocktail" || mode === "both";
   const sprint = has("tavern-sprint");
   const other = mode === "other" || has("unknown");
-  const streamConflict = settings.helper !== false && settings.streaming;
+  const streamConflict = settings.helper !== false && settings.streaming && !canLink;
   const title = [tt ? "TT" : "ST", bai && "柏宝箱", cocktail && "鸡尾酒",
     sprint && "TavernSprint", has("baibaoku") && "柏宝库", other && "保守模式"].filter(Boolean).join(" + ");
   const blocked = new Set();
@@ -98,7 +99,7 @@ export function profileMarkup(drawer = false) {
 
 // Keep the v1.4.38 key. Legacy entries own only the previous chat switches.
 // Store only changes we make, and never take ownership of a manual FPS backup.
-export function ttProfile({ read, store, fps, fakeStream, visual, settings, busy, generating, host, suite = {} }) {
+export function ttProfile({ read, store, fps, fakeStream, visual, settings, busy, generating, host, tuning, suite = {} }) {
   const key = "-tt-profile";
   const backup = () => read(key);
   const controls = {
@@ -124,7 +125,7 @@ export function ttProfile({ read, store, fps, fakeStream, visual, settings, busy
   }
   function preview() {
     const s = settings(), tt = host(), prev = backup();
-    const r = recommend({ tt, ids, mode, settings:s });
+    const r = recommend({ tt, ids, mode, settings:s, canLink:tuning.canLink() });
     const additions = r.keys.filter(k => controls[k]?.[0]() === false && !prev?.[k]);
     const lower = r.fps && fps.current() > 10 && !prev?.fps && !fps.saved();
     const active = suite.state?.() || {};
@@ -136,8 +137,8 @@ export function ttProfile({ read, store, fps, fakeStream, visual, settings, busy
       r.blocked.length && "避开 · " + names(r.blocked),
       conflicts.length && "这些重叠项已手动开启，请核对 · " + names(conflicts),
       tt && s.managed !== true && "请在 TT 确认原生聊天 DOM 虚拟化已开启并重载。",
-      tt && s.helper !== false && s.streaming && "助手允许流式，跳过假流式。请先关闭助手流式再启用假流式。",
-      !prev?.suite && "保留已开项，不改第三方设置。",
+      tt && s.helper !== false && s.streaming && !tuning.canLink() && "助手允许流式，跳过假流式。请先关闭助手流式再启用假流式。",
+      !prev?.suite && (additions.includes("fake") ? "开启假流式会联动酒馆加载条数和助手渲染设置，可恢复。" : "保留已开项。"),
     ].filter(Boolean).join("\n");
     return { prev, additions, lower, summary, title:r.title };
   }
@@ -193,6 +194,15 @@ export function ttProfile({ read, store, fps, fakeStream, visual, settings, busy
       } else {
         notes.push(fps.change(undo ? "restore" : 10));
         if (undo ? fps.current() === plan.fps : fps.current() !== 10) delete plan.fps;
+      }
+    }
+    if ((!undo && done.includes("fake")) || (undo && prev.fake && !plan.fake)) {
+      tuning.change(undo, true);
+      notes.push(tuning.message());
+      if (!undo && settings().streaming && settings().helper !== false) {
+        if (controls.fake[1](false) !== false) delete plan.fake;
+        done.splice(done.indexOf("fake"),1);
+        failed.push("fake");
       }
     }
     const pending = Boolean(plan.fps) || Object.keys(controls).some(k => plan[k] === true);
