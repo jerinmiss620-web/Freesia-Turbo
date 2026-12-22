@@ -35,8 +35,8 @@ function fixture(t) {
   const tick = n => t.mock.timers.tick(n);
   const frame = n => { tick(n); for (const cb of [...frames]) { frames.delete(cb); cb(); } };
   const controls = {};
-  const mount = (regexShield) => {
-    const guard = createMobileGuard({ win, regexShield, context, copy: async s => { controls.copied = s; }, close() {}, version: "test" });
+  const mount = (regexShield, fakeStream) => {
+    const guard = createMobileGuard({ win, fakeStream, regexShield, context, copy: async s => { controls.copied = s; }, close() {}, version: "test" });
     guard.boot();
     guard.mount({ querySelector: sel => controls[sel.split('"')[1]] ??= { options: [{}], style: {} } });
     return guard;
@@ -687,4 +687,47 @@ test("TT snapshots listener deltas without removing third-party listeners or cou
   assert.deepEqual(es.events.stream_token_received,[extra]);
   assert.match(f.controls.recent.textContent,/监听器数量变化/);
   g.destroy(); f.clean();
+});
+
+test("TT compares actual DOM batches before the last chunk, isolates final writes and exports no chat ID", async t => {
+  const f = fixture(t);
+  f.win.__TAURITAVERN__ = {};
+  let enabled = false, restored = 0;
+  const g = f.mount(null, {measurePreview: () => () => {
+    restored++;
+    return enabled ? {mode:"deferred", requested:true, skipped:2, reasoningSkipped:1, chars:10} :
+      {mode:"native", requested:false, calls:2, syncMs:12, maxMs:8, chars:10};
+  }});
+  const run = () => {
+    g.start("stream"); f.es.emit("generation_started","normal"); f.frame(15);
+    const target = {nodeType:1, closest:key=>key === ".last_mes .mes_text"};
+    const m = {type:"childList", target, addedNodes:[], removedNodes:[]};
+    const write = () => f.observers.at(-1).cb([m,m]);
+    for (let i=0;i<3;i++) {
+      f.es.emit("stream_token_received","secret");
+      if (!enabled && i<2) write();
+      f.frame(20);
+    }
+    write(); f.es.emit("generation_ended"); write(); f.frame(16); f.tick(5000);
+  };
+  run(); enabled = true; run();
+  assert.equal(restored,2);
+  assert.match(f.controls.comparison.textContent,/末块前正文变动 2 → 0 批/);
+  assert.match(f.controls.comparison.textContent,/末块起至收尾结束 2 → 2 批/);
+  await f.controls.copy.onclick();
+  assert.ok(!f.controls.copied.includes("secret"));
+  assert.equal(JSON.parse(f.controls.copied).comparison, f.controls.comparison.textContent);
+  f.context().chatId = "elsewhere"; enabled = false; run();
+  assert.match(f.controls.comparison.textContent,/暂不对比/);
+  f.controls.clear.onclick(); assert.equal(f.controls.comparison.textContent,"");
+  g.destroy(); f.clean();
+});
+
+test("TT closes measurement exactly once on interruption", t => {
+  const f=fixture(t); f.win.__TAURITAVERN__={};
+  let closed=0;
+  const g=f.mount(null,{measurePreview:()=>()=>{closed++;return {mode:"unavailable"};}});
+  g.start("stream"); f.es.emit("generation_started","normal");
+  f.es.emit("stream_token_received"); f.es.emit("switch");
+  g.destroy(); f.clean(); assert.equal(closed,1);
 });

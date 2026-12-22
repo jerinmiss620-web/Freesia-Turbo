@@ -234,6 +234,8 @@ export const mobileMarkup = `
     <button type="button" class="lt-btn primary" data-m="stream">测下一次生成</button>
     <button type="button" class="lt-btn" data-m="stop">停止测试</button>
   </div>
+  <div class="lt-sub-status" data-m="how">对照时保持原生流式开启，在扩展设置里只切换「假流式显示」，同一聊天各测一轮。正文变动按 DOM 批次统计，预览计时不含最终渲染。</div>
+  <div class="lt-sub-status" data-m="comparison" style="white-space:pre-line"></div>
   <div class="lt-sub-status" data-m="tip" role="status"></div>
   <div class="lt-sub-status" data-m="recent" style="white-space:pre-line"></div>
   <div class="lt-row"><button type="button" class="lt-btn" data-m="copy">复制对照报告</button>
@@ -381,6 +383,65 @@ function listenerChanges(counts) {
     counts.start[k] + " → " + counts.finish[k]).join(" · ") : "";
 }
 
+function previewSummary(h) {
+  const p = h.preview;
+  if (!p) return "";
+  if (p.mode === "unavailable") return "正文预览未能完整测量，本轮不作假流式对照。";
+  const s = h.parts.stream;
+  if (!s) return "";
+  return [
+    p.requested ? "假流式开 · 跳过正文 " + p.skipped + " 次 · 跳过思考预览 " + p.reasoningSkipped + " 次" :
+      "假流式关 · 正文预览执行 " + p.calls + " 次，累计 " + p.syncMs + " ms，单次最长 " + p.maxMs + " ms",
+    "末块前正文变动 " + s.beforeLastChunk + " 批 · 末块起 " + (s.tailBatches - s.beforeLastChunk) +
+      " 批 · 收尾 " + (h.parts.tail?.tailBatches ?? "—") + " 批",
+  ].join("\n");
+}
+
+// Use adjacent samples only. A missing measurement is never a zero.
+// Keep chat identity in memory, never attach it to a saved or copied report.
+export function previewComparison(history) {
+  const [latest, prev] = history.filter(h => h.kind === "stream");
+  if (!latest?.preview) return "";
+  const hint = "请在同一聊天保持流式开启，只切换「假流式显示」，再测一次。";
+  if (!prev?.preview) return hint;
+  const pair = [latest, prev];
+  if (pair.some(h => h.reason !== "complete" || h.background || !h.parts.stream?.tokens ||
+      !h.parts.tail || !["native", "deferred"].includes(h.preview.mode)))
+    return "最近两轮有未完整测量或切后台的记录，暂不对比。";
+  if (latest.preview.mode === prev.preview.mode) return hint;
+  const [off, on] = latest.preview.requested ? [prev, latest] : [latest, prev];
+  if (latest.previousStreamAt !== prev.at || pair.some(h => h.shieldChanged || h.fps == null ||
+      h.activeFpsAtFirstChunk !== h.fps) || off.fps !== on.fps || off.visual !== on.visual ||
+      off.extendVisual !== on.extendVisual || off.helperConfigured !== on.helperConfigured ||
+      off.shield?.enabled !== on.shield?.enabled || off.shield?.hooked !== on.shield?.hooked ||
+      !!off.storage !== !!on.storage || !!off.helperTracking !== !!on.helperTracking)
+    return "两轮聊天、会话或测试设置不同，暂不对比。" + hint;
+  if (!off.preview.calls || !on.preview.skipped || pair.some(h => h.parts.stream.tokens < 2)) return "中间预览样本不足，建议换较长的回复再测。";
+  const a = off.parts.stream, b = on.parts.stream;
+  const per100 = (n, s) => (100 * n / s.tokens).toFixed(1);
+  const gap = h => {
+    const { stream, tail } = h.parts;
+    if (!stream.frames && !tail.frames && tail.entryGapMs == null) return "—";
+    return Math.max(stream.maxGap, tail.entryGapMs || 0, tail.maxGap);
+  };
+  const end = h => h.parts.tail.lastChunkBeforeEndMs ?? "—";
+  const mismatch = (x,y) => Math.max(x,y) > 1.25 * Math.min(x,y);
+  const x = off.preview.chars, y = on.preview.chars;
+  return [
+    "最近两轮 · 假流式关 → 开",
+    "原生预览 " + off.preview.calls + " 次，累计 " + off.preview.syncMs + " ms · 开启后跳过 " + on.preview.skipped + " 次",
+    "末块前正文变动 " + a.beforeLastChunk + " → " + b.beforeLastChunk + " 批",
+    "折合每百块 " + per100(a.beforeLastChunk, a) + " → " + per100(b.beforeLastChunk, b) + " 批",
+    "末块起至收尾结束 " + (a.tailBatches - a.beforeLastChunk + off.parts.tail.tailBatches) +
+      " → " + (b.tailBatches - b.beforeLastChunk + on.parts.tail.tailBatches) + " 批",
+    "末块到生成结束 " + end(off) + " → " + end(on) + " ms",
+    "流式至收尾最长帧间隔 " + gap(off) + " → " + gap(on) + " ms",
+    "分块 " + a.tokens + " → " + b.tokens + " · 正文长度 " + (x ?? "—") + " → " + (y ?? "—"),
+    (mismatch(a.tokens,b.tokens) || !x || !y || mismatch(x,y) || mismatch(a.ms,b.ms))
+      ? "两轮长度、分块数或时长差异较大，耗时仅供参考。" : "",
+  ].filter(Boolean).join("\n");
+}
+
 function summary(h) {
   const stage = h.parts.stream || h.parts.read || h.parts.wait;
   const result = { complete: "完成", interrupted: "上次未正常收尾，原因未知", stopped: "已停止",
@@ -399,6 +460,7 @@ function summary(h) {
       (h.parts.tail ? (h.version ? " · 收尾段内最长 " : " · 旧版收尾最长 ") + h.parts.tail.maxGap + " ms" : "") : "",
     h.activeFpsAtFirstChunk != null && h.activeFpsAtFirstChunk !== h.fps ?
       "首块时设置变为 " + h.activeFpsAtFirstChunk + " FPS，本轮不宜对照。" : "",
+    previewSummary(h),
     detail,
     stage?.iframeTimeline?.[0]?.progress ? "首次新增 iframe +" + stage.iframeTimeline[0].observedAtMs +
       " ms · 已收 " + stage.iframeTimeline[0].progress.chunks + " 块 · " +
@@ -422,7 +484,7 @@ function summary(h) {
   ].filter(Boolean).join("\n");
 }
 
-export function createMobileGuard({ win, context, copy, close, version, regexShield, listenerSource, blackBoxKey }) {
+export function createMobileGuard({ win, fakeStream, context, copy, close, version, regexShield, listenerSource, blackBoxKey }) {
   const doc = win.document, clock = () => win.performance.now();
   const fps = nativeFps(win, context), visual = visualGuard(win, context);
   const read = key => tryRead(() => JSON.parse(win.localStorage.getItem(KEY + key)));
@@ -434,6 +496,7 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
   let history = read("-history");
   if (!Array.isArray(history)) history = [];
   history = history.filter(h => h?.parts && h.kind).slice(0, 8);
+  let endPreview, lastStream, currentChat;
   let root, run, part, since, last, raf, pulse, deadline, tracker, observer, chat, startDispatch;
   let armed = false, saved = true, stopped = false, mounted = false;
   let requested = null, applyMessage = "";
@@ -499,6 +562,8 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     }
     el("stop").style.display = busy ? "" : "none";
     el("copy").disabled = !history.length;
+    el("how").hidden = !isTT(win);
+    el("comparison").textContent = previewComparison(history);
     el("recent").textContent = history.slice(0, 2).map(summary).join("\n");
     el("tip").textContent = (msg || (armed ? (remaining ? "跟测中 · 剩余 " + remaining + " 次。可正常聊天或停止测试。" : "等待发送一条消息，90 秒后取消等待。") : run ?
       "采集中 · " + phases[run.phase] : applyMessage || "先按原设置测试，再只改一项复测。点测试会关闭面板，完成后重新打开看结果。")) +
@@ -603,7 +668,15 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     if (part.iframeRebuilds && part.firstIframeAddAtMs == null)
       part.firstIframeAddAtMs = Math.round(clock() - since);
   }
+  function closePreview() {
+    if (!endPreview) return;
+    const stop = endPreview;
+    endPreview = null;
+    const result = tryRead(stop);
+    if (run) run.preview = result || { mode: "unavailable" };
+  }
   function finish(reason) {
+    closePreview();
     if (deadline != null) win.clearTimeout(deadline);
     if (pulse != null) win.clearInterval(pulse);
     if (raf != null) win.cancelAnimationFrame(raf);
@@ -624,6 +697,11 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
       run.reason = reason;
       if (reason === "complete" && run.kind === "stream" && !run.parts.stream) run.reason = "noStream";
       if (reason === "complete") run.after = tryRead(() => sampleCard(win, chat));
+      if (run.kind === "stream") {
+        if (currentChat && currentChat === lastStream?.chat) run.previousStreamAt = lastStream.at;
+        lastStream = { chat: currentChat, at: run.at };
+        currentChat = null;
+      }
       archive(run);
       if (saved) store("-pending", null);
     }
@@ -671,6 +749,11 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
       }));
     }
     if (run.tt && kind === "stream") {
+      currentChat = tryRead(() => {
+        const c = context();
+        const id = c.chatId ?? c.getCurrentChatId?.();
+        return id == null || id === "" ? null : JSON.stringify([c.groupId, c.characterId, id]);
+      });
       const start = listenerCounts(context());
       if (start) run.listenerCounts = { start };
       if (owners) run.helperTracking = owners.status;
@@ -751,8 +834,15 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
         if (!run || run.phase === "tail") return;
         if (run.phase === "wait") {
           run.activeFpsAtFirstChunk = fps.current();
+          if (run.tt && fakeStream?.measurePreview) {
+            endPreview = tryRead(() => fakeStream.measurePreview(clock));
+            if (!endPreview) run.preview = { mode: "unavailable" };
+          }
           switchPhase("stream");
         }
+        // Only batches already observed by the next chunk count as mid-stream.
+        // Final formatting can precede GENERATION_ENDED, so isolate it here.
+        part.beforeLastChunk = part.tailBatches;
         part.tokens++;
         lastChunk = startDispatch = clock();
       }, canTime ? "makeFirst" : "on");
@@ -772,6 +862,7 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
       const first = canTime ? "makeFirst" : "on";
       watch("GENERATION_ENDED", () => {
         if (!run || run.phase === "tail") return;
+        closePreview();
         switchPhase("tail");
         timeline?.tail(ctx.eventSource, groups);
         open.set("ended", part.events[0]);
@@ -848,13 +939,14 @@ export function createMobileGuard({ win, context, copy, close, version, regexShi
     el("stop").onclick = () => finish("stopped");
     el("clear").onclick = () => {
       history = [];
+      lastStream = null;
       saved = store("-history", []) && store("-pending", null);
       el("output").value = "";
       el("output").hidden = true;
       render("已清空测试记录。");
     };
     el("copy").onclick = async () => {
-      const txt = JSON.stringify({ version, samples: history }, null, 2);
+      const txt = JSON.stringify({ version, comparison: previewComparison(history), samples: history }, null, 2);
       const area = el("output");
       try { await copy(txt); area.hidden = true; render("已复制最近 " + history.length + " 次测试。"); }
       catch { area.hidden = false; area.value = txt; area.select(); render("请在下方手动复制。"); }

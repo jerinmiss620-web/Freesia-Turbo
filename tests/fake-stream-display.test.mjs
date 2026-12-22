@@ -282,3 +282,42 @@ test("bundled TT requires matching host and writer properties", async () => {
     assert.equal(other.controller.snapshot().active, false);
   } finally { delete globalThis.__TAURITAVERN__; }
 });
+
+test("timed native preview keeps output and restores the original writer", async () => {
+  const h = makeHarness(), original = h.p.writeMesText;
+  h.start();
+  let tick = 0;
+  const read = h.controller.measurePreview(() => tick += 2);
+  await h.p.onProgressStreaming(0, "a", false);
+  await h.p.onProgressStreaming(0, "ab", false);
+  await h.p.onProgressStreaming(0, "abc", true);
+  assert.deepEqual(read(), {requested:false, mode:"native", chars:3, calls:2, syncMs:4,
+    maxMs:2, skipped:0, reasoningSkipped:0});
+  assert.equal(h.p.writeMesText, original);
+  assert.deepEqual(h.calls.filter(c => c.kind === "preview").map(c => c.text), ["a", "ab"]);
+});
+
+test("measurement can start before attach, uses the current processor and never reuses old counts", async () => {
+  const h = makeHarness();
+  h.controller.setEnabled(true); h.setProcessor(h.p);
+  const read = h.controller.measurePreview(Date.now);
+  h.start();
+  await h.p.onProgressStreaming(0, "a", false);
+  await h.p.onProgressStreaming(0, "ab", true);
+  assert.deepEqual(read(), {requested:true, mode:"deferred", chars:2, skipped:1, reasoningSkipped:1});
+  h.setProcessor({messageId:0});
+  assert.equal(h.controller.measurePreview(Date.now)().mode, "unavailable");
+});
+
+test("a replacement writer, lost or disabled hook cannot be reported as a successful skip", async () => {
+  for (const enabled of [false,true]) {
+    const h = makeHarness();
+    h.controller.setEnabled(enabled); h.start();
+    const read = h.controller.measurePreview(Date.now);
+    const replacement = () => {};
+    h.p.writeMesText = replacement;
+    await h.p.onProgressStreaming(0, "end", true);
+    assert.equal(read().mode,"unavailable");
+    assert.equal(h.p.writeMesText,replacement);
+  }
+});

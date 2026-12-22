@@ -19,6 +19,8 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
     if (!active || active.p !== owner) return;
     const h = active;
     active = null;
+    if (h.mode === "tt" && h.p.writeMesText !== h.patches.get("writeMesText")?.replacement)
+      h.stats.lostWriter = true;
     if (h.reasoningPatch) {
       const { handler, original, wrapper, hadOwn } = h.reasoningPatch;
       if (handler.updateDom === wrapper) {
@@ -67,10 +69,75 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
       return false;
     }
     active = { p, patches, stats, mode };
+    tracked.set(p, stats);
     reason = mode === "tt" ? "TT 专用假流式生效：保留原生状态更新，仅暂停正文 HTML 预览" :
       "ST 假流式生效：后台正常收字，结束时渲染正文";
     notify();
     return true;
+  }
+
+  function knownWriter(p) {
+    const progressOriginal = p.onProgressStreaming;
+    if (typeof progressOriginal !== "function") return false;
+    const progressSource = Function.prototype.toString.call(progressOriginal);
+    const writerOriginal = p.writeMesText;
+    const writerSource = typeof writerOriginal === "function" ? Function.prototype.toString.call(writerOriginal) : "";
+    const namedWriter = typeof writerOriginal === "function" &&
+      progressSource.includes("this.writeMesText(") &&
+      progressSource.includes("replaceTransientMesTextHtmlWithRuntimePolicy(") &&
+      progressSource.includes("messageFormatting(") &&
+      writerSource.includes("writeStreamingMesText(") &&
+      writerSource.includes("chatSurface.getMessageElement(");
+
+    // Bundlers may rename imports. Require TT and the inspected property
+    // accesses in BOTH methods before accepting a renamed build.
+    const ttHost = Boolean(globalThis.__TAURITAVERN__ || globalThis.__TAURITAVERN_HOST__);
+    const bundledWriter = ttHost && writerOriginal?.length === 2 && progressOriginal.length === 3 &&
+      ["this.writeMesText(", "this.reasoningHandler.process(", "this.setFirstSwipe(",
+        "this.messageTextDom", "this.messageDom"].every(key => progressSource.includes(key)) &&
+      [".getMessageElement(", "fadeIn", ".stream_fade_in", "is_system", "is_user"]
+        .every(key => writerSource.includes(key));
+    return (namedWriter || bundledWriter) && Object.getOwnPropertyDescriptor(p, "writeMesText")?.writable;
+  }
+
+  // One probe per explicitly measured stream. Key by processor, never by
+  // lastResult, which may belong to a previous generation or another chat.
+  const tracked = new WeakMap();
+  function measurePreview(clock) {
+    const ctx = context(), p = ctx?.streamingProcessor;
+    const requested = enabled;
+    const unavailable = () => ({ requested, mode: "unavailable" });
+    if (!p || disposed || !Number.isInteger(p.messageId) || p.messageId < 0 ||
+        !ctx.chat?.[p.messageId] || ["impersonate", "quiet"].includes(p.type)) return unavailable;
+    const message = ctx.chat[p.messageId];
+    const info = () => ({ requested, chars: typeof message.mes === "string" ? message.mes.length : null });
+    if (requested) return () => {
+      const stats = tracked.get(p);
+      if (stats?.mode !== "tt" || stats.state !== "completed" || stats.lostWriter || !stats.finalPasses)
+        return unavailable();
+      return { ...info(), mode: "deferred",
+        skipped: stats.skippedFrames, reasoningSkipped: stats.skippedReasoningDom };
+    };
+    if (Object.hasOwn(p, "onProgressStreaming") || !knownWriter(p)) return unavailable;
+    const original = p.writeMesText;
+    let calls = 0, total = 0, peak = 0, live = true;
+    function measured(id, text) {
+      if (!live || id !== p.messageId) return original.apply(this, arguments);
+      const start = clock();
+      try { return original.apply(this, arguments); }
+      finally {
+        const ms = Math.max(0, clock() - start);
+        calls++; total += ms; peak = Math.max(peak, ms);
+      }
+    }
+    p.writeMesText = measured;
+    return () => {
+      live = false;
+      if (p.writeMesText !== measured) return unavailable();
+      p.writeMesText = original;
+      return { ...info(), mode: "native", calls, syncMs: +total.toFixed(2),
+        maxMs: +peak.toFixed(2), skipped: 0, reasoningSkipped: 0 };
+    };
   }
 
   function attach() {
@@ -123,24 +190,8 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
     // TT 2.5.1: intermediate onProgressStreaming() updates chat.mes, timing,
     // reasoning, swipe state; HTML writes go through this.writeMesText().
     // Hiding the DOM after render would NOT save the regex cost.
-    const writerOriginal = p.writeMesText;
-    const writerSource = typeof writerOriginal === "function" ? Function.prototype.toString.call(writerOriginal) : "";
-    const namedWriter = typeof writerOriginal === "function" &&
-      progressSource.includes("this.writeMesText(") &&
-      progressSource.includes("replaceTransientMesTextHtmlWithRuntimePolicy(") &&
-      progressSource.includes("messageFormatting(") &&
-      writerSource.includes("writeStreamingMesText(") &&
-      writerSource.includes("chatSurface.getMessageElement(");
-
-    // Bundlers may rename imports. Require TT and the inspected property
-    // accesses in BOTH methods before accepting a renamed build.
     const ttHost = Boolean(globalThis.__TAURITAVERN__ || globalThis.__TAURITAVERN_HOST__);
-    const bundledWriter = ttHost && writerOriginal?.length === 2 && progressOriginal.length === 3 &&
-      ["this.writeMesText(", "this.reasoningHandler.process(", "this.setFirstSwipe(",
-        "this.messageTextDom", "this.messageDom"].every(key => progressSource.includes(key)) &&
-      [".getMessageElement(", "fadeIn", ".stream_fade_in", "is_system", "is_user"]
-        .every(key => writerSource.includes(key));
-    if ((namedWriter || bundledWriter) && Object.getOwnPropertyDescriptor(p, "writeMesText")?.writable) {
+    if (knownWriter(p)) {
       stats.mode = "tt";
       const writer = function (messageId, text) {
         if (messageId !== id || !sameMessage()) {
@@ -234,7 +285,7 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
 
     // ST fallback: no instance writer, so we must skip intermediate
     // onProgressStreaming(). The saved native result remains in the generator.
-    const isST = !ttHost && !writerOriginal && progressSource.includes("messageFormatting(") &&
+    const isST = !ttHost && !p.writeMesText && progressSource.includes("messageFormatting(") &&
       progressSource.includes("this.messageTextDom.innerHTML");
     if (!isST) {
       reason = "TT/ST 流式渲染实现无法识别，不做破坏性兼容";
@@ -327,5 +378,5 @@ export function createFakeStreamDisplay({ getContext, settingsStore, onStatusCha
     disposed = true; enabled = false;
     unbind(); restore();
   }
-  return { boot, setEnabled, snapshot, destroy };
+  return { boot, setEnabled, snapshot, measurePreview, destroy };
 }
