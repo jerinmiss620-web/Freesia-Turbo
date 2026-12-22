@@ -111,3 +111,84 @@ test("host duplicates include plain and disabled rows without interpreting same 
     assert.match(combinationLines(report.combination).join(),/当前角色卡.*已停用/);
   } finally { if (old) globalThis.SillyTavern=old; else delete globalThis.SillyTavern; }
 });
+
+test("observer counts added nodes only when a batch bypasses the startup fallback", async () => {
+  const sample = (extra = "", arg = "items") => `
+    const chat = document.getElementById("chat");
+    const pending = new Set();
+    function mount(list) {
+      const rows = list || document.querySelectorAll('#chat .mes');
+      rows.forEach(addButton);
+    }
+    function flush() {
+      const items = Array.from(pending);
+      pending.clear();
+      mount(${arg});
+    }
+    const observer = new MutationObserver(records => {
+      for (const r of records) {
+        for (const child of r.addedNodes) {
+          pending.add(child);
+          child.querySelectorAll('.mes').forEach(row => pending.add(row));
+        }
+      }
+      clearTimeout(timer);
+      timer = setTimeout(flush, 80);
+      ${extra}
+    });
+    observer.observe(chat, {childList:true});
+    mount();`;
+  const r = await scan(sample());
+  assert.equal(r.performanceRisk.level, "none");
+  assert.equal(r.moAnalysis.instances[0].callbackCost.hasFullChatTraversal, false);
+  assert.equal(r.moPersistentCount, 1);
+  for (const source of [sample("mount()"), sample("", ""), sample("document.querySelectorAll('#chat .mes').forEach(render)")]) {
+    assert.equal(analyzeMutationObservers(source).overallRisk, "high");
+  }
+});
+
+test("paired on-demand viewport helpers do not count as simultaneous persistent chat watchers", async () => {
+  const bounded = `
+    const chat = document.querySelector("#chat");
+    let other;
+    function redraw() {
+      const rows = chat.querySelectorAll('.mes');
+      let low=0, high=rows.length;
+      while(low < high) {
+        const mid = (low+high) >>> 1;
+        if(rows[mid].getBoundingClientRect().bottom < top) low = mid+1; else high=mid;
+      }
+      for (let j=low; j<rows.length; j++) {
+        const rect=rows[j].getBoundingClientRect();
+        if(rect.top >= bottom) break;
+        paint(rows[j]);
+      }
+    }
+    function enqueue() {
+      if(!state.visible || state.frame) return;
+      state.frame=requestAnimationFrame(redraw);
+    }
+    function startMarkers(){
+      state.mo=new MutationObserver(enqueue);
+      state.mo.observe(chat,{childList:true,subtree:true});
+    }
+    function stopMarkers(){state.mo?.disconnect()}
+    if(state.visible){startMarkers()} else stopMarkers();
+    function watchBoxPreview(){other=new MutationObserver(repaint);other.observe(chat,{childList:true,subtree:true})}
+    function clearBoxPreview(){other.disconnect()}
+    if(toggle.checked){watchBoxPreview()}else clearBoxPreview();
+  `;
+  const r = await scan(bounded);
+  assert.equal(r.performanceRisk.level, "none");
+  assert.equal(r.moAnalysis.onDemandCount, 2);
+  assert.equal(r.moPersistentCount, 0);
+  assert.equal(r.moAnalysis.duplicateWorkDetected, false);
+  for (const bad of [
+    bounded.replace("state.mo?.disconnect()", ""),
+    bounded.replace("if(state.visible){startMarkers()}", "if(true){}").replace("else stopMarkers();", "startMarkers();"),
+    bounded.replace("paint(rows[j]);", "chat.forEach(render);"),
+    bounded.replace("paint(rows[j]);", "chat.querySelectorAll('.mes').forEach(render);"),
+    bounded.replace("paint(rows[j]);", "heavyCompute();"),
+    bounded.replace("if(rect.top >= bottom) break;", ""),
+  ]) assert.equal(analyzeMutationObservers(bad).overallRisk, "high");
+});

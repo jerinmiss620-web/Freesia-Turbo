@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/blackhole-risk-classifier.js (Blackhole Radar 2.0.1)
+// Freesia Turbo · modules/blackhole-risk-classifier.js (Blackhole Radar 2.0.2)
 // 性能黑洞雷达诊断校准与风险分类引擎：
 //   - 任务 1：基于实际源码 SHA-256 的已核验评估记录（verified-assessments.json）匹配与源码变更失效重检
 //   - 任务 2：MutationObserver 四维诊断（监听范围 / 回调执行成本 / 调度方式 / 生命周期 + 重复扫描识别）
@@ -553,6 +553,7 @@ function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4, sourcePosition
 
   const calledNames = [];
   const seenDefinitions = new Set();
+  const definitions = [];
   const chunks = [expr];
   let totalChars = expr.length;
   let callbackName = "(anonymous)";
@@ -568,6 +569,7 @@ function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4, sourcePosition
     const body = String(definition.body);
     if (totalChars + body.length > maxCombinedChars) return;
     seenDefinitions.add(definitionKey);
+    definitions.push(definition);
     calledNames.push(name);
     chunks.push(body);
     totalChars += body.length;
@@ -640,6 +642,7 @@ function resolveCallbackExpandedBody(cbExpr, fnMap, maxDepth = 4, sourcePosition
   return {
     callbackName,
     combinedCode: chunks.join("\n"),
+    definitions,
     calledNames,
   };
 }
@@ -787,6 +790,48 @@ function weakCacheNames(text) {
   return new Set(Array.from(text.matchAll(/\b([\w$]+)\s*=\s*new\s+WeakMap\b/g), m => m[1]));
 }
 
+// Exclude only queries proven local to the observer path. Preserve independent
+// document queries and calls without a batch, including calls in the same handler.
+function observerTraversalCode(resolved, source) {
+  const code = resolved.combinedCode;
+  if (!code.includes("addedNodes") || !code.includes("querySelectorAll")) return code;
+  const queues = new Set();
+  const ranges = new Map();
+  for (const loop of code.matchAll(/for\s*\(\s*(?:let|const|var)\s+([\w$]+)\s+of\s+[\w$.]+\.addedNodes\s*\)\s*\{/g)) {
+    const start = loop.index + loop[0].length - 1;
+    const body = extractBalancedSegment(code, start, "{", "}", 4000);
+    if (!body.endsWith("}")) continue;
+    const node = escapeRegex(loop[1]);
+    const enqueue = new RegExp("\\b([\\w$]+)\\.add\\(\\s*" + node + "\\s*\\)", "g");
+    for (const match of body.matchAll(enqueue)) queues.add(match[1]);
+    const local = new RegExp("\\b" + node + "\\s*\\.\\s*querySelectorAll\\s*\\(\\s*['\"]\\.mes(?:_text)?['\"]\\s*\\)", "g");
+    for (const m of body.matchAll(local)) ranges.set(start + m.index, m[0].length);
+  }
+  let end = 0;
+  const parts = [];
+  for (const [index, size] of [...ranges].sort((a, b) => a[0] - b[0])) {
+    parts.push(code.slice(end, index), "localNodes");
+    end = index + size;
+  }
+  let filtered = parts.join("") + code.slice(end);
+  if (!queues.size) return filtered;
+  const batches = new Set();
+  for (const m of code.matchAll(/\bconst\s+([\w$]+)\s*=\s*Array\.from\(\s*([\w$]+)\s*\)/g)) {
+    if (queues.has(m[2])) batches.add(m[1]);
+  }
+  if (!batches.size) return filtered;
+  for (const def of resolved.definitions || []) {
+    if (!def.body.includes("querySelectorAll")) continue;
+    const param = source.slice(def.index, def.index + 180).match(/^[^{(]*\(\s*([\w$]+)\s*[,)]/)?.[1];
+    if (!param) continue;
+    const calls = Array.from(code.matchAll(new RegExp("\\b" + escapeRegex(def.name) + "\\s*\\(\\s*([^,)]*)", "g")));
+    if (!calls.length || !calls.every(m => batches.has(m[1].trim()))) continue;
+    const fallback = new RegExp("\\b" + escapeRegex(param) + "\\s*(?:\\|\\||\\?\\?)\\s*[\\w$.]+\\.querySelectorAll\\s*\\(\\s*['\"][^'\"]*\\.mes(?:_text)?['\"]\\s*\\)", "g");
+    filtered = filtered.replace(def.body, () => def.body.replace(fallback, param));
+  }
+  return filtered;
+}
+
 function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo, weakCaches) {
   const raw = String(cbRaw || "");
   const code = String(combinedCode || raw);
@@ -806,6 +851,10 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo, weakCaches)
   );
 
   const hasMesBinarySearch = /\bwhile\s*\([^)]*\blow\s*<\s*high\b/.test(code) || /二分查找|二分定位/.test(code);
+  const viewportBounded = /\bwhile\s*\(\s*low\s*<\s*high\s*\)/.test(code) &&
+    (code.match(/querySelectorAll\s*\(\s*['"][^'"]*\.mes(?:_text)?['"]\s*\)/g) || []).length === 1 &&
+    !/\b(?:heavyCompute|expensiveWork|rebuildEntire|recomputeAll|parseAll|renderAllMessages)\s*\(/i.test(code) &&
+    /for\s*\([^;]{0,80}=\s*low\s*;[^)]{1,140}\)\s*\{[^{}]{0,320}\.getBoundingClientRect\s*\(\s*\)[^{}]{0,180}if\s*\([^)]*\.top\s*>=?[^)]*\)\s*break\b/.test(code);
   const hasFullChatTraversal = Boolean(
     /\b(?:processAllMessages|scanAllMessages|rescanAllMessages)\s*\(/.test(code) ||
     /for\s*\([^)]*\bchat\.length\b/.test(code) ||
@@ -915,7 +964,7 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo, weakCaches)
     hasLocalTargetFilter,
     hasUniversalQsa,
     hasBroadPageScan,
-    hasFullChatTraversal,
+    hasFullChatTraversal, viewportBounded,
     frequentLayoutReads, frequentStyleReads, guarded,
     innerHtmlRewrite,
     repeatedNodeChurn,
@@ -999,7 +1048,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
       declEnd,
       cbExpr,
       callbackName: resolved.callbackName,
-      combinedCode: resolved.combinedCode,
+      combinedCode: observerTraversalCode(resolved, text),
       calledNames: resolved.calledNames,
       enclosingFn,
       chainedObservePos: chainedObserve ? declEnd + afterDecl.indexOf(".observe") : -1,
@@ -1194,6 +1243,16 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
       const closeFnRe = /(?:close|hide|unmount|stop|disable|exit|deactivate|dismiss|teardown)(?:Panel|Modal|Dialog|Drawer|Manager|Window|Editor|Overlay|Feature|Tool|Ui|UI|View)?$/i;
       const cleanupFnRe = /(?:cleanup|dispose|destroy|unload|pagehide|reset)/i;
 
+      // Pair named start/stop helpers only when the actual registration is
+      // conditional and this specific observer has a matching disconnect.
+      const startName = call.observeEnclosingFn;
+      const paired = /^start([A-Z]\w*)$/.exec(startName);
+      const isPreview = /^watch\w*Preview$/.test(startName);
+      const hasTeardown = (paired && disconnectFns.includes("stop" + paired[1])) ||
+        (isPreview && disconnectFns.some(fn => /^(?:remove|close|clear)\w*(?:Overlay|Preview)$/.test(fn)));
+      const conditionalPair = Boolean(hasTeardown &&
+        new RegExp("\\bif\\s*\\([^()]{1,140}\\)\\s*\\{[^{}]{0,180}\\b" + escapeRegex(startName) + "\\s*\\(").test(text) &&
+        (isPreview || /if\s*\(\s*!\s*[\w$.]+[^)]{0,120}\)\s*return\b/.test(d.combinedCode)));
       const observedInOpenFn = openFnRe.test(call.observeEnclosingFn) && !/(?:boot|init|main|start$)/i.test(call.observeEnclosingFn);
       const disconnectedInCloseFn = disconnectFns.some((fn) => closeFnRe.test(fn));
       const disconnectedInCleanupOnly = !isOneShotMount && !disconnectedInCloseFn && disconnectFns.some((fn) => cleanupFnRe.test(fn));
@@ -1215,6 +1274,10 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
         lifecycle = "one_shot_mount";
         lifecycleLabel = "一次性启动/菜单挂载观察器（挂载或超时后自动 disconnect）";
         oneShotMountCount += 1;
+      } else if (conditionalPair && !observedInChatChanged) {
+        lifecycle = "panel_scoped_cleanup";
+        lifecycleLabel = `条件启用（${startName} 启动，关闭功能时断开）`;
+        onDemandCount += 1;
       } else if (observedInOpenFn && disconnectedInCloseFn) {
         lifecycle = "panel_scoped_cleanup";
         lifecycleLabel = `按需运行（${call.observeEnclosingFn} 启动，关闭面板时 disconnect）`;
@@ -1250,6 +1313,11 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
       } else if (lifecycle === "chat_rebind_leak") {
         riskLevel = "high";
         riskReasons.push("CHAT_CHANGED 切聊回调中反复调用 observe() 且未先 disconnect()，存在观察器累积泄漏风险");
+      } else if (conditionalPair && scheduling.modes.includes("raf_batched") &&
+        cost.viewportBounded && !cost.hasFullChatTraversal && !cost.hasUniversalQsa &&
+        !cost.hasBroadPageScan && !cost.innerHtmlRewrite && !cost.hasNestedLengthLoops) {
+        riskLevel = "low";
+        riskReasons.push("按需开启并合并到动画帧，二分定位后只测量可见区附近的楼层");
       } else if (cost.costLevel === "heavy") {
         riskLevel = (scopeInfo.scope === "full_page_subtree" || scopeInfo.scope === "page_root" || scopeInfo.scope === "chat_container") ? "high" : "medium";
         riskReasons.push(...cost.reasons);
@@ -1298,8 +1366,9 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
     }
   }
 
+  // Independent previews need not be live at the same time.
   const activePersistent = instances.filter(
-    (x) => x.observed && x.lifecycle !== "one_shot_mount" && x.lifecycle !== "self_cleanup_guard"
+    (x) => x.observed && (x.lifecycle.startsWith("persistent_") || x.lifecycle === "chat_rebind_leak")
   );
   const targetGroups = new Map();
   for (const inst of activePersistent) {
@@ -1356,9 +1425,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
   const observeCallCount = instances.filter(
     (x) => x.observed && x.lifecycle !== "self_cleanup_guard"
   ).length;
-  const effectivePersistentCount = instances.filter(
-    (x) => x.observed && (x.lifecycle.startsWith("persistent_") || x.lifecycle === "chat_rebind_leak")
-  ).length;
+  const effectivePersistentCount = activePersistent.length;
 
   let overallRisk = "none";
   if (highRiskInstances.length > 0) overallRisk = "high";
@@ -2308,7 +2375,7 @@ export function classifyScriptRisks({
     unknownReasons.push(`createTreeWalker+innerHTML 热路径调用链未证实（${UNVERIFIED_STATIC_CLUE_NOTE}）`);
   }
 
-  if (moAnalysis.instances.some(i => i.callbackCost?.frequentStyleReads)) {
+  if (moAnalysis.instances.some(i => i.callbackCost?.frequentStyleReads && i.lifecycle !== "panel_scoped_cleanup")) {
     perfFacts.push("Observer 回调多次或循环读取 getComputedStyle，可能触发样式重算，几何布局读取另计。");
   }
   if (moAnalysis.overallRisk === "high") {
