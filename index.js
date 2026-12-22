@@ -1,4 +1,5 @@
-// Freesia Turbo · 加速侠 (v1.4.38) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.39) — SillyTavern 原生第三方扩展入口
+import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
 import { createEditorPerformanceController } from "./modules/editor-performance.js";
@@ -14,7 +15,7 @@ import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "tt-mobile-guard";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.38";
+const VERSION = "1.4.39";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -134,6 +135,7 @@ function syncSettingsDrawer() {
   setChk(".ft-d-save-queue", st.saveQueue);
   setChk(".ft-d-bg-parallel", st.parallelBackgrounds);
   setChk(".ft-d-mvu-preload", st.mvuPreload);
+  setChk(".ft-d-sortable", st.sortableLeakCleanup);
   setChk(".ft-d-extclean", st.autoCleanDisabledExtensions);
   setChk(".ft-d-charpf", st.charPreflightAutoWarn);
   setChk(".ft-d-blackbox", st.blackbox);
@@ -312,6 +314,7 @@ function mountExtensionsSettingsDrawer() {
       <div class="inline-drawer-content">
         <div class="ft-drawer-body">
           <div class="ft-drawer-status">加载中…</div>
+          ${profileMarkup(true)}
           <div class="ft-drawer-row">
             <span>更新渠道 · ${CHANNELS[CHANNEL]}</span>
             <button type="button" class="menu_button ft-d-switch-channel">切换到${CHANNELS[OTHER_CHANNEL]}</button>
@@ -347,6 +350,7 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="设置保存串行队列：多扩展同时保存时防止互相覆盖丢配置"><input type="checkbox" class="ft-d-save-queue"><span>📦 设置保存防丢队列</span></label>
           <label class="checkbox_label" title="打开背景面板时并发预取文件夹列表"><input type="checkbox" class="ft-d-bg-parallel"><span>🚀 背景图库预加载</span></label>
           <label class="checkbox_label" title="空闲时只读预热 MVU 外链进 HTTP 缓存，不执行代码"><input type="checkbox" class="ft-d-mvu-preload"><span>🔥 MVU 框架提前预热</span></label>
+          <label class="checkbox_label" title="仅回收已脱离页面的柏宝箱预设拖拽列表"><input type="checkbox" class="ft-d-sortable"><span>柏宝箱离屏拖拽实例回收</span></label>
           <label class="checkbox_label" title="自动清理已卸载旧扩展遗留在 disabledExtensions 的残留记录"><input type="checkbox" class="ft-d-extclean"><span>🧹 自动清理已卸载旧扩展残留</span></label>
           <label class="checkbox_label" title="切换角色时检查源码线索，仅提示，不修改正则或脚本"><input type="checkbox" class="ft-d-charpf"><span>🔎 切换角色时自动静态体检</span></label>
           <label class="checkbox_label" title="流式崩溃监测：极轻量记录异常前最后一个卡顿来源"><input type="checkbox" class="ft-d-blackbox"><span>🛫 崩溃记录监测（极轻量）</span></label>
@@ -355,6 +359,7 @@ function mountExtensionsSettingsDrawer() {
     </div>
   `;
   host.appendChild(wrap);
+  suite.bindProfile(wrap);
 
   wrap.querySelector(".ft-d-open-panel")?.addEventListener("click", () => suite?.openPanel());
   const updateBtn = wrap.querySelector(".ft-d-check-update");
@@ -509,6 +514,7 @@ function mountExtensionsSettingsDrawer() {
 
   // 零启动请求：仅在用户首次展开折叠面板时静默检查一次是否有新版本
   wrap.querySelector(".inline-drawer-toggle")?.addEventListener("click", () => {
+    suite?.refreshProfile(true);
     if (lazyCheckedOnce || !extUpdater) return;
     lazyCheckedOnce = true;
     const epoch = ++checkEpoch;
@@ -577,6 +583,7 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-save-queue")?.addEventListener("change", (e) => frontendBoosts?.setPref("saveQueue", e.currentTarget.checked));
   wrap.querySelector(".ft-d-bg-parallel")?.addEventListener("change", (e) => frontendBoosts?.setPref("parallelBackgrounds", e.currentTarget.checked));
   wrap.querySelector(".ft-d-mvu-preload")?.addEventListener("change", (e) => frontendBoosts?.setPref("mvuPreload", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-sortable")?.addEventListener("change", e => frontendBoosts?.setPref("sortableLeakCleanup", e.currentTarget.checked));
   wrap.querySelector(".ft-d-extclean")?.addEventListener("change", (e) => extCleaner?.setPref("autoCleanOnBoot", e.currentTarget.checked));
   wrap.querySelector(".ft-d-charpf")?.addEventListener("change", (e) => charPreflight?.setPref("autoWarnOnSwitch", e.currentTarget.checked));
   wrap.querySelector(".ft-d-blackbox")?.addEventListener("change", (e) => suite?.setBlackBoxEnabled(e.currentTarget.checked));

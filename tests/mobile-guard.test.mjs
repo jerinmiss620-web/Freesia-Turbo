@@ -778,7 +778,7 @@ function profileFixture(t) {
 
 test("TT profile applies once, survives reload, restores only its own changes",t=>{
   const f=profileFixture(t), c=f.controls, g=f.open();
-  assert.equal(c.ttProfile.hidden,false);
+  assert.match(c.profilePreview.textContent,/TT.*可手选/);
   assert.match(c.config.textContent,/已接管.*\n.*加载 10.*\n.*深度 2.*仅前端/);
   const orig = JSON.stringify(f.render);
   c.recommend.onclick();c.recommend.onclick();
@@ -814,12 +814,19 @@ test("TT profile leaves lower/manual FPS and existing switches alone",t=>{
   g.destroy();f.clean();
 });
 
-test("no profile writes on ST, active generation, armed test, incompatible helper or failed backup",t=>{
+test("ST preserves model controls; helper streaming excludes fake only; generation, armed test and quota block changes",t=>{
   const f=profileFixture(t), c=f.controls, g=f.open();
-  delete f.win.__TAURITAVERN__;g.render();assert.equal(c.ttProfile.hidden,true);
+  delete f.win.__TAURITAVERN__;g.render();assert.match(c.profilePreview.textContent,/^ST/);
   c.recommend.onclick();
+  assert.equal(f.prefs.streaming_fps,30);
+  assert.equal(c.fake.checked,false);
+  assert.equal(c.visual.checked,true);
+  c.undoProfile.onclick();
   f.win.__TAURITAVERN__={};f.render.allow_streaming=true;c.recommend.onclick();
-  assert.match(c.profileMessage.textContent,/先关闭/);
+  assert.match(c.profilePreview.textContent,/跳过假流式/);
+  assert.equal(c.fake.checked,false);
+  assert.equal(c.visual.checked,true);
+  c.undoProfile.onclick();
   f.render.allow_streaming=false;
   f.doc.body.dataset.generating="true";c.recommend.onclick();
   delete f.doc.body.dataset.generating;

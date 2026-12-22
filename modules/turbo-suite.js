@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.38)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.39)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
 import { createMobileGuard, mobileMarkup, mobileBoostMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
@@ -192,7 +192,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.38";
+  const VERSION = "1.4.39";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -11920,6 +11920,20 @@ button.lt-btn.danger {
   const HEAVY_REPLACE_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
 
   const mobileGuard = createMobileGuard({ win: WIN, fakeStream, hiddenFloors,
+    suiteProfile: {
+      controls: {
+        avatar: [() => state.avatarCacheEnabled, setAvatarCacheEnabled],
+        wi: [() => state.wiCacheEnabled, setWiCacheEnabled],
+        preset: [() => state.presetBoostEnabled, setPresetBoostEnabled],
+        editorPerf: [() => editorPerf?.prefs?.enabled, v => editorPerf.setEnabled(v)],
+        charPanelBoost: [() => libraryBoost?.prefs?.charPanelBoost, v => libraryBoost.setPref("charPanelBoost", v)],
+        wiPanelBoost: [() => libraryBoost?.prefs?.wiPanelBoost, v => libraryBoost.setPref("wiPanelBoost", v)],
+        sortableLeakCleanup: [() => frontendBoosts?.prefs?.sortableLeakCleanup, v => frontendBoosts.setPref("sortableLeakCleanup", v)],
+      },
+      busy: () => state.cleaned || state.running || state.measuring,
+      detect: () => frontendBoosts?.detectOverlappingExtensions() ?? [],
+      state: () => ({ ...getSummaryState(), fold: hiddenFloors?.enabled() }),
+    },
     refreshOptions: () => { updateTabBadges(); onStateChange?.(); }, regexShield, context: getSTContext, copy: copyTextSafe, close: closePanel, version: VERSION,
     blackBoxKey: STORAGE_KEY_BB_PULSE, listenerSource: fn => {
       const meta = state.regMetaByFn.get(fn);
@@ -15520,8 +15534,8 @@ button.lt-btn.danger {
             <div class="lt-info-tip">
               在这里设置显示和性能选项。开关前后对照请到「测速诊断」。
             </div>
-            <div class="lt-info-tip lt-overlap-banner" style="display:none;"></div>
             ${mobileBoostMarkup}
+            <div class="lt-info-tip lt-overlap-banner" style="display:none;"></div>
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
@@ -16498,6 +16512,7 @@ button.lt-btn.danger {
       });
       root.querySelector(".lt-fb-refresh-overlap")?.addEventListener("click", () => {
         updateFrontendBoostsUi();
+        mobileGuard.refreshProfile(true);
         const ov = frontendBoosts.detectOverlappingExtensions();
         setStatus(
           ov.length > 0
@@ -16789,6 +16804,7 @@ button.lt-btn.danger {
     setMinimized(false);
     panel.style.setProperty("display", "flex", "important");
     layoutPanel(panel);
+    mobileGuard.refreshProfile(true);
     mobileGuard.render();
     renderPanelData();
     syncRunButtons();
@@ -17063,6 +17079,8 @@ button.lt-btn.danger {
       getLastGenHealth: () => state.lastGenHealth,
       getShieldRules: () => state.shieldRules.slice(),
     },
+    bindProfile: mobileGuard.bindProfile,
+    refreshProfile: mobileGuard.refreshProfile,
     refreshExperiments() { mobileGuard.render(); updateTabBadges(); },
     getSummaryState,
   };

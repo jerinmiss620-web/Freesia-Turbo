@@ -1,4 +1,4 @@
-import { renderSettings, describeSettings, ttProfile } from "./tt-profile.js";
+import { renderSettings, describeSettings, ttProfile, profileMarkup } from "./tt-profile.js";
 import { observeStorage, unavailableWrites } from "./mobile-storage.js";
 import { mobileTimeline } from "./mobile-timeline.js";
 import { trackHelperOwners, localOwnerLabel } from "./mobile-owner.js";
@@ -211,16 +211,9 @@ export function suggestCap(history) {
 }
 
 export const mobileBoostMarkup = `
+${profileMarkup()}
 <div class="lt-box lt-boost-box lt-mobile">
   <div class="lt-row"><b>聊天显示 · ST / TT</b><span class="lt-badge-pill" data-m="fps"></span></div>
-  <div data-m="ttProfile" hidden>
-    <div class="lt-row">
-      <button type="button" class="lt-btn primary" data-m="recommend">一键应用 TT 推荐</button>
-      <button type="button" class="lt-btn" data-m="undoProfile">恢复推荐前设置</button>
-    </div>
-    <div class="lt-sub-status">开启假流式、滑动与流式减效、延长减效 2 秒。原生帧率高于 10 时降至 10 FPS，已有备份时保留。下方 TT 和助手设置需手动核对。</div>
-    <div class="lt-sub-status" data-m="profileMessage" role="status"></div>
-  </div>
   <div class="lt-sub-status" data-m="config" style="white-space:pre-line"></div>
   <div class="lt-sub-status">重卡起点 · 模型流式开，助手深度 2、忽略隐藏开、折叠仅前端、Blob 关、跳过前端高亮开、允许流式关。普通分页加载 10 条。</div>
   <label class="lt-switch-label"><input type="checkbox" data-m="fake">假流式显示</label>
@@ -574,7 +567,7 @@ function summary(h) {
   ].filter(Boolean).join("\n");
 }
 
-export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOptions, context, copy, close, version, regexShield, listenerSource, blackBoxKey }) {
+export function createMobileGuard({ win, suiteProfile, fakeStream, hiddenFloors, refreshOptions, context, copy, close, version, regexShield, listenerSource, blackBoxKey }) {
   const doc = win.document, clock = () => win.performance.now();
   const fps = nativeFps(win, context), visual = visualGuard(win, context);
   const read = key => tryRead(() => JSON.parse(win.localStorage.getItem(KEY + key)));
@@ -594,7 +587,16 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
   const settings = () => renderSettings(win, context());
   const activeTest = () => run ? { at: run.at, kind: run.kind, phase: run.phase } : null;
   const profile = ttProfile({ read, store, fps, fakeStream, visual, settings,
-    busy: () => !isTT(win) || armed || run || context()?.streamingProcessor || doc.body?.dataset?.generating === "true" });
+    suite: suiteProfile, host: () => isTT(win), busy: () => stopped || armed || run,
+    generating: () => context()?.streamingProcessor || doc.body?.dataset?.generating === "true" });
+  function bindProfile(node, place = "drawer") {
+    profile.bind(node, place, () => {
+      requested = null;
+      applyMessage = "";
+      refreshOptions?.();
+      render();
+    });
+  }
   function stopOwners() {
     if (!owners) return;
     win.clearTimeout(ownerExpiry);
@@ -648,10 +650,7 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
     el("shield").textContent = rx?.enabled ?
       "加速侠正则盾已开启 · 当前会话已熔断 " + rx.tripped + " 条。报告会区分开测前与测试中拦截。" :
       isTT(win) ? "TT 原生正则优先 · 加速侠正则盾关闭" : "";
-    el("ttProfile").hidden = !isTT(win);
-    const applied = Boolean(profile.backup());
-    el("recommend").disabled = busy || applied;
-    el("undoProfile").disabled = busy || !applied;
+    profile.refresh();
     el("config").textContent = describeSettings(settings(), isTT(win));
     el("stream").textContent = el("series").checked ? "开始跟测" : "测下一次生成";
     el("fps").textContent = "当前 " + (fps.current() ?? "未知") + " FPS";
@@ -1049,16 +1048,7 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
   }
   function mount(node) {
     root = node;
-    for (const [key, undo] of [["recommend", false], ["undoProfile", true]]) {
-      el(key).onclick = () => {
-        if (!isTT(win)) return;
-        el("profileMessage").textContent = profile.change(undo);
-        requested = null;
-        applyMessage = "";
-        refreshOptions?.();
-        render();
-      };
-    }
+    bindProfile(node, "panel");
     el("fake").onchange = () => {
       fakeStream?.setEnabled(el("fake").checked);
       refreshOptions?.(); render();
@@ -1121,6 +1111,6 @@ export function createMobileGuard({ win, fakeStream, hiddenFloors, refreshOption
     };
     render();
   }
-  return { boot, mount, render, start, activeTest, settings, results: () => history,
-    destroy() { stopped = true; fps.destroy(); visual.disable(); finish("exit"); root = null; } };
+  return { boot, mount, render, start, activeTest, settings, bindProfile, refreshProfile: profile.refresh, results: () => history,
+    destroy() { stopped = true; profile.destroy(); fps.destroy(); visual.disable(); finish("exit"); root = null; } };
 }

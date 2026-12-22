@@ -6,7 +6,7 @@
 //   3) 背景列表与文件夹并发预取（POST /api/backgrounds/all <-> /api/backgrounds/folders）：打破串行瀑布流
 //   4) MVU 框架外链脚本空闲 HTTP 预热：严格 HTTPS 白名单只读预热进浏览器缓存，绝不执行代码或修改角色卡
 //   5) 柏宝箱离屏 Sortable 泄漏回收（可选兼容项）：仅在非拖拽期间回收已脱离 DOM 的旧预设 Sortable 实例
-//   6) 同类优化扩展只读重叠检测：自动识别 TavernSprint / 柏宝箱 / 柏宝库 / 轻酒馆 / TauriTavern / 小白X 并给出温和避让建议
+//   6) 同类优化扩展只读重叠检测：自动识别 TavernSprint / 柏宝箱 / 鸡尾酒 / 柏宝库 / 轻酒馆 / TauriTavern / 小白X 并给出温和避让建议
 
 export const AVATAR_TEMPLATE_SELECTORS = Object.freeze([
   "#character_template img",
@@ -643,10 +643,14 @@ export function createFrontendBoosts({ settingsStore, win = window, doc = docume
     const ctx = getSTContext();
     const extSettings = ctx?.extensionSettings || WIN.extension_settings || {};
     const disabled = Array.isArray(extSettings.disabledExtensions) ? extSettings.disabledExtensions : [];
-    const isDisabled = (needle) => disabled.some((d) => String(d || "").toLowerCase().includes(needle.toLowerCase()));
+    const isDisabled = needle => disabled.some(d => {
+      const dir = String(d || "").toLowerCase().split("/").filter(Boolean).pop();
+      return dir === needle.toLowerCase() || dir === needle.toLowerCase() + "-main";
+    });
+    let scripts;
     const hasScript = (re) => {
       try {
-        const scripts = DOC.querySelectorAll?.("script[src]") || [];
+        scripts ??= DOC.querySelectorAll?.("script[src]") || [];
         for (let i = 0; i < scripts.length; i++) {
           if (re.test(scripts[i].getAttribute("src") || "")) return true;
         }
@@ -658,9 +662,8 @@ export function createFrontendBoosts({ settingsStore, win = window, doc = docume
 
     // 1. TavernSprint
     if (
-      typeof WIN.__tavernSprintConsentAccepted === "boolean" ||
-      Boolean(WIN.__tavernSprintAssetCache) ||
-      hasScript(/tavern-sprint/i)
+      !isDisabled("tavern-sprint") && (typeof WIN.__tavernSprintConsentAccepted === "boolean" ||
+      Boolean(WIN.__tavernSprintAssetCache) || hasScript(/tavern-sprint/i))
     ) {
       detected.push({
         id: "tavern-sprint",
@@ -672,14 +675,25 @@ export function createFrontendBoosts({ settingsStore, win = window, doc = docume
 
     // 2. 柏宝箱 (ST-BaiBai-Tools)
     if (
-      (Boolean(WIN.__baiBaiToolkitExtensionInstalled) || hasScript(/ST-BaiBai-Tools/i)) &&
+      (Boolean(WIN.__baiBaiToolkitExtensionInstalled) || DOC.querySelector?.(BAIBAI_LIST_SEL) ||
+       hasScript(/(?:^|\/)ST-BaiBai-Tools(?:-main)?\//i)) &&
       !isDisabled("ST-BaiBai-Tools")
     ) {
       detected.push({
         id: "baibaixiang",
         name: "柏宝箱 (ST-BaiBai-Tools)",
-        overlapAreas: ["角色头像懒加载", "长聊天 DOM 优化", "预设拖拽列表"],
-        advice: "建议不要与柏宝箱同时开启同类头像/长聊天优化；可按需开启本扩展的「柏宝箱离屏 Sortable 回收」防止切预设内存残留。",
+        overlapAreas: ["角色头像懒加载", "长聊天 DOM 优化", "预设拖拽列表", "编辑器", "世界书列表"],
+        advice: "建议避开头像、长聊天、预设、编辑器和世界书列表的重复优化。离屏拖拽实例回收只处理柏宝箱已移出页面的列表。",
+      });
+    }
+
+    // Prefer a mounted drawer or extension entry over stale saved settings.
+    if (!isDisabled("cocktail") && (DOC.getElementById?.("cocktail_settings_root") ||
+        DOC.getElementById?.("cocktail_drawer") || hasScript(/(?:^|\/)cocktail(?:-main)?\/index\.js(?:[?#]|$)/i))) {
+      detected.push({
+        id: "cocktail", name: "鸡尾酒 (Cocktail)",
+        overlapAreas: ["启动预取", "聊天渲染", "正则刷新", "预设拖拽", "世界书面板"],
+        advice: "建议避开头像和背景预取、聊天虚拟化、正则、预设拖拽与世界书列表的重复优化。",
       });
     }
 
@@ -704,7 +718,7 @@ export function createFrontendBoosts({ settingsStore, win = window, doc = docume
     }
 
     // 5. TauriTavern (TT)
-    if (Boolean(WIN.__TAURITAVERN__ || WIN.__TAURI_RUNNING__)) {
+    if (Boolean(WIN.__TAURITAVERN__ || WIN.__TAURITAVERN_HOST__ || WIN.__TAURI_RUNNING__)) {
       detected.push({
         id: "tauritavern",
         name: "TauriTavern (TT)",

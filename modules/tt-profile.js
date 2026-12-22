@@ -36,13 +36,74 @@ export function describeSettings(s, tt) {
   ].filter(Boolean).join("\n");
 }
 
-// Save exactly the options we turn on. Do not acquire ownership of an existing
-// manual FPS backup or overwrite settings a player changed after applying.
-export function ttProfile({ read, store, fps, fakeStream, visual, settings, busy }) {
+const labels = {
+  avatar: "人设头像缓存", wi: "世界书读取缓存", preset: "大预设加速",
+  editorPerf: "大文本与粘贴", charPanelBoost: "角色卡列表", wiPanelBoost: "世界书列表",
+  sortableLeakCleanup: "柏宝箱离屏拖拽实例回收",
+  fake: "假流式", visual: "聊天减效", extend: "延长减效 2 秒",
+  vlist: "DOM 虚拟化", regex: "正则盾", uiBoost: "界面与切聊",
+  saveQueue: "保存队列", parallelBackgrounds: "背景预取", avatarTemplateHints: "头像预标记",
+  mvuPreload: "MVU 预热", fold: "隐藏楼层折叠",
+};
+const names = keys => keys.map(k => labels[k]).join("、");
+
+// Manual selections add exclusions. They cannot cancel a detected conflict.
+export function recommend({ tt, ids, mode, settings }) {
+  const has = id => ids.includes(id);
+  const bai = has("baibaixiang") || mode === "bai" || mode === "both";
+  const cocktail = has("cocktail") || mode === "cocktail" || mode === "both";
+  const sprint = has("tavern-sprint");
+  const other = mode === "other" || has("unknown");
+  const streamConflict = settings.helper !== false && settings.streaming;
+  const title = [tt ? "TT" : "ST", bai && "柏宝箱", cocktail && "鸡尾酒",
+    sprint && "TavernSprint", has("baibaoku") && "柏宝库", other && "保守模式"].filter(Boolean).join(" + ");
+  const blocked = new Set();
+  const avoid = (...keys) => keys.forEach(k => blocked.add(k));
+  if (tt || has("lighttavern")) avoid("vlist");
+  if (tt) avoid("regex");
+  if (bai || cocktail) avoid("avatar","preset","wiPanelBoost","uiBoost","vlist","regex","saveQueue","fold");
+  if (bai) avoid("editorPerf","charPanelBoost","avatarTemplateHints");
+  if (cocktail) avoid("parallelBackgrounds");
+  if (has("baibaoku")) avoid("saveQueue","avatar","charPanelBoost","uiBoost");
+  if (sprint) avoid("avatar","wi","uiBoost","charPanelBoost","avatarTemplateHints","saveQueue","parallelBackgrounds","mvuPreload");
+  if (streamConflict) avoid("fake");
+  if (other) avoid("avatar","wi","preset","wiPanelBoost","uiBoost","charPanelBoost","vlist","regex",
+    "saveQueue","parallelBackgrounds","mvuPreload","avatarTemplateHints","fake","editorPerf","sortableLeakCleanup","fold");
+  const keys = ["avatar","wi","preset","editorPerf","charPanelBoost","wiPanelBoost"];
+  if (bai) keys.push("sortableLeakCleanup");
+  if (tt) keys.push("fake");
+  keys.push("visual","extend");
+  return { title, blocked: [...blocked], keys: keys.filter(k => !blocked.has(k)), fps: tt && !other };
+}
+
+export function profileMarkup(drawer = false) {
+  const row = drawer ? "ft-drawer-row" : "lt-row";
+  const btn = drawer ? "menu_button" : "lt-btn";
+  return `<div class="${drawer ? 'ft-profile' : 'lt-box lt-boost-box'}" data-m="ttProfile">
+    <div class="${row}"><b>加速侠 · 一键适配</b>
+      <select data-m="profileMode" aria-label="已有的优化扩展">
+        <option value="auto">自动识别</option><option value="bai">柏宝箱</option>
+        <option value="cocktail">鸡尾酒</option><option value="both">柏宝箱 + 鸡尾酒</option>
+        <option value="other">其他优化扩展（保守）</option>
+      </select>
+    </div>
+    <div class="lt-sub-status" data-m="profilePreview" style="white-space:pre-line"></div>
+    <div class="${row}">
+      <button type="button" class="${btn} primary" data-m="recommend">一键应用推荐</button>
+      <button type="button" class="${btn}" data-m="undoProfile">恢复推荐前设置</button>
+    </div>
+    <div class="lt-sub-status" data-m="profileMessage" role="status"></div>
+  </div>`;
+}
+
+// Keep the v1.4.38 key. Legacy entries own only the previous chat switches.
+// Store only changes we make, and never take ownership of a manual FPS backup.
+export function ttProfile({ read, store, fps, fakeStream, visual, settings, busy, generating, host, suite = {} }) {
   const key = "-tt-profile";
   const backup = () => read(key);
   const controls = {
-    fake: [() => fakeStream?.snapshot()?.enabled, value => fakeStream.setEnabled(value)],
+    ...suite.controls,
+    fake: [() => fakeStream?.snapshot?.()?.enabled, value => fakeStream.setEnabled(value)],
     visual: [visual.enabled, value => {
       if (!store("-visual", value)) return false;
       if (!value) visual.disable();
@@ -55,35 +116,76 @@ export function ttProfile({ read, store, fps, fakeStream, visual, settings, busy
       return true;
     }],
   };
-  const labels = { fake: "假流式", visual: "减效", extend: "延长减效" };
-  function change(undo) {
-    if (busy()) return "请等测试或生成结束后再操作。";
-    const prev = backup(), s = settings();
-    if (undo && !prev) return "没有可恢复的推荐设置。";
-    if (!undo && prev) return "已应用过推荐，可先恢复再应用。";
-    if (!undo && s.helper !== false && s.streaming)
-      return "请先关闭酒馆助手「允许流式渲染」再应用。当前设置未改动。";
-    const plan = undo ? { ...prev } : {};
-    if (!undo) {
-      for (const [k, [get]] of Object.entries(controls)) if (get() === false) plan[k] = true;
-      if (fps.current() > 10 && !fps.saved()) plan.fps = fps.current();
+  let ids = [], mode = backup()?.mode ?? "auto", message = "", writing = false;
+  const views = new Map();
+  function detect() {
+    try { ids = suite.detect?.().map(o => o.id) ?? []; }
+    catch { ids = ["unknown"]; }
+  }
+  function preview() {
+    const s = settings(), tt = host(), prev = backup();
+    const r = recommend({ tt, ids, mode, settings:s });
+    const additions = r.keys.filter(k => controls[k]?.[0]() === false && !prev?.[k]);
+    const lower = r.fps && fps.current() > 10 && !prev?.fps && !fps.saved();
+    const active = suite.state?.() || {};
+    const conflicts = r.blocked.filter(k => controls[k] ? controls[k][0]() : active[k]);
+    const summary = [
+      r.title + (prev?.suite ? " · 已有推荐备份" : prev ? " · 可补齐旧版推荐" : " · 可手选补充漏检的扩展"),
+      prev?.suite && "推荐记录 · " + [names(Object.keys(controls).filter(k => prev[k] === true)), prev.fps && "10 FPS"].filter(Boolean).join("、"),
+      !prev?.suite && ("将开启 · " + ([names(additions),lower && "限至 10 FPS"].filter(Boolean).join("、") || "无需新增")),
+      r.blocked.length && "避开 · " + names(r.blocked),
+      conflicts.length && "这些重叠项已手动开启，请核对 · " + names(conflicts),
+      tt && s.managed !== true && "请在 TT 确认原生聊天 DOM 虚拟化已开启并重载。",
+      tt && s.helper !== false && s.streaming && "助手允许流式，跳过假流式。请先关闭助手流式再启用假流式。",
+      !prev?.suite && "保留已开项，不改第三方设置。",
+    ].filter(Boolean).join("\n");
+    return { prev, additions, lower, summary, title:r.title };
+  }
+  function refresh(scan = false) {
+    if (!views.size || writing) return;
+    if (scan) detect();
+    const { prev, summary } = preview();
+    for (const el of views.values()) {
+      el("profileMode").value = mode;
+      el("profileMode").disabled = Boolean(prev?.suite);
+      if (el("profilePreview").textContent !== summary) el("profilePreview").textContent = summary;
+      el("recommend").disabled = Boolean(busy() || prev?.suite);
+      el("recommend").textContent = prev?.suite ? "已应用推荐" : prev ? "补齐全局推荐" : "一键应用推荐";
+      el("undoProfile").disabled = Boolean(busy() || !prev);
+      if (el("profileMessage").textContent !== message) el("profileMessage").textContent = message;
     }
-    const notes = [];
-    if (!undo && fps.current() > 10 && !plan.fps) notes.push("保留已有帧率备份，请单独调整帧率");
-    if (!Object.keys(plan).length) return notes.join("。") || "当前无需调整，请核对下方宿主设置。";
-    if (!undo && !store(key, plan)) return "无法备份，未修改设置。";
-    for (const [k, [get, set]] of Object.entries(controls)) {
-      if (!plan[k]) continue;
-      if (get() === !undo) { delete plan[k]; continue; }
-      if ((k === "extend" && !undo && !visual.enabled()) || set(!undo) === false || get() !== !undo) {
-        notes.push(labels[k] + "未成功");
-        if (!undo) delete plan[k];
-      } else {
-        notes.push(labels[k] + (undo ? "已恢复" : "已开启"));
+  }
+  function change(undo) {
+    if (busy() || generating() || suite.busy?.()) return "请等测试或生成结束后再操作。";
+    detect();
+    const { prev, additions, lower, title } = preview();
+    if (undo && !prev) return "没有可恢复的推荐设置。";
+    if (!undo && prev?.suite) return "切换方案前可先恢复。";
+    if (!undo && !additions.length && !lower) return "无需新增，已保留原设置。";
+    const plan = { ...prev };
+    if (!undo) {
+      plan.suite = true;
+      plan.mode = mode;
+      for (const k of additions) plan[k] = true;
+      if (lower) plan.fps = fps.current();
+      if (!store(key, plan)) return "无法备份，未修改设置。";
+    }
+    const done = [], failed = [], notes = [];
+    for (const k of undo ? Object.keys(controls).reverse() : additions) {
+      if (plan[k] !== true) continue;
+      const [get, set] = controls[k];
+      try {
+        if (get() === !undo) { delete plan[k]; continue; }
+        if ((k === "extend" && !undo && !visual.enabled()) || set(!undo) === false || get() !== !undo)
+          throw Error("not applied");
+        done.push(k);
         if (undo) delete plan[k];
+      } catch {
+        failed.push(k);
+        if (!undo && get() === false) delete plan[k];
       }
     }
-    if (plan.fps) {
+    if (undo ? plan.fps : lower) {
       const saved = fps.saved();
       if (undo && (fps.current() !== 10 || saved?.applied !== 10 || saved.original !== plan.fps)) {
         notes.push("帧率已变动，保留当前值");
@@ -93,8 +195,34 @@ export function ttProfile({ read, store, fps, fakeStream, visual, settings, busy
         if (undo ? fps.current() === plan.fps : fps.current() !== 10) delete plan.fps;
       }
     }
-    if (!store(key, Object.keys(plan).length ? plan : null)) notes.push("备份状态更新失败");
+    const pending = Boolean(plan.fps) || Object.keys(controls).some(k => plan[k] === true);
+    if (!store(key, pending ? plan : null)) notes.push("备份状态更新失败");
+    if (done.length) notes.unshift((undo ? "已恢复" : title + " 已开启") + " · " + names(done));
+    if (failed.length) notes.push("未成功 · " + names(failed));
     return notes.join(" · ") || "已保留手动调整的设置。";
   }
-  return { backup, change };
+  function bind(root, place, onChange) {
+    const el = k => root.querySelector('[data-m="' + k + '"]');
+    if (!views.has(place)) root.addEventListener?.("change", event => {
+      if (event.target?.type === "checkbox") refresh();
+    });
+    views.set(place, el);
+    el("profileMode").onchange = () => {
+      mode = el("profileMode").value;
+      message = "";
+      refresh(true);
+    };
+    for (const [k, undo] of [["recommend",false],["undoProfile",true]]) {
+      el(k).onclick = () => {
+        if (writing) return;
+        writing = true;
+        try { message = change(undo); }
+        finally { writing = false; }
+        refresh();
+        onChange();
+      };
+    }
+    refresh(true);
+  }
+  return { bind, refresh, destroy: () => views.clear() };
 }
