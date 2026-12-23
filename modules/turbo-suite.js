@@ -1,6 +1,7 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.50)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.51)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
+import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
 import { createMobileGuard, mobileMarkup, mobileBoostMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
 import { createRenderBudget } from "./render-budget.js";
 import { bindRollButler, rollMarkup } from "./swipe-manager.js";
@@ -229,7 +230,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.50";
+  const VERSION = "1.4.51";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -11975,7 +11976,7 @@ button.lt-btn.danger {
        1) 不读取、不复制、不存储任何 AI 生成文本草稿。
        2) 静态/动态分离：GENERATION_STARTED 时仅写一次配置与正则快照，
           每 1500ms 写入心跳，另在收尾开始与前后台切换时保存阶段。
-       3) STREAM_TOKEN_RECEIVED 仅执行一次整数 ++，几乎零主线程开销。
+       3) 首个 STREAM_TOKEN_RECEIVED 标记时间，后续分块只计数。
   ══════════════════════════════════════════════════════════════════ */
 
   const REDOS_RISK_RE = /(\([^)]*[*+][^)]*\)\s*[*+{])|(\.\*[^)]*\.\*[^)]*\.\*)|(\[\\s\\S\]\*[^)]*\[\\s\\S\]\*)|(\(\?:[^)]*[*+][^)]*\)[*+])/;
@@ -12033,12 +12034,25 @@ button.lt-btn.danger {
       return meta?.sourcePath || meta?.mobileHint;
     } });
 
+  const reloadKey = NS + "-blackbox-chat-reloads";
+  const reloadTrace = createChatReloadTrace({
+    win: WIN, context: getSTContext, version: VERSION,
+    load: () => loadStoredJson(reloadKey),
+    save: rows => {
+      if (rows.length) return saveStoredJson(reloadKey, rows);
+      try { WIN.localStorage.removeItem(reloadKey); return true; } catch { return false; }
+    },
+    pulse: () => bbEngine.pulse,
+    changed: updateBlackBoxUi,
+  });
+
   const bbEngine = {
     tracker: null,
     installed: false,
     streaming: false,
     phase: "disabled",
     subList: [],
+    source: null,
     winAbort: null,
     mesObserver: null,
     rafId: null,
@@ -12476,7 +12490,10 @@ button.lt-btn.danger {
     p.tailStartFrames = p.iframeRebuilds;
     p.tailMaxGapMs = 0;
     bbEngine.tailTimer = WIN.setTimeout(() => {
-      if (bbEngine.pulse === p) stopBlackBoxStreamSession("ended");
+      if (bbEngine.pulse === p) {
+        reloadTrace.finishTail();
+        stopBlackBoxStreamSession("ended");
+      }
     }, 5000);
     flushBlackBoxPulse();
     updateBlackBoxUi();
@@ -12817,8 +12834,9 @@ button.lt-btn.danger {
     const et = ctx?.event_types || ctx?.eventTypes;
     if (!es || !et) return false;
 
-    const bindEv = (name, fn) => {
-      const key = et[name] || name.toLowerCase();
+    bbEngine.source = es;
+    const bindEv = (name, fn, fallback = name.toLowerCase()) => {
+      const key = et[name] || fallback;
       if (!key) return;
       es.on(key, fn);
       bbEngine.subList.push([key, fn]);
@@ -12827,10 +12845,11 @@ button.lt-btn.danger {
     bindEv("GENERATION_STARTED", (type, options, dryRun) => {
       if (!state.blackboxEnabled) return;
       if (dryRun === true || type === "quiet") return;
+      reloadTrace.signal("GENERATION_STARTED");
       beginBlackBoxStreamSession();
     });
 
-    // 极简计数：收到流式块仅做一次整数自增，不做任何 DOM 读取、字符串处理或存储写入
+    // 仅首块标记时间并解除发送阶段的节点观察，后续只计数。
     bindEv("STREAM_TOKEN_RECEIVED", () => {
       if (!state.blackboxEnabled) return;
       // Late events must not reopen a completed generation indefinitely.
@@ -12839,22 +12858,37 @@ button.lt-btn.danger {
       if (!bbEngine.streaming || !bbEngine.pulse) {
         beginBlackBoxStreamSession();
       }
-      if (bbEngine.pulse) bbEngine.pulse.tokenCount += 1;
+      if (bbEngine.pulse) {
+        bbEngine.pulse.tokenCount += 1;
+        if (bbEngine.pulse.tokenCount === 1) reloadTrace.signal("STREAM_TOKEN_RECEIVED");
+      }
     });
 
-    bindEv("GENERATION_ENDED", beginBlackBoxTail);
-    bindEv("CHAT_CHANGED", () => {
-      if (bbEngine.streaming) stopBlackBoxStreamSession("changed");
+    bindEv("GENERATION_ENDED", () => {
+      if (bbEngine.streaming) reloadTrace.signal("GENERATION_ENDED");
+      beginBlackBoxTail();
     });
+    bindEv("MESSAGE_SENT", index => reloadTrace.signal("MESSAGE_SENT", index));
+    for (const name of ["GENERATION_AFTER_COMMANDS", "USER_MESSAGE_RENDERED", "GENERATE_AFTER_DATA"]) {
+      if (et[name]) bindEv(name, () => reloadTrace.signal(name));
+    }
+    bindEv("CHAT_CHANGED", id => {
+      reloadTrace.chatEvent("CHAT_CHANGED", id);
+      if (bbEngine.streaming) stopBlackBoxStreamSession("changed");
+    }, "chat_id_changed");
+    bindEv("CHAT_LOADED", () => reloadTrace.chatEvent("CHAT_LOADED"), "chatLoaded");
 
     bindEv("GENERATION_STOPPED", () => {
+      reloadTrace.finish();
       if (bbEngine.streaming) stopBlackBoxStreamSession("stopped");
     });
 
     bbEngine.winAbort = new WIN.AbortController();
     const sig = { signal: bbEngine.winAbort.signal };
 
+    WIN.addEventListener("click", reloadTrace.send, { ...sig, capture: true, passive: true });
     const markCleanExit = (e) => {
+      reloadTrace.reset();
       if (bbEngine.streaming || bbEngine.pulse || bbEngine.rafId !== null || bbEngine.heartbeatTimer !== null || bbEngine.mesObserver) {
         if (bbEngine.pulse) {
           bbEngine.pulse.cleanExit = true;
@@ -12885,6 +12919,7 @@ button.lt-btn.danger {
     WIN.addEventListener(
       "error",
       (e) => {
+        reloadTrace.error();
         if (!bbEngine.streaming || !bbEngine.pulse) return;
         const src = e.filename ? `${shortUrl(e.filename)}:${e.lineno || 0}` : "";
         bbEngine.pulse.errors.push({
@@ -12901,6 +12936,7 @@ button.lt-btn.danger {
     WIN.addEventListener(
       "unhandledrejection",
       (e) => {
+        reloadTrace.error();
         if (!bbEngine.streaming || !bbEngine.pulse) return;
         const reason = e.reason;
         const msg = reason instanceof Error ? reason.message : String(reason || "Promise rejected");
@@ -12923,13 +12959,14 @@ button.lt-btn.danger {
   }
 
   function uninstallBlackBoxHooks() {
+    reloadTrace.reset();
     stopBlackBoxStreamSession("disabled", { silentUi: true });
     if (!bbEngine.installed) {
       bbEngine.phase = "disabled";
       return;
     }
-    const ctx = getSTContext();
-    const es = ctx?.eventSource;
+    const es = bbEngine.source;
+    bbEngine.source = null;
     if (es) {
       const removeFn = es.removeListener || es.off;
       if (typeof removeFn === "function") {
@@ -13032,6 +13069,8 @@ button.lt-btn.danger {
     const chk = root.querySelector(".lt-bb-chk");
     const badge = root.querySelector(".lt-bb-badge");
     const status = root.querySelector(".lt-bb-status");
+    const reloadArea = root.querySelector(".lt-bb-reloads");
+    const reloads = reloadTrace.records();
     const crashArea = root.querySelector(".lt-bb-crash-area");
     const riskArea = root.querySelector(".lt-bb-risk-area");
 
@@ -13040,6 +13079,9 @@ button.lt-btn.danger {
       if (state.recoveredCrash) {
         badge.textContent = "有中断记录";
         badge.className = notableInterruption(state.recoveredCrash) ? "lt-badge-pill warn" : "lt-badge-pill";
+      } else if (reloads.length) {
+        badge.textContent = "重载线索 " + reloads.length;
+        badge.className = "lt-badge-pill";
       } else if (bbEngine.streaming) {
         badge.textContent = bbEngine.tailTimer !== null ? "收尾采集中" : "生成采集中";
         badge.className = "lt-badge-pill on";
@@ -13063,11 +13105,17 @@ button.lt-btn.danger {
         const costHint = pm ? `${typeof pm.startScanMs === "number" ? ` · 启动扫描 ${fmtShort(pm.startScanMs)}` : ""} · 探针心跳 ${pm.pulseFlushes}次/${fmtShort(pm.pulseFlushTotalMs)}` : "";
         status.textContent = `已待命（无活动采样）· 上次监测(${h.endedReason}) ${fmtShort(h.durationMs)}/${h.tokenCount}块 · 冻结 ${fmtShort(h.maxFrameGapMs)}${h.heapPeakMB !== null ? ` · 峰堆 ${h.heapPeakMB}MB` : ""}${costHint}`;
       } else {
-        status.textContent = "已待命（当前零 RAF / 零心跳 / 零 DOM 监听；生成开始或收到流式块后启动 1.5s 轻量心跳）";
+        status.textContent = "已待命 · 监听发送和聊天加载，生成开始或收到流式块后每 1.5 秒记录一次";
       }
     }
 
-    if (status && bbEngine.storageFailed) status.textContent += " · 本机写入失败，重启后记录可能缺失";
+    if (status && (bbEngine.storageFailed || reloadTrace.failed())) status.textContent += " · 本机存储更新失败，重启后记录可能不同";
+    if (reloadArea) {
+      reloadArea.hidden = !reloads.length;
+      if (reloads.length) {
+        reloadArea.querySelector(".lt-bb-reload-summary").textContent = "最近 " + reloads.length + " 条 · " + reloadSummary(reloads[0]);
+      }
+    }
     if (crashArea) {
       const c = state.recoveredCrash;
       if (!c) {
@@ -15643,7 +15691,7 @@ button.lt-btn.danger {
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
-                <label class="lt-switch-label" title="独立诊断，记录生成期卡顿与 iframe 活动。导出前请检查角色名等信息。">
+                <label class="lt-switch-label" title="独立诊断，记录发送后的同聊重载、生成期卡顿与 iframe 活动。导出前请检查角色名等信息。">
                   <input type="checkbox" class="lt-bb-chk" ${state.blackboxEnabled ? "checked" : ""}>
                   <span>🛫 流式崩溃监测（黑匣子）</span>
                 </label>
@@ -15652,8 +15700,16 @@ button.lt-btn.danger {
               <div class="lt-row">
                 <button type="button" class="lt-btn lt-bb-precheck" style="flex:1;" title="立即扫描当前角色卡/预设/全局正则与流式渲染开关，提前排查崩溃隐患">体检当前流式崩溃风险</button>
               </div>
-              <div class="lt-sub-status">勾选后覆盖生成和结束后 5 秒。手动关闭也可能留下中断记录。仅在有前台异常线索且收到过分块时提示。分享前可删去角色名、聊天名和报错详情。</div>
+              <div class="lt-sub-status">点击发送即开始排查同一聊天重载，生成结束后继续观察 5 秒。重载线索单独保留最近 5 条。手动关闭也可能留下中断记录，分享中断记录前请检查名称和报错详情。</div>
               <div class="lt-sub-status lt-bb-status">关闭状态</div>
+              <div class="lt-bb-reloads" hidden>
+                <div class="lt-sub-status lt-bb-reload-summary"></div>
+                <div class="lt-sub-status">同一页面内的线索，可能包含手动刷新或虚拟化重绘。未判定为闪退。</div>
+                <div class="lt-row">
+                  <button type="button" class="lt-btn lt-bb-copy-reloads">复制重载记录</button>
+                  <button type="button" class="lt-btn lt-bb-clear-reloads">清除重载记录</button>
+                </div>
+              </div>
               <div class="lt-bb-crash-area"></div>
               <div class="lt-bb-risk-area"></div>
             </div>
@@ -16238,6 +16294,19 @@ button.lt-btn.danger {
         setBlackBoxEnabled(bbChk.checked);
       });
     }
+
+    root.querySelector(".lt-bb-clear-reloads")?.addEventListener("click", () => reloadTrace.clear());
+    root.querySelector(".lt-bb-copy-reloads")?.addEventListener("click", async e => {
+      const btn = e.currentTarget;
+      const text = reloadReport(reloadTrace.records());
+      try {
+        await copyTextSafe(text);
+        btn.textContent = "已复制 ✔";
+      } catch {
+        btn.textContent = "复制失败，请重试";
+      }
+      WIN.setTimeout(() => { if (btn.isConnected) btn.textContent = "复制重载记录"; }, 1400);
+    });
 
     root.querySelector(".lt-bb-precheck")?.addEventListener("click", async () => {
       const ctx = getSTContext();
@@ -17268,6 +17337,7 @@ button.lt-btn.danger {
       getRegexTrippedAlerts: () => blackholeRadar.getRegexTrippedAlerts(),
       setBlackholeReportForTest: (rep) => { state.blackholeReport = rep; state.blackholeRadarVisible = Boolean(rep); },
       getRecoveredCrash: () => state.recoveredCrash,
+      getChatReloads: () => reloadTrace.records().slice(),
       getLastGenHealth: () => state.lastGenHealth,
       getShieldRules: () => state.shieldRules.slice(),
     },
