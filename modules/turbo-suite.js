@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.56)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.57)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -231,7 +231,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.56";
+  const VERSION = "1.4.57";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -8127,8 +8127,8 @@ button.lt-btn.danger {
 
 .lt-tabs {
   flex: none;
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.15fr) minmax(0, 1.12fr) auto;
+  display: flex;
+  align-items: stretch;
   gap: 5px;
   padding: 6px 10px;
   background: color-mix(in srgb, var(--SmartThemeEmColor) 4%, rgba(127, 127, 127, .08));
@@ -8138,24 +8138,26 @@ button.lt-btn.danger {
   appearance: none;
   border: 1px solid transparent;
   border-radius: 8px;
-  padding: 5px 5px;
+  padding: 5px 6px;
   background: rgba(127, 127, 127, .16);
   color: inherit;
   font: inherit;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  flex: 1 1 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 4px;
   white-space: nowrap;
   min-width: 0;
   transition: background .15s, color .15s;
 }
 
 .lt-tab-btn[data-tab="tle"] {
-  padding: 5px 8px;
+  flex: 0 0 auto;
+  padding: 5px 10px;
 }
 
 .lt-tab-btn:hover {
@@ -8169,12 +8171,13 @@ button.lt-btn.danger {
 }
 
 .lt-tab-count {
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.1;
   padding: 1px 5px;
   border-radius: 999px;
   background: rgba(127, 127, 127, .26);
   font-weight: 700;
+  flex: none;
 }
 
 .lt-tab-btn.active .lt-tab-count {
@@ -15912,18 +15915,18 @@ button.lt-btn.danger {
 
         <div class="lt-tabs" role="tablist">
           <button type="button" class="lt-tab-btn" data-tab="boost" role="tab">
-            <span>⚡ 性能优化</span>
+            <span>性能优化</span>
             <span class="lt-tab-count lt-tab-count-boost">0/12</span>
           </button>
           <button type="button" class="lt-tab-btn" data-tab="bench" role="tab">
-            <span>🔍 测速检测</span>
+            <span>测速检测</span>
             <span class="lt-tab-count lt-tab-count-bench" style="display:none;">0</span>
           </button>
           <button type="button" class="lt-tab-btn" data-tab="tools" role="tab">
-            <span>🧰 整理显示</span>
+            <span>整理显示</span>
           </button>
           <button type="button" class="lt-tab-btn" data-tab="tle" role="tab" title="TLE 专项诊断与全站监听">
-            <span>🧩 TLE</span>
+            <span>TLE</span>
             <span class="lt-tab-count lt-tab-count-tle" style="display:none;"></span>
           </button>
         </div>
