@@ -1,8 +1,8 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.51)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.52)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
-import { createMobileGuard, mobileMarkup, mobileBoostMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
+import { createMobileGuard, mobileMarkup, mobileBoostMarkup, mobileBoostCoreMarkup, mobileFoldMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
 import { createRenderBudget } from "./render-budget.js";
 import { bindRollButler, rollMarkup } from "./swipe-manager.js";
 import { createRegexPanelLite } from "./regex-panel-lite.js";
@@ -207,7 +207,7 @@ export function listenerIndexForScan(build) {
   return () => (index ??= build());
 }
 
-export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -230,7 +230,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.51";
+  const VERSION = "1.4.52";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -360,7 +360,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const initWiPref = loadJsonPref(STORAGE_KEY_WI, { enabled: false, ttlSec: 300 });
   const initVListPref = loadJsonPref(STORAGE_KEY_VLIST, { enabled: false, overscan: 6 });
   const initPresetPref = loadJsonPref(STORAGE_KEY_PRESET, { enabled: false });
-  const initTabPref = loadJsonPref(STORAGE_KEY_TAB, { tab: "bench" });
+  const initTabPref = loadJsonPref(STORAGE_KEY_TAB, { tab: "boost" });
   const initBbPref = loadJsonPref(STORAGE_KEY_BB_PREF, { enabled: false });
   const initShieldPref = loadJsonPref(STORAGE_KEY_SHIELD, { rules: [] });
 
@@ -371,7 +371,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     mode: "once",
     minFloors: 0,
 
-    activeTab: ["bench", "boost", "tle"].includes(initTabPref.tab) ? initTabPref.tab : "bench",
+    activeTab: ["boost", "bench", "tools", "tle"].includes(initTabPref.tab) ? initTabPref.tab : "boost",
     minimized: false,
     posX: null,
     posY: null,
@@ -8081,7 +8081,7 @@ button.lt-btn.danger {
 .lt-tabs {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.15fr) minmax(0, 1.12fr) auto;
   gap: 5px;
   padding: 6px 10px;
   background: color-mix(in srgb, var(--SmartThemeEmColor) 4%, rgba(127, 127, 127, .08));
@@ -8091,20 +8091,24 @@ button.lt-btn.danger {
   appearance: none;
   border: 1px solid transparent;
   border-radius: 8px;
-  padding: 5px 6px;
+  padding: 5px 5px;
   background: rgba(127, 127, 127, .16);
   color: inherit;
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   white-space: nowrap;
   min-width: 0;
   transition: background .15s, color .15s;
+}
+
+.lt-tab-btn[data-tab="tle"] {
+  padding: 5px 8px;
 }
 
 .lt-tab-btn:hover {
@@ -13062,7 +13066,7 @@ button.lt-btn.danger {
 
   function updateBlackBoxUi() {
     const panel = DOC.getElementById(PANEL_ID);
-    if (!paneVisible(panel, "bench")) return;
+    if (!panel || state.minimized || panel.style?.display === "none") return;
     const root = panel?.__tiRoot;
     if (!root) return;
 
@@ -13999,6 +14003,43 @@ button.lt-btn.danger {
     resultsEl.innerHTML = blocks.join("");
   }
 
+  function updateChatMediaGuardUi() {
+    const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "boost")) return;
+    const root = panel?.__tiRoot;
+    if (!root || !chatMediaGuard) return;
+    const snap = chatMediaGuard.getUiSnapshot?.();
+    if (!snap) return;
+    const audioChk = root.querySelector(".lt-cmg-audio-chk");
+    const animChk = root.querySelector(".lt-cmg-anim-chk");
+    const badge = root.querySelector(".lt-cmg-badge");
+    const status = root.querySelector(".lt-cmg-status");
+    if (audioChk) audioChk.checked = Boolean(snap.prefs.blockCardAudio);
+    if (animChk) animChk.checked = Boolean(snap.prefs.freezeCardAnimations);
+    const onCount = (snap.prefs.blockCardAudio ? 1 : 0) + (snap.prefs.freezeCardAnimations ? 1 : 0);
+    if (badge) {
+      badge.textContent = onCount > 0 ? `已开启 ${onCount}/2` : "未开启";
+      badge.classList.toggle("on", onCount > 0);
+    }
+    if (status) {
+      if (onCount === 0) {
+        status.textContent = "关闭状态（原卡音频与动效全部正常加载播放）";
+      } else {
+        const parts = [];
+        if (snap.prefs.blockCardAudio) {
+          parts.push(`音频屏蔽中（已拦截 ${snap.stats.blockedAudioCount} 处）`);
+        }
+        if (snap.prefs.freezeCardAnimations) {
+          parts.push(`无限动画已冻结（已暂停 ${snap.stats.frozenAnimationCount} 个）`);
+        }
+        if (snap.stats.guardedFrameCount > 0) {
+          parts.push(`覆盖同源卡片框架 ${snap.stats.guardedFrameCount} 个`);
+        }
+        status.textContent = parts.join(" · ");
+      }
+    }
+  }
+
   function updateLibraryBoostUi() {
     const panel = DOC.getElementById(PANEL_ID);
     if (!paneVisible(panel, "boost")) return;
@@ -14380,7 +14421,7 @@ button.lt-btn.danger {
   }
 
   function paneVisible(panel, tab) {
-    return panel && !state.minimized && panel.style.display !== "none" && state.activeTab === tab;
+    return panel && !state.minimized && panel.style?.display !== "none" && state.activeTab === tab;
   }
 
   function renderPanelData() {
@@ -14401,7 +14442,13 @@ button.lt-btn.danger {
       updateUiBoostUi();
       updateEditorPerfUi();
       updateLibraryBoostUi();
+      updateChatMediaGuardUi();
       updateFrontendBoostsUi();
+      return;
+    }
+    if (state.activeTab === "tools") {
+      renderBudget.refresh();
+      renderScriptButlerUi();
       updateExtCleanerUi();
       return;
     }
@@ -14611,8 +14658,8 @@ button.lt-btn.danger {
   }
 
   function setActiveTab(tabName, savePref = true) {
-    const valid = ["bench", "boost", "tle"].includes(tabName) ? tabName : "bench";
-    if (valid !== "boost") resetRoll?.();
+    const valid = ["boost", "bench", "tools", "tle"].includes(tabName) ? tabName : "boost";
+    if (valid !== "tools") resetRoll?.();
     state.activeTab = valid;
     if (savePref) saveJsonPref(STORAGE_KEY_TAB, { tab: valid });
 
@@ -14630,7 +14677,7 @@ button.lt-btn.danger {
     });
 
     const actions = root.querySelector(".lt-actions");
-    if (actions) actions.style.display = valid === "tle" ? "none" : "";
+    if (actions) actions.style.display = valid === "bench" ? "" : "none";
     if (valid === "tle") loadTleLab(root.querySelector(".lt-lab"));
     renderPanelData();
     syncRunButtons();
@@ -15304,9 +15351,12 @@ button.lt-btn.danger {
     if (fbp && (fbp.avatarTemplateHints || fbp.saveQueue || fbp.parallelBackgrounds || fbp.mvuPreload || fbp.sortableLeakCleanup)) {
       enabledNames.push("前端协同加速");
     }
+    const hasCmg = Boolean(chatMediaGuard);
+    if (chatMediaGuard?.prefs?.blockCardAudio) enabledNames.push("禁角色卡音乐");
+    if (chatMediaGuard?.prefs?.freezeCardAnimations) enabledNames.push("冻结消息无限动画");
     const extra = renderBudget.summary();
     enabledNames.push(...extra.names);
-    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0);
+    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 2 : 0);
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
@@ -15328,6 +15378,8 @@ button.lt-btn.danger {
       parallelBackgrounds: Boolean(frontendBoosts?.prefs?.parallelBackgrounds),
       mvuPreload: Boolean(frontendBoosts?.prefs?.mvuPreload),
       sortableLeakCleanup: Boolean(frontendBoosts?.prefs?.sortableLeakCleanup),
+      blockCardAudio: Boolean(chatMediaGuard?.prefs?.blockCardAudio),
+      freezeCardAnimations: Boolean(chatMediaGuard?.prefs?.freezeCardAnimations),
       autoCleanDisabledExtensions: Boolean(extCleaner?.prefs?.autoCleanOnBoot),
       charPreflightAutoWarn: Boolean(charPreflight?.prefs?.autoWarnOnSwitch),
       records: state.records.length,
@@ -15619,183 +15671,53 @@ button.lt-btn.danger {
         </div>
 
         <div class="lt-tabs" role="tablist">
-          <button type="button" class="lt-tab-btn" data-tab="bench" role="tab">
-            <span>⏱️ 测速诊断</span>
-            <span class="lt-tab-count lt-tab-count-bench" style="display:none;">0</span>
-          </button>
           <button type="button" class="lt-tab-btn" data-tab="boost" role="tab">
             <span>⚡ 性能优化</span>
             <span class="lt-tab-count lt-tab-count-boost">0/12</span>
           </button>
-          <button type="button" class="lt-tab-btn" data-tab="tle" role="tab">
-            <span>🧩 TLE 专属</span>
+          <button type="button" class="lt-tab-btn" data-tab="bench" role="tab">
+            <span>🔍 测速检测</span>
+            <span class="lt-tab-count lt-tab-count-bench" style="display:none;">0</span>
+          </button>
+          <button type="button" class="lt-tab-btn" data-tab="tools" role="tab">
+            <span>🧰 整理显示</span>
+          </button>
+          <button type="button" class="lt-tab-btn" data-tab="tle" role="tab" title="TLE 专项诊断与全站监听">
+            <span>🧩 TLE</span>
             <span class="lt-tab-count lt-tab-count-tle" style="display:none;"></span>
           </button>
         </div>
 
         <div class="lt-body">
-          <!-- ═══ 标签页 1：测速诊断 ═══ -->
-          <div class="lt-tab-pane" data-pane="bench">
-            ${mobileMarkup}
-            <span class="lt-section-label">聊天与预设测速</span>
-            <div class="lt-run-control">
-              <div class="lt-run-info">
-                <span class="lt-run-title">
-                  <span class="lt-state-dot ${state.statusTone}"></span>
-                  计时与监听器归因
-                </span>
-                <span class="lt-run-status">${esc(state.statusText)}</span>
-              </div>
-              <button class="lt-btn primary lt-run-toggle" type="button">▶ 测一次</button>
-            </div>
-
-            <div class="lt-box">
-              <div class="lt-seg">
-                <button type="button" class="lt-seg-btn active" data-mode="once">单次打开</button>
-                <button type="button" class="lt-seg-btn" data-mode="roundtrip">开关回合(开+关)</button>
-                <button type="button" class="lt-seg-btn" data-mode="continuous">连续测速</button>
-                <button type="button" class="lt-seg-btn" data-mode="preset">🎛️ 预设切换</button>
-              </div>
-              <div class="lt-row">
-                <input class="lt-input lt-run-note" type="text" placeholder="可选备注（留空直接按 #1 #2 递增编号）" style="flex:1;" />
-              </div>
-              <div class="lt-row">
-                <label class="lt-switch-label" title="额外同步 DOM/布局探针与可用时浏览器 JS 自采样；会产生额外开销，仅用于归因复测">
-                  <input type="checkbox" class="lt-deep-chk" ${forensic.deep ? "checked" : ""}>
-                  <span>深度归因（复测专用）</span>
-                </label>
-              </div>
-              <div class="lt-sub-status">勾选后同时激活三路内部分析器：A.聊天加载(IDB/JSON/消息DOM/图片) · B.Virtualizer内部埋点(纯计时零改算法) · C.浏览器渲染(Reflow/Style/Paint/CPU)；测完自动撤销全部探针。</div>
-              <div class="lt-row">
-                <span class="lt-section-label">过滤短聊天门槛</span>
-                <select class="lt-floor-select" style="flex:1;max-width:210px;">
-                  <option value="0">仅忽略关闭聊天 / 0楼</option>
-                  <option value="50">仅记录 ≥ 50 楼聊天</option>
-                  <option value="200">仅记录 ≥ 200 楼聊天</option>
-                  <option value="500">仅记录 ≥ 500 楼聊天</option>
-                  <option value="1000">仅记录 ≥ 1000 楼聊天</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="lt-box">
-              <div class="lt-row">
-                <button type="button" class="lt-btn primary lt-preset-bench-btn" style="flex:1;" title="立即进入「预设切换」测速模式（对照加速前后表现）">▶ 测一次预设切换</button>
-                <button type="button" class="lt-btn lt-preset-copy" title="复制最近一次对话补全预设切换的耗时与 Sortable 诊断">复制诊断</button>
-              </div>
-              <div class="lt-row">
-                <button type="button" class="lt-btn lt-editor-inspect-btn" style="padding:2px 8px;font-size:12px;" title="只读检查当前挂载在聊天底栏 #send_textarea 上的 jQuery input/paste 监听器，排查粘贴卡顿是否来自第三方输入监听">查底栏粘贴监听</button>
-              </div>
-              <div class="lt-editor-inspect-out" style="display:none;margin-top:4px;"></div>
-            </div>
-
-            <div class="lt-box lt-boost-box">
-              <div class="lt-row">
-                <label class="lt-switch-label" title="独立诊断，记录发送后的同聊重载、生成期卡顿与 iframe 活动。导出前请检查角色名等信息。">
-                  <input type="checkbox" class="lt-bb-chk" ${state.blackboxEnabled ? "checked" : ""}>
-                  <span>🛫 流式崩溃监测（黑匣子）</span>
-                </label>
-                <span class="lt-badge-pill lt-bb-badge ${state.blackboxEnabled ? "on" : ""}">${state.blackboxEnabled ? "监测中" : "未开启"}</span>
-              </div>
-              <div class="lt-row">
-                <button type="button" class="lt-btn lt-bb-precheck" style="flex:1;" title="立即扫描当前角色卡/预设/全局正则与流式渲染开关，提前排查崩溃隐患">体检当前流式崩溃风险</button>
-              </div>
-              <div class="lt-sub-status">点击发送即开始排查同一聊天重载，生成结束后继续观察 5 秒。重载线索单独保留最近 5 条。手动关闭也可能留下中断记录，分享中断记录前请检查名称和报错详情。</div>
-              <div class="lt-sub-status lt-bb-status">关闭状态</div>
-              <div class="lt-bb-reloads" hidden>
-                <div class="lt-sub-status lt-bb-reload-summary"></div>
-                <div class="lt-sub-status">同一页面内的线索，可能包含手动刷新或虚拟化重绘。未判定为闪退。</div>
-                <div class="lt-row">
-                  <button type="button" class="lt-btn lt-bb-copy-reloads">复制重载记录</button>
-                  <button type="button" class="lt-btn lt-bb-clear-reloads">清除重载记录</button>
-                </div>
-              </div>
-              <div class="lt-bb-crash-area"></div>
-              <div class="lt-bb-risk-area"></div>
-            </div>
-            ${charPreflight ? `
-            <div class="lt-box lt-boost-box">
-              <div class="lt-row">
-                <label class="lt-switch-label" title="切换角色时检查模板和脚本源码。发现需优先排查的线索时弹窗，不修改或熔断正则。">
-                  <input type="checkbox" class="lt-charpf-auto-chk">
-                  <span>🔎 切换角色时自动静态体检</span>
-                </label>
-                <span class="lt-badge-pill lt-charpf-badge">未开启</span>
-              </div>
-              <div class="lt-row">
-                <button type="button" class="lt-btn primary lt-charpf-scan-btn" style="flex:1;" title="立即只读扫描当前打开角色卡自带的正则替换 HTML/JS 与角色脚本风险">🔎 立即体检当前角色卡</button>
-              </div>
-              <div class="lt-sub-status lt-charpf-status">关闭状态</div>
-            </div>` : ""}
-
-            <div class="lt-box lt-blackhole-box">
-              <div class="lt-row">
-                <span class="lt-section-label">🕳️ 脚本与正则性能黑洞雷达</span>
-                <button type="button" class="lt-btn primary lt-bh-scan-btn" style="padding:2px 8px;font-size:12px;">扫描当前脚本包</button>
-                <button type="button" class="lt-btn lt-bh-copy-btn" style="padding:2px 8px;font-size:12px;" title="复制完整体检报告，可直接发给 AI 帮你分析哪些脚本在拖慢速度">复制清单</button>
-              </div>
-              <div class="lt-row">
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="仅在手动点「扫描当前脚本包」时按纯文本拉取外链脚本（如柏柏小手机 cdn.jsdelivr.net）源码做静态分析，绝不执行任何代码；离线或跨域受限会自动退回黑盒提示">
-                  <input type="checkbox" class="lt-bh-remote-chk" ${state.bhResolveRemote ? "checked" : ""}>
-                  <span>🌐 穿透拉取外链脚本源码复核（纯文本静态扫 · 抓远程加载器）</span>
-                </label>
-              </div>
-              <div class="lt-sub-status lt-bh-status">纯只读体检，绝不自动关脚本。看不懂专业词？扫完点「复制清单」直接发给 AI，让 AI 帮你挑出真正拖慢速度的脚本。</div>
-              <div class="lt-bh-alerts"></div>
-            </div>
-
-            <div class="lt-box lt-butler-box">
-              <div class="lt-row">
-                <span class="lt-section-label">🧹 酒馆助手脚本执事（自动分类与收纳）</span>
-                <button type="button" class="lt-btn primary lt-butler-scan-btn" style="padding:2px 8px;font-size:12px;">生成整理建议</button>
-                <button type="button" class="lt-btn lt-butler-copy-btn" style="padding:2px 8px;font-size:12px;" title="复制完整整理建议报告">复制建议</button>
-              </div>
-              <div class="lt-row" style="gap:10px;">
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="不拆散你在酒馆助手里已经建好的文件夹">
-                  <input type="checkbox" class="lt-butler-top-chk" ${state.butlerOnlyTopLevel ? "checked" : ""}>
-                  <span>仅整理顶层散落脚本</span>
-                </label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="将关闭态普通脚本归入「已停用归档」；文件夹本身保持开启，方便日后单点启用">
-                  <input type="checkbox" class="lt-butler-disabled-chk" ${state.butlerGroupDisabled ? "checked" : ""}>
-                  <span>已停用脚本单独归档</span>
-                </label>
-              </div>
-              <div class="lt-row">
-                <button type="button" class="lt-btn lt-butler-apply-btn" style="padding:2px 8px;font-size:12px;" disabled title="仅在酒馆助手全局脚本中新建文件夹并移动脚本；绝不删改或切换任何脚本开关">✨ 一键整理全局脚本</button>
-                <button type="button" class="lt-btn lt-butler-undo-btn" style="padding:2px 8px;font-size:12px;" disabled title="还原上次一键整理前的文件夹结构">↩ 撤销上次整理</button>
-                <button type="button" class="lt-btn lt-butler-export-btn" style="padding:2px 8px;font-size:12px;" title="导出全局脚本树 JSON 备份文件">💾 导出备份</button>
-              </div>
-              <div class="lt-sub-status lt-butler-status">复用黑洞雷达识别脚本类别、重复/旧版共存、功能撞车与性能高危；默认只整理全局散落脚本，预设/角色卡仅出建议，写入前自动保留撤销快照。</div>
-              <div class="lt-butler-results"></div>
-            </div>
-
-            <div class="lt-shield-bar lt-box"></div>
-            <div class="lt-summary-box" style="display:none;"></div>
-
-            <div class="lt-diff-box"></div>
-
-            <div class="lt-row lt-rec-header">
-              <span class="lt-section-label lt-rec-count">测速记录 (0)</span>
-              <span style="font-size:12px;opacity:.75;">按 #1 #2 递增 · 单条右上复制</span>
-            </div>
-            <div class="lt-list"></div>
-          </div>
-
-          <!-- ═══ 标签页 2：性能优化 ═══ -->
+          <!-- ═══ 标签页 1：性能优化（仅保留直接提速项，按常用程度从上到下排列） ═══ -->
           <div class="lt-tab-pane" data-pane="boost">
             <div class="lt-info-tip">
-              在这里设置显示和性能选项。开关前后对照请到「测速诊断」。
-            </div>
-            ${mobileBoostMarkup}
-            <div class="lt-box lt-boost-box">
-              <label class="lt-switch-label">
-                <input type="checkbox" class="lt-lite-chk">
-                <span>局部正则列表轻量化</span>
-              </label>
-              <div class="lt-sub-status">局部正则达到 100 行时，在隐藏的列表中临时移开按钮区。保留分组和正则执行。请先关闭独立轻量版及对照脚本。</div>
-              <div class="lt-sub-status lt-lite-status"></div>
+              所有优化均纯前端运行、零修改酒馆核心。开关前后对比请切到「🔍 测速检测」。
             </div>
             <div class="lt-info-tip lt-overlap-banner" style="display:none;"></div>
+
+            ${mobileBoostCoreMarkup}
+
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <label class="lt-switch-label" title="参考 TauriTavern 有界投影：展开大量历史楼层时仅挂载视口附近楼层与末楼，离屏楼层休眠在内存中">
+                  <input type="checkbox" class="lt-vlist-chk" ${state.vListEnabled ? "checked" : ""}>
+                  <span>🧬 长聊天滑动提速 · DOM 虚拟化</span>
+                </label>
+                <span class="lt-badge-pill lt-vlist-badge ${state.vListEnabled ? "on" : ""}">${state.vListEnabled ? "运行中" : "未开启"}</span>
+              </div>
+              <div class="lt-row">
+                <select class="lt-vlist-overscan" style="flex:1" title="设置视口上下额外预留挂载的缓冲楼层数">
+                  <option value="3">缓冲窗口：紧凑（上下各 3 楼）</option>
+                  <option value="6">缓冲窗口：均衡（上下各 6 楼 · 推荐）</option>
+                  <option value="10">缓冲窗口：宽松（上下各 10 楼）</option>
+                </select>
+                <button type="button" class="lt-btn lt-vlist-refresh" title="刷新当前虚拟化节点统计">刷新统计</button>
+              </div>
+              <div class="lt-sub-status lt-vlist-status">关闭状态</div>
+            </div>
+
+            ${renderBudget.markupFor(["smartPage"])}
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
@@ -15837,21 +15759,36 @@ button.lt-btn.danger {
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
-                <label class="lt-switch-label" title="参考 TauriTavern 有界投影：展开大量历史楼层时仅挂载视口附近楼层与末楼，离屏楼层休眠在内存中">
-                  <input type="checkbox" class="lt-vlist-chk" ${state.vListEnabled ? "checked" : ""}>
-                  <span>🧬 长聊天滑动提速 · DOM 虚拟化</span>
+                <label class="lt-switch-label" title="针对深度归因揪出的三大隐藏瓶颈：人设抽屉隐藏高清图懒加载(省20MB+) + 最近聊天微任务缓存(省700ms关聊) + 背景墙渲染隔离">
+                  <input type="checkbox" class="lt-uiboost-chk">
+                  <span>🖼️ 界面与切聊流畅优化 · 懒加载/近聊缓存/背景隔离</span>
                 </label>
-                <span class="lt-badge-pill lt-vlist-badge ${state.vListEnabled ? "on" : ""}">${state.vListEnabled ? "运行中" : "未开启"}</span>
+                <span class="lt-badge-pill lt-uiboost-badge">未开启</span>
+              </div>
+              <div class="lt-row" style="gap:8px;">
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-persona"><span>人设头像懒加载</span></label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-recent"><span>最近聊天缓存</span></label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-bg"><span>背景墙渲染隔离</span></label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-bgdefer"><span>背景切换延迟</span></label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-stylededup"><span>楼层重复样式去重</span></label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-regexdefer"><span>正则抽屉延迟</span></label>
               </div>
               <div class="lt-row">
-                <select class="lt-vlist-overscan" style="flex:1" title="设置视口上下额外预留挂载的缓冲楼层数">
-                  <option value="3">缓冲窗口：紧凑（上下各 3 楼）</option>
-                  <option value="6">缓冲窗口：均衡（上下各 6 楼 · 推荐）</option>
-                  <option value="10">缓冲窗口：宽松（上下各 10 楼）</option>
-                </select>
-                <button type="button" class="lt-btn lt-vlist-refresh" title="刷新当前虚拟化节点统计">刷新统计</button>
+                <button type="button" class="lt-btn lt-ub-clear-recent" style="flex:1;">清空最近聊天缓存</button>
+                <button type="button" class="lt-btn lt-ub-restore-imgs">恢复人设图</button>
               </div>
-              <div class="lt-sub-status lt-vlist-status">关闭状态</div>
+              <div class="lt-sub-status lt-uiboost-status">关闭状态</div>
+            </div>
+
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <label class="lt-switch-label" title="1) 聊天底栏(#send_textarea)与楼层编辑框(.edit_textarea) ≥4,000字：保留自动换行，关闭拼检并锁死高度防回流，发完即还原；2) 正则/脚本/大弹窗代码框 ≥16KB：禁折行/拼检/自动伸缩">
+                  <input type="checkbox" class="lt-editor-chk">
+                  <span>📝 大文本与粘贴防卡顿 · 4千字保换行/≥32KB极速防冻</span>
+                </label>
+                <span class="lt-badge-pill lt-editor-badge">未开启</span>
+              </div>
+              <div class="lt-sub-status lt-editor-status">关闭状态</div>
             </div>
 
             <div class="lt-box lt-boost-box">
@@ -15867,6 +15804,8 @@ button.lt-btn.danger {
               </div>
               <div class="lt-sub-status lt-preset-status">关闭状态</div>
             </div>
+
+            ${renderBudget.markupFor(["presetQueue"])}
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
@@ -15917,37 +15856,12 @@ button.lt-btn.danger {
             </div>
 
             <div class="lt-box lt-boost-box">
-              <div class="lt-row">
-                <label class="lt-switch-label" title="针对深度归因揪出的三大隐藏瓶颈：人设抽屉隐藏高清图懒加载(省20MB+) + 最近聊天微任务缓存(省700ms关聊) + 背景墙渲染隔离">
-                  <input type="checkbox" class="lt-uiboost-chk">
-                  <span>🖼️ 界面与切聊流畅优化 · 懒加载/近聊缓存/背景隔离</span>
-                </label>
-                <span class="lt-badge-pill lt-uiboost-badge">未开启</span>
-              </div>
-              <div class="lt-row" style="gap:8px;">
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-persona"><span>人设头像懒加载</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-recent"><span>最近聊天缓存</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-bg"><span>背景墙渲染隔离</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-bgdefer"><span>背景切换延迟</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-stylededup"><span>楼层重复样式去重</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-regexdefer"><span>正则抽屉延迟</span></label>
-              </div>
-              <div class="lt-row">
-                <button type="button" class="lt-btn lt-ub-clear-recent" style="flex:1;">清空最近聊天缓存</button>
-                <button type="button" class="lt-btn lt-ub-restore-imgs">恢复人设图</button>
-              </div>
-              <div class="lt-sub-status lt-uiboost-status">关闭状态</div>
-            </div>
-
-            <div class="lt-box lt-boost-box">
-              <div class="lt-row">
-                <label class="lt-switch-label" title="1) 聊天底栏(#send_textarea)与楼层编辑框(.edit_textarea) ≥4,000字：保留自动换行，关闭拼检并锁死高度防回流，发完即还原；2) 正则/脚本/大弹窗代码框 ≥16KB：禁折行/拼检/自动伸缩">
-                  <input type="checkbox" class="lt-editor-chk">
-                  <span>📝 大文本与粘贴防卡顿 · 4千字保换行/≥32KB极速防冻</span>
-                </label>
-                <span class="lt-badge-pill lt-editor-badge">未开启</span>
-              </div>
-              <div class="lt-sub-status lt-editor-status">关闭状态</div>
+              <label class="lt-switch-label">
+                <input type="checkbox" class="lt-lite-chk">
+                <span>📋 局部正则列表轻量化</span>
+              </label>
+              <div class="lt-sub-status">局部正则达到 100 行时，在隐藏的列表中临时移开按钮区。保留分组和正则执行。请先关闭独立轻量版及对照脚本。</div>
+              <div class="lt-sub-status lt-lite-status"></div>
             </div>
 
             <div class="lt-box lt-boost-box">
@@ -15968,9 +15882,28 @@ button.lt-btn.danger {
               <div class="lt-sub-status lt-lib-status">关闭状态（不改动原生分页、搜索、排序与编辑行为）</div>
             </div>
 
+            ${chatMediaGuard ? `
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
-                <span class="lt-section-label">✨ 前端网络与模板协同加速（默认关闭 · 零改酒馆核心）</span>
+                <span class="lt-section-label">🎭 重卡音画降负（可选 · 默认关闭）</span>
+                <span class="lt-badge-pill lt-cmg-badge">未开启</span>
+              </div>
+              <label class="lt-switch-label" title="彻底拦截聊天正文与同源内嵌卡片中的音频加载与播放（含 <audio>、new Audio 与 AudioContext），节省网络与解码内存，不改动卡数据">
+                <input type="checkbox" class="lt-cmg-audio-chk">
+                <span>🔇 禁止角色卡音乐加载与发声（彻底禁音与拉流）</span>
+              </label>
+              <div class="lt-sub-status">受限说明：开启后将彻底阻止角色卡正文与同源内嵌卡片内的 BGM、剧情音效、卡内自带语音/播放器加载与出声（点播放也无声；酒馆自带消息提示音不受影响，纯跨域外链网页弹窗受浏览器隔离限制）。若需要听卡内音乐或音效，请勿开启此项。</div>
+              <label class="lt-switch-label" title="暂停当前屏幕及历史消息（含同源内嵌卡片）里正在无限循环的 CSS @keyframes 动画，不影响一次性淡入动画">
+                <input type="checkbox" class="lt-cmg-anim-chk">
+                <span>🧊 冻结消息内无限循环动画（含当前屏装饰动效）</span>
+              </label>
+              <div class="lt-sub-status">受限说明：开启后当前楼与历史楼中的飘雪、霓虹发光、闪烁边框等无限循环 CSS 动画会静止，同样使用无限动画的状态栏 loading 转圈、呼吸指示灯也会定格；不影响一次性淡入动效，JS Canvas 特效与跨域外链页面不受影响。</div>
+              <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频与动效全部正常加载播放）</div>
+            </div>` : ""}
+
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <span class="lt-section-label">✨ 进阶：前端网络与模板协同加速</span>
                 <span class="lt-badge-pill lt-fb-badge">未开启</span>
               </div>
               <div class="lt-row" style="gap:8px;">
@@ -16001,6 +15934,163 @@ button.lt-btn.danger {
               </div>
               <div class="lt-sub-status lt-fb-status">关闭状态</div>
             </div>
+          </div>
+
+          <!-- ═══ 标签页 2：测速检测（所有测速、雷达体检、预警、黑匣子与静默排障集中在此） ═══ -->
+          <div class="lt-tab-pane" data-pane="bench">
+            <span class="lt-section-label">⏱️ 一键切聊 / 预设测速（开关前后对照）</span>
+            <div class="lt-run-control">
+              <div class="lt-run-info">
+                <span class="lt-run-title">
+                  <span class="lt-state-dot ${state.statusTone}"></span>
+                  计时与监听器归因
+                </span>
+                <span class="lt-run-status">${esc(state.statusText)}</span>
+              </div>
+              <button class="lt-btn primary lt-run-toggle" type="button">▶ 测一次</button>
+            </div>
+
+            <div class="lt-box">
+              <div class="lt-seg">
+                <button type="button" class="lt-seg-btn active" data-mode="once">单次打开</button>
+                <button type="button" class="lt-seg-btn" data-mode="roundtrip">开关回合(开+关)</button>
+                <button type="button" class="lt-seg-btn" data-mode="continuous">连续测速</button>
+                <button type="button" class="lt-seg-btn" data-mode="preset">🎛️ 预设切换</button>
+              </div>
+              <div class="lt-row">
+                <input class="lt-input lt-run-note" type="text" placeholder="可选备注（留空直接按 #1 #2 递增编号）" style="flex:1;" />
+              </div>
+              <div class="lt-row">
+                <span class="lt-section-label">过滤短聊天门槛</span>
+                <select class="lt-floor-select" style="flex:1;max-width:210px;">
+                  <option value="0">仅忽略关闭聊天 / 0楼</option>
+                  <option value="50">仅记录 ≥ 50 楼聊天</option>
+                  <option value="200">仅记录 ≥ 200 楼聊天</option>
+                  <option value="500">仅记录 ≥ 500 楼聊天</option>
+                  <option value="1000">仅记录 ≥ 1000 楼聊天</option>
+                </select>
+              </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn primary lt-preset-bench-btn" style="flex:1;" title="立即进入「预设切换」测速模式（对照加速前后表现）">▶ 测一次预设切换</button>
+                <button type="button" class="lt-btn lt-preset-copy" title="复制最近一次对话补全预设切换的耗时与 Sortable 诊断">复制诊断</button>
+              </div>
+            </div>
+
+            <div class="lt-box lt-blackhole-box">
+              <div class="lt-row">
+                <span class="lt-section-label">🕳️ 脚本与正则性能黑洞雷达</span>
+                <button type="button" class="lt-btn primary lt-bh-scan-btn" style="padding:2px 8px;font-size:12px;">扫描当前脚本包</button>
+                <button type="button" class="lt-btn lt-bh-copy-btn" style="padding:2px 8px;font-size:12px;" title="复制完整体检报告，可直接发给 AI 帮你分析哪些脚本在拖慢速度">复制清单</button>
+              </div>
+              <div class="lt-row">
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="仅在手动点「扫描当前脚本包」时按纯文本拉取外链脚本（如柏柏小手机 cdn.jsdelivr.net）源码做静态分析，绝不执行任何代码；离线或跨域受限会自动退回黑盒提示">
+                  <input type="checkbox" class="lt-bh-remote-chk" ${state.bhResolveRemote ? "checked" : ""}>
+                  <span>🌐 穿透拉取外链脚本源码复核（纯文本静态扫 · 抓远程加载器）</span>
+                </label>
+              </div>
+              <div class="lt-sub-status lt-bh-status">纯只读体检，绝不自动关脚本。看不懂专业词？扫完点「复制清单」直接发给 AI，让 AI 帮你挑出真正拖慢速度的脚本。</div>
+              <div class="lt-bh-alerts"></div>
+            </div>
+
+            ${charPreflight ? `
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <label class="lt-switch-label" title="切换角色时检查模板和脚本源码。发现需优先排查的线索时弹窗，不修改或熔断正则。">
+                  <input type="checkbox" class="lt-charpf-auto-chk">
+                  <span>🔎 切换角色时自动静态体检</span>
+                </label>
+                <span class="lt-badge-pill lt-charpf-badge">未开启</span>
+              </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn primary lt-charpf-scan-btn" style="flex:1;" title="立即只读扫描当前打开角色卡自带的正则替换 HTML/JS 与角色脚本风险">🔎 立即体检当前角色卡</button>
+              </div>
+              <div class="lt-sub-status lt-charpf-status">关闭状态</div>
+            </div>` : ""}
+
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <label class="lt-switch-label" title="独立诊断，记录发送后的同聊重载、生成期卡顿与 iframe 活动。导出前请检查角色名等信息。">
+                  <input type="checkbox" class="lt-bb-chk" ${state.blackboxEnabled ? "checked" : ""}>
+                  <span>🛫 流式崩溃监测（黑匣子）</span>
+                </label>
+                <span class="lt-badge-pill lt-bb-badge ${state.blackboxEnabled ? "on" : ""}">${state.blackboxEnabled ? "监测中" : "未开启"}</span>
+              </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn lt-bb-precheck" style="flex:1;" title="立即扫描当前角色卡/预设/全局正则与流式渲染开关，提前排查崩溃隐患">体检当前流式崩溃风险</button>
+              </div>
+              <div class="lt-sub-status">点击发送即开始排查同一聊天重载，生成结束后继续观察 5 秒。重载线索单独保留最近 5 条。手动关闭也可能留下中断记录，分享中断记录前请检查名称和报错详情。</div>
+              <div class="lt-sub-status lt-bb-status">关闭状态</div>
+              <div class="lt-bb-reloads" hidden>
+                <div class="lt-sub-status lt-bb-reload-summary"></div>
+                <div class="lt-sub-status">同一页面内的线索，可能包含手动刷新或虚拟化重绘。未判定为闪退。</div>
+                <div class="lt-row">
+                  <button type="button" class="lt-btn lt-bb-copy-reloads">复制重载记录</button>
+                  <button type="button" class="lt-btn lt-bb-clear-reloads">清除重载记录</button>
+                </div>
+              </div>
+              <div class="lt-bb-crash-area"></div>
+              <div class="lt-bb-risk-area"></div>
+            </div>
+
+            <div class="lt-shield-bar lt-box"></div>
+
+            ${mobileMarkup}
+
+            <div class="lt-box">
+              <span class="lt-section-label">🔧 进阶复测与底栏监听</span>
+              <div class="lt-row">
+                <label class="lt-switch-label" title="额外同步 DOM/布局探针与可用时浏览器 JS 自采样；会产生额外开销，仅用于归因复测">
+                  <input type="checkbox" class="lt-deep-chk" ${forensic.deep ? "checked" : ""}>
+                  <span>深度归因（复测专用）</span>
+                </label>
+                <button type="button" class="lt-btn lt-editor-inspect-btn" style="padding:2px 8px;font-size:12px;" title="只读检查当前挂载在聊天底栏 #send_textarea 上的 jQuery input/paste 监听器，排查粘贴卡顿是否来自第三方输入监听">查底栏粘贴监听</button>
+              </div>
+              <div class="lt-sub-status">勾选深度归因后激活 A.聊天加载 / B.Virtualizer埋点 / C.浏览器渲染三路探针；测完自动撤销。</div>
+              <div class="lt-editor-inspect-out" style="display:none;margin-top:4px;"></div>
+            </div>
+
+            <div class="lt-summary-box" style="display:none;"></div>
+            <div class="lt-diff-box"></div>
+
+            <div class="lt-row lt-rec-header">
+              <span class="lt-section-label lt-rec-count">测速记录 (0)</span>
+              <span style="font-size:12px;opacity:.75;">按 #1 #2 递增 · 单条右上复制</span>
+            </div>
+            <div class="lt-list"></div>
+          </div>
+
+          <!-- ═══ 标签页 3：整理显示（与直接 DOM/切聊提速无关的收纳、清理与轻量显示项） ═══ -->
+          <div class="lt-tab-pane" data-pane="tools">
+            <div class="lt-info-tip">
+              这里收纳与「直接提速」无关的脚本/版本整理、旧残留清理，以及按个人习惯开启的轻量显示项。
+            </div>
+
+            <div class="lt-box lt-butler-box">
+              <div class="lt-row">
+                <span class="lt-section-label">🧹 酒馆助手脚本执事（自动分类与收纳）</span>
+                <button type="button" class="lt-btn primary lt-butler-scan-btn" style="padding:2px 8px;font-size:12px;">生成整理建议</button>
+                <button type="button" class="lt-btn lt-butler-copy-btn" style="padding:2px 8px;font-size:12px;" title="复制完整整理建议报告">复制建议</button>
+              </div>
+              <div class="lt-row" style="gap:10px;">
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="不拆散你在酒馆助手里已经建好的文件夹">
+                  <input type="checkbox" class="lt-butler-top-chk" ${state.butlerOnlyTopLevel ? "checked" : ""}>
+                  <span>仅整理顶层散落脚本</span>
+                </label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="将关闭态普通脚本归入「已停用归档」；文件夹本身保持开启，方便日后单点启用">
+                  <input type="checkbox" class="lt-butler-disabled-chk" ${state.butlerGroupDisabled ? "checked" : ""}>
+                  <span>已停用脚本单独归档</span>
+                </label>
+              </div>
+              <div class="lt-row">
+                <button type="button" class="lt-btn lt-butler-apply-btn" style="padding:2px 8px;font-size:12px;" disabled title="仅在酒馆助手全局脚本中新建文件夹并移动脚本；绝不删改或切换任何脚本开关">✨ 一键整理全局脚本</button>
+                <button type="button" class="lt-btn lt-butler-undo-btn" style="padding:2px 8px;font-size:12px;" disabled title="还原上次一键整理前的文件夹结构">↩ 撤销上次整理</button>
+                <button type="button" class="lt-btn lt-butler-export-btn" style="padding:2px 8px;font-size:12px;" title="导出全局脚本树 JSON 备份文件">💾 导出备份</button>
+              </div>
+              <div class="lt-sub-status lt-butler-status">复用黑洞雷达识别脚本类别、重复/旧版共存、功能撞车与性能高危；默认只整理全局散落脚本，预设/角色卡仅出建议，写入前自动保留撤销快照。</div>
+              <div class="lt-butler-results"></div>
+            </div>
+
+            ${rollMarkup}
 
             ${extCleaner ? `
             <div class="lt-box lt-boost-box">
@@ -16019,15 +16109,16 @@ button.lt-btn.danger {
               <div class="lt-extclean-list" style="display:none;"></div>
             </div>` : ""}
 
-            ${renderBudget.markup()}
-            ${rollMarkup}
+            <span class="lt-section-label">💬 轻量显示整理（无直接 DOM 提速，按习惯自选）</span>
+            ${mobileFoldMarkup}
+            ${renderBudget.markupFor(["quietWrites", "sleepHistory"])}
           </div>
 
-          <!-- ═══ 标签页 3：TLE 专属 ═══ -->
+          <!-- ═══ 标签页 4：TLE（个人专用，紧凑标签把横向空间留给主流标签页） ═══ -->
           <div class="lt-tab-pane" data-pane="tle">
             <div class="lt-box lt-lab"></div>
             <div class="lt-info-tip">
-              每次测速会自动绑定当前 TLE 环境指纹与功能包版本，在「测速诊断」的 A/B 差异对比中自动校验环境一致性。
+              每次测速会自动绑定当前 TLE 环境指纹与功能包版本，在「🔍 测速检测」的 A/B 差异对比中自动校验环境一致性。
             </div>
 
             <div class="lt-box">
@@ -16806,6 +16897,17 @@ button.lt-btn.danger {
       });
     }
 
+    if (chatMediaGuard) {
+      root.querySelector(".lt-cmg-audio-chk")?.addEventListener("change", (e) => {
+        chatMediaGuard.setPref("blockCardAudio", e.target.checked);
+        updateChatMediaGuardUi();
+      });
+      root.querySelector(".lt-cmg-anim-chk")?.addEventListener("change", (e) => {
+        chatMediaGuard.setPref("freezeCardAnimations", e.target.checked);
+        updateChatMediaGuardUi();
+      });
+    }
+
     if (extCleaner) {
       root.querySelector(".lt-extclean-auto-chk")?.addEventListener("change", (e) => {
         extCleaner.setPref("autoCleanOnBoot", e.target.checked);
@@ -17225,6 +17327,25 @@ button.lt-btn.danger {
         try { onStateChange?.(); } catch (_) {}
       });
     }
+    if (chatMediaGuard) {
+      chatMediaGuard.onChange(() => {
+        updateChatMediaGuardUi();
+        updateTabBadges();
+        updateMinPill();
+        try { onStateChange?.(); } catch (_) {}
+      });
+    }
+    if (chatMediaGuard) {
+      root.querySelector(".lt-cmg-audio-chk")?.addEventListener("change", (e) => {
+        chatMediaGuard.setPref("blockCardAudio", e.target.checked);
+        updateChatMediaGuardUi();
+      });
+      root.querySelector(".lt-cmg-anim-chk")?.addEventListener("change", (e) => {
+        chatMediaGuard.setPref("freezeCardAnimations", e.target.checked);
+        updateChatMediaGuardUi();
+      });
+    }
+
     if (extCleaner) {
       extCleaner.subscribe(() => {
         updateExtCleanerUi();

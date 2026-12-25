@@ -276,10 +276,30 @@ export function createRenderBudget({win,settingsStore,context,managed,blocked,ch
     }
     refresh(); changed();
   }
+  const renderMarkupList = (items) =>
+    items
+      .map(
+        ([id, label, hint]) =>
+          '<div class="lt-box lt-boost-box"><label class="lt-switch-label"><input type="checkbox" data-budget="' +
+          id +
+          '"><span>' +
+          label +
+          '</span></label><div class="lt-sub-status" data-budget-note="' +
+          id +
+          '">' +
+          hint +
+          "</div></div>"
+      )
+      .join("");
+
   return {
     enabled, refresh,
     summary: () => ({total:list().length,names:list().filter(([id])=>enabled(id)).map(([,label])=>label)}),
-    markup: () => list().map(([id,label,hint])=>'<div class="lt-box lt-boost-box"><label class="lt-switch-label"><input type="checkbox" data-budget="'+id+'"><span>'+label+'</span></label><div class="lt-sub-status" data-budget-note="'+id+'">'+hint+'</div></div>').join(""),
+    markup: () => renderMarkupList(list()),
+    markupFor: (ids) => {
+      const wanted = new Set(Array.isArray(ids) ? ids : []);
+      return renderMarkupList(list().filter(([id]) => wanted.has(id)));
+    },
     bind(node) {
       root = node;
       for (const field of node.querySelectorAll("[data-budget]")) field.onchange = () => set(field.dataset.budget,field.checked);

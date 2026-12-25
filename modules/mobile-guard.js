@@ -216,21 +216,25 @@ export function suggestCap(history) {
   return s.maxGap >= 500 || s.repeatLoads >= 5 ? 5 : s.maxGap >= 150 || s.repeatLoads ? 10 : 15;
 }
 
-export const mobileBoostMarkup = `
+export const mobileFoldMarkup = `
+<div class="lt-box lt-boost-box lt-mobile-fold">
+  <label class="lt-switch-label"><input type="checkbox" data-m="fold">🙈 隐藏楼层按需展开</label>
+  <div class="lt-sub-status" data-m="foldStatus"></div>
+  <div class="lt-sub-status">保留头像位置，点击查看原文。只折叠已隐藏的历史消息，对楼层 DOM 提速无直接帮助（原生首次格式化和脚本仍可能执行）。</div>
+</div>`;
+
+export const mobileBoostCoreMarkup = `
 ${profileMarkup()}
 <div class="lt-box lt-boost-box lt-mobile">
   <div class="lt-row"><b>聊天显示 · ST / TT</b><span class="lt-badge-pill" data-m="fps"></span></div>
   <div class="lt-sub-status" data-m="config" style="white-space:pre-line"></div>
   <div class="lt-sub-status">重卡起点 · 模型流式开，助手深度 2、忽略隐藏开、折叠仅前端、Blob 关、跳过前端高亮开、允许流式关。普通分页加载 10 条。</div>
-  <label class="lt-switch-label"><input type="checkbox" data-m="fake">假流式显示</label>
+  <label class="lt-switch-label"><input type="checkbox" data-m="fake">🌊 假流式显示 · 减少流式期间反复重绘</label>
   <div class="lt-sub-status" data-m="fakeStatus"></div>
   <div class="lt-sub-status">开启时联动加载 10 条、10 FPS、助手深度 2，保留更低值。忽略隐藏、仅折叠前端、跳过高亮，关闭助手流式与 Blob。关掉假流式可保留设置做对照。</div>
   <div class="lt-row"><button type="button" class="lt-btn" data-m="tune">补齐联动设置</button>
     <button type="button" class="lt-btn" data-m="undoTune">恢复联动前设置</button></div>
   <div class="lt-sub-status" role="status" data-m="tuneStatus"></div>
-  <label class="lt-switch-label"><input type="checkbox" data-m="fold">隐藏楼层按需展开</label>
-  <div class="lt-sub-status" data-m="foldStatus"></div>
-  <div class="lt-sub-status">保留头像位置，点击查看原文。只折叠已隐藏的历史消息，原生首次格式化和脚本仍可能执行。</div>
   <div class="lt-row">
     <select data-m="target" aria-label="流式传输帧速率">
       <option value="auto">根据上次测试建议</option>
@@ -244,6 +248,8 @@ ${profileMarkup()}
   <label class="lt-switch-label"><input type="checkbox" data-m="extend">回复结束后再减效 2 秒（仅聊天外层）</label>
   <div class="lt-sub-status" data-m="applyMessage"></div>
 </div>`;
+
+export const mobileBoostMarkup = `${mobileBoostCoreMarkup}\n${mobileFoldMarkup}`;
 
 export const mobileMarkup = `
 <div class="lt-box lt-mobile-tests">

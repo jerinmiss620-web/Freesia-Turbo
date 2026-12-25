@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.51) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.52) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -11,11 +11,12 @@ import { CHANNELS, createExtensionUpdater } from "./modules/extension-updater.js
 import { createTurboSuite } from "./modules/turbo-suite.js";
 import { createHiddenFloors } from "./modules/hidden-floors.js";
 import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
+import { createChatMediaGuard } from "./modules/chat-media-guard.js";
 
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.51";
+const VERSION = "1.4.52";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -86,6 +87,7 @@ let charPreflight = null;
 let extUpdater = null;
 let fakeStream = null;
 let hiddenFloors = null;
+let chatMediaGuard = null;
 
 // 当前扩展实例的入口生命周期。destroy 后，任何排队中的 UI 初始化任务都必须失效。
 let instanceDestroyed = false;
@@ -138,6 +140,8 @@ function syncSettingsDrawer() {
   setChk(".ft-d-editor", st.editorPerf);
   setChk(".ft-d-lib-char", st.charPanelBoost);
   setChk(".ft-d-lib-wi", st.wiPanelBoost);
+  setChk(".ft-d-cmg-audio", st.blockCardAudio);
+  setChk(".ft-d-cmg-anim", st.freezeCardAnimations);
   setChk(".ft-d-tpl-hints", st.avatarTemplateHints);
   setChk(".ft-d-save-queue", st.saveQueue);
   setChk(".ft-d-bg-parallel", st.parallelBackgrounds);
@@ -345,12 +349,10 @@ function mountExtensionsSettingsDrawer() {
             <div class="ft-d-update-msg"></div>
             <div class="ft-d-update-actions" style="display:none;gap:6px;flex-wrap:wrap;margin-top:5px;"></div>
           </div>
-          <label class="checkbox_label" title="微任务直出缓存人设头像接口，减少切聊与打开面板卡顿"><input type="checkbox" class="ft-d-avatar"><span>⚡ 人设头像加载加速</span></label>
-          <label class="checkbox_label" title="微任务直出缓存世界书读取接口，切换聊天/查看世界书更快"><input type="checkbox" class="ft-d-wi"><span>📚 世界书读取加速</span></label>
+          <div class="ft-drawer-group-title">⚡ 常用性能优化</div>
           <label class="checkbox_label" title="聊天 DOM 虚拟化：长聊天时只渲染当前屏幕附近的楼层，滑动不掉帧"><input type="checkbox" class="ft-d-vlist"><span>🧬 长聊天滑动提速</span></label>
           <div class="ft-d-vlist-note lt-sub-status" hidden></div>
-          <label class="checkbox_label" title="大预设 Sortable 合批与渲染隔离：几百条预设切换、拖动不卡顿"><input type="checkbox" class="ft-d-preset"><span>🎛️ 大预设切换与拖动加速</span></label>
-          <label class="checkbox_label" title="保留网络流式，延迟正文预览，兼容时也延迟思考预览。当前 ST/TT 不兼容时自动保留原生行为。"><input type="checkbox" class="ft-d-fakestream"><span>假流式显示（默认关闭）</span></label>
+          <label class="checkbox_label" title="保留网络流式，延迟正文预览，兼容时也延迟思考预览。当前 ST/TT 不兼容时自动保留原生行为。"><input type="checkbox" class="ft-d-fakestream"><span>🌊 假流式显示（默认关闭）</span></label>
           <div class="ft-d-fakestream-status" role="status" style="font-size:.83em;opacity:.75;overflow-wrap:anywhere;padding-inline:5px;">尚未启用</div>
           <div class="ft-drawer-status">开启联动加载 10 条、10 FPS 和助手深度 2，保留更低值。关闭助手流式与 Blob，忽略隐藏，仅折叠前端，跳过高亮。关掉假流式后可恢复。</div>
           <div class="ft-drawer-row">
@@ -358,21 +360,33 @@ function mountExtensionsSettingsDrawer() {
             <button type="button" class="menu_button ft-d-undo-tune">恢复联动前设置</button>
           </div>
           <div class="ft-d-tune-status" role="status"></div>
-          <label class="checkbox_label" title="100 行起按需还原管理控件，请先关闭独立轻量版和对照脚本"><input type="checkbox" class="ft-d-lite"><span>局部正则列表轻量化</span></label>
-          <label class="checkbox_label"><input type="checkbox" class="ft-d-hidden"><span>隐藏楼层按需展开</span></label>
-          <label class="checkbox_label" title="正则防卡死与加速盾：拦截高危回溯正则并合并频繁开关"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死保护</span></label>
+          <label class="checkbox_label" title="微任务直出缓存人设头像接口，减少切聊与打开面板卡顿"><input type="checkbox" class="ft-d-avatar"><span>⚡ 人设头像加载加速</span></label>
+          <label class="checkbox_label" title="微任务直出缓存世界书读取接口，切换聊天/查看世界书更快"><input type="checkbox" class="ft-d-wi"><span>📚 世界书读取加速</span></label>
           <label class="checkbox_label" title="人设抽屉懒加载、最近聊天缓存与背景墙渲染隔离"><input type="checkbox" class="ft-d-uiboost"><span>🖼️ 界面与切聊流畅优化</span></label>
           <label class="checkbox_label" title="4千字输入框保换行防回流，≥32KB 代码框极速防冻"><input type="checkbox" class="ft-d-editor"><span>📝 大文本与粘贴防卡顿</span></label>
+          <label class="checkbox_label" title="大预设 Sortable 合批与渲染隔离：几百条预设切换、拖动不卡顿"><input type="checkbox" class="ft-d-preset"><span>🎛️ 大预设切换与拖动加速</span></label>
+          <label class="checkbox_label" title="正则防卡死与加速盾：拦截高危回溯正则并合并频繁开关"><input type="checkbox" class="ft-d-regex"><span>🛡️ 正则防卡死保护</span></label>
+          <label class="checkbox_label" title="100 行起按需还原管理控件，请先关闭独立轻量版和对照脚本"><input type="checkbox" class="ft-d-lite"><span>📋 局部正则列表轻量化</span></label>
           <label class="checkbox_label" title="大型角色卡管理面板懒加载与渲染隔离"><input type="checkbox" class="ft-d-lib-char"><span>🃏 角色卡列表加速</span></label>
           <label class="checkbox_label" title="世界书管理面板折叠条目渲染隔离"><input type="checkbox" class="ft-d-lib-wi"><span>📖 世界书列表加速</span></label>
+          <label class="checkbox_label" title="彻底拦截聊天正文与同源卡片内的角色卡 BGM、音效、卡内播放器加载与播放"><input type="checkbox" class="ft-d-cmg-audio"><span>🔇 禁止角色卡音乐加载与发声</span></label>
+          <label class="checkbox_label" title="暂停当前屏幕及历史消息（含同源内嵌卡片）里的无限循环 CSS 动画（如飘雪/发光/转圈）"><input type="checkbox" class="ft-d-cmg-anim"><span>🧊 冻结消息内无限循环动画</span></label>
+          <div class="ft-drawer-status">重卡降负提示：开启「禁角色卡音乐」后，卡内 BGM/音效/内置语音播放器将全部无法加载与出声；开启「冻结无限动画」后，飘雪光效与 loading 转圈/呼吸灯也会静止。</div>
+
+          <div class="ft-drawer-group-title">🔧 进阶网络与协同</div>
           <label class="checkbox_label" title="头像模板预标记：克隆前即启用浏览器原生懒加载"><input type="checkbox" class="ft-d-tpl-hints"><span>🏷️ 角色头像懒加载优化</span></label>
           <label class="checkbox_label" title="设置保存串行队列：多扩展同时保存时防止互相覆盖丢配置"><input type="checkbox" class="ft-d-save-queue"><span>📦 设置保存防丢队列</span></label>
           <label class="checkbox_label" title="打开背景面板时并发预取文件夹列表"><input type="checkbox" class="ft-d-bg-parallel"><span>🚀 背景图库预加载</span></label>
           <label class="checkbox_label" title="空闲时只读预热 MVU 外链进 HTTP 缓存，不执行代码"><input type="checkbox" class="ft-d-mvu-preload"><span>🔥 MVU 框架提前预热</span></label>
-          <label class="checkbox_label" title="仅回收已脱离页面的柏宝箱预设拖拽列表"><input type="checkbox" class="ft-d-sortable"><span>柏宝箱离屏拖拽实例回收</span></label>
-          <label class="checkbox_label" title="自动清理已卸载旧扩展遗留在 disabledExtensions 的残留记录"><input type="checkbox" class="ft-d-extclean"><span>🧹 自动清理已卸载旧扩展残留</span></label>
+          <label class="checkbox_label" title="仅回收已脱离页面的柏宝箱预设拖拽列表"><input type="checkbox" class="ft-d-sortable"><span>🧹 柏宝箱离屏拖拽实例回收</span></label>
+
+          <div class="ft-drawer-group-title">🔍 检测预警</div>
           <label class="checkbox_label" title="切换角色时检查源码线索，仅提示，不修改正则或脚本"><input type="checkbox" class="ft-d-charpf"><span>🔎 切换角色时自动静态体检</span></label>
           <label class="checkbox_label" title="从点击发送开始记录同一聊天重载，生成及收尾 5 秒内记录卡顿与中断线索"><input type="checkbox" class="ft-d-blackbox"><span>🛫 崩溃记录监测（极轻量）</span></label>
+
+          <div class="ft-drawer-group-title">🧰 整理与显示（非直接提速）</div>
+          <label class="checkbox_label" title="自动清理已卸载旧扩展遗留在 disabledExtensions 的残留记录"><input type="checkbox" class="ft-d-extclean"><span>🧹 自动清理已卸载旧扩展残留</span></label>
+          <label class="checkbox_label" title="仅折叠已隐藏的历史消息方便点击查看，对楼层 DOM 提速无直接帮助"><input type="checkbox" class="ft-d-hidden"><span>🙈 隐藏楼层按需展开</span></label>
         </div>
       </div>
     </div>
@@ -598,6 +612,8 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-editor")?.addEventListener("change", (e) => editorPerf?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-lib-char")?.addEventListener("change", (e) => libraryBoost?.setPref("charPanelBoost", e.currentTarget.checked));
   wrap.querySelector(".ft-d-lib-wi")?.addEventListener("change", (e) => libraryBoost?.setPref("wiPanelBoost", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-cmg-audio")?.addEventListener("change", (e) => chatMediaGuard?.setPref("blockCardAudio", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-cmg-anim")?.addEventListener("change", (e) => chatMediaGuard?.setPref("freezeCardAnimations", e.currentTarget.checked));
   wrap.querySelector(".ft-d-tpl-hints")?.addEventListener("change", (e) => frontendBoosts?.setPref("avatarTemplateHints", e.currentTarget.checked));
   wrap.querySelector(".ft-d-save-queue")?.addEventListener("change", (e) => frontendBoosts?.setPref("saveQueue", e.currentTarget.checked));
   wrap.querySelector(".ft-d-bg-parallel")?.addEventListener("change", (e) => frontendBoosts?.setPref("parallelBackgrounds", e.currentTarget.checked));
@@ -671,6 +687,7 @@ function destroyInstance() {
     }
   };
   cleanup(() => hiddenFloors?.destroy());
+  cleanup(() => chatMediaGuard?.destroy());
   cleanup(() => fakeStream?.destroy());
   cleanup(() => charPreflight?.destroy());
   cleanup(() => extCleaner?.destroy());
@@ -704,6 +721,7 @@ async function main() {
   extCleaner = createDisabledExtensionsCleaner({ settingsStore });
   extUpdater = createExtensionUpdater({ currentVersion: VERSION, channel: CHANNEL, moduleUrl: import.meta.url });
   hiddenFloors = createHiddenFloors({ win: window, context: getSTContext, settingsStore });
+  chatMediaGuard = createChatMediaGuard({ win: window, context: getSTContext, settingsStore });
   fakeStream = createFakeStreamDisplay({ getContext: getSTContext, settingsStore, onStatusChange: snapshot => {
     if (snapshot.enabled && (snapshot.active || snapshot.lastResult)) {
       // A stream only changes the status line. Avoid syncing every setting.
@@ -727,6 +745,7 @@ async function main() {
     editorPerf,
     libraryBoost,
     frontendBoosts,
+    chatMediaGuard,
     extCleaner,
     charPreflight,
     settingsStore,
@@ -739,6 +758,7 @@ async function main() {
   uiBoost.boot();
   editorPerf.boot();
   libraryBoost.boot();
+  chatMediaGuard.boot();
   suite.boot();
   fakeStream.boot();
   hiddenFloors.boot();
@@ -754,6 +774,7 @@ async function main() {
       settingsStore.syncPendingToExtensionSettings();
       fakeStream?.boot();
       hiddenFloors?.boot();
+      chatMediaGuard?.boot();
       suite?.restoreRegexLite();
       suite?.restoreRenderBudget();
       uiBoost?.ensureDeferredHooks?.({ silentFallback: false });
@@ -784,6 +805,7 @@ async function main() {
     editorPerf,
     libraryBoost,
     frontendBoosts,
+    chatMediaGuard,
     extCleaner,
     charPreflight,
     suite,

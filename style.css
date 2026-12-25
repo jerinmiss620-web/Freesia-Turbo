@@ -112,6 +112,15 @@ html.ft-chat-switch-burst #chat .mes_buttons * {
   line-height: 1.45;
 }
 
+#freesia_turbo_drawer .ft-drawer-group-title {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--SmartThemeBorderColor, rgba(127, 127, 127, .26));
+  font-size: 11.5px;
+  font-weight: 700;
+  opacity: .78;
+}
+
 /* 仅作用于加速侠专属折叠面板内的按钮/链接，防止酒馆未设 white-space:nowrap 导致竖排换行 */
 #freesia_turbo_drawer .menu_button,
 #freesia_turbo_drawer button {
