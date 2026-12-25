@@ -163,3 +163,85 @@ test('suite catches synchronous click reload, preserves crash evidence and remov
   api.setBlackBoxEnabled(true);
   assert.equal(source.listenerCount('chat_id_changed'),1);
 });
+
+test('chat blackbox watches from entering a chat without rAF overhead, captures idle crash & clears cleanly', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 20000 });
+  const { EventEmitter } = await import('node:events');
+  const { createTurboSuite } = await import('../modules/turbo-suite.js');
+  const source = new EventEmitter();
+  const stored = new Map();
+  const notices = [];
+  let rafCount = 0;
+  const ctx = {
+    chatId: 'chat-heavy-1',
+    characterId: 0,
+    characters: { 0: { name: '反派师尊' } },
+    chat: [{ mes: 'opening' }],
+    event_types: { CHAT_CHANGED: 'chat_id_changed', CHAT_LOADED: 'chatLoaded' },
+    eventSource: source,
+    extensionSettings: {},
+  };
+  const doc = Object.assign(new EventTarget(), {
+    visibilityState: 'visible',
+    getElementById: () => null,
+    querySelectorAll: () => [],
+    querySelector: () => null,
+  });
+  const win = Object.assign(new EventTarget(), {
+    document: doc,
+    localStorage: {
+      getItem: (k) => stored.get(k),
+      setItem: (k, v) => stored.set(k, v),
+      removeItem: (k) => stored.delete(k),
+    },
+    SillyTavern: { getContext: () => ctx },
+    __TAURITAVERN__: {},
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    performance,
+    requestAnimationFrame: () => { rafCount++; return rafCount; },
+    cancelAnimationFrame() {},
+    toastr: { info: (m, title) => notices.push({ m, title }), warning: (m, title) => notices.push({ m, title }) },
+    navigator: { userAgent: 'TT' },
+  });
+  const previous = { window: globalThis.window, document: globalThis.document };
+  t.after(() => Object.assign(globalThis, previous));
+  globalThis.window = win;
+  globalThis.document = doc;
+
+  const api = createTurboSuite({ settingsStore: { get: (k, d) => d, set() {} } })._lifecycleTestApi;
+  t.after(() => api.setBlackBoxEnabled(false));
+
+  api.setBlackBoxEnabled(true);
+  assert.equal(rafCount, 0);
+  const chatKey = 'freesia-turbo-01-blackbox-chat';
+  assert.equal(JSON.parse(stored.get(chatKey)).phase, 'chat');
+  assert.equal(api.getBlackBoxState().chatWatching, true);
+  assert.equal(api.getBlackBoxState().activeHandles.rafActive, false);
+
+  // Clean pagehide removes chat watch marker
+  win.dispatchEvent(new Event('pagehide'));
+  assert.equal(stored.has(chatKey), false);
+
+  // Re-enter chat and simulate idle JS error followed by sudden TT crash (no pagehide)
+  source.emit('chat_id_changed', 'chat-heavy-1');
+  const errEv = Object.assign(new Event('error'), { message: 'bgm player crash', filename: 'bgm.js', lineno: 99 });
+  win.dispatchEvent(errEv);
+  t.mock.timers.tick(4000);
+  const snapBeforeCrash = stored.get(chatKey);
+  assert.equal(JSON.parse(snapBeforeCrash).errors.length, 1);
+
+  // Simulate next boot after crash
+  stored.set(chatKey, snapBeforeCrash);
+  api.checkPreviousCrashOnBoot();
+  t.mock.timers.tick(1600);
+  assert.equal(notices.length, 1);
+  const md = api.buildCrashAutopsyMarkdown(api.getRecoveredCrash());
+  assert.match(md, /聊天监测中断记录/);
+  assert.match(md, /反派师尊/);
+  assert.match(md, /bgm player crash/);
+});
+

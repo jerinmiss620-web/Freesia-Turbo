@@ -1167,5 +1167,70 @@ test("blockCardAudio prevents error/retry DOM mutation storm on iframe audio#bgm
   env.guard.destroy();
 });
 
+test("freezeCardAnimations locks initially-paused infinite CSS rules (.vinyl-icon + .playing) without blocking finite fades, and restores cleanly", () => {
+  const env = makeEnv();
+  const makeStyleObj = (initial = {}) => {
+    const map = new Map();
+    for (const [k, v] of Object.entries(initial)) map.set(k, { value: v, priority: "" });
+    return {
+      getPropertyValue: (k) => map.get(k)?.value || "",
+      getPropertyPriority: (k) => map.get(k)?.priority || "",
+      setProperty: (k, v, p = "") => { if (v) map.set(k, { value: String(v), priority: String(p) }); else map.delete(k); },
+      removeProperty: (k) => map.delete(k),
+    };
+  };
+
+  const vinylRule = {
+    selectorText: ".vinyl-icon",
+    style: makeStyleObj({
+      "animation": "spin 3s linear infinite",
+      "animation-iteration-count": "infinite",
+      "animation-play-state": "paused",
+    }),
+  };
+  const playingRule = {
+    selectorText: ".vinyl-icon.playing",
+    style: makeStyleObj({ "animation-play-state": "running" }),
+  };
+  const fadeRule = {
+    selectorText: ".page.active",
+    style: makeStyleObj({ "animation": "fadeIn 0.5s ease" }),
+  };
+
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  const iframeDoc = {
+    documentElement: makeElement("html"),
+    styleSheets: [{ cssRules: [vinylRule, playingRule, fadeRule] }],
+    getAnimations: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = {};
+  msg.appendChild(frame);
+  env.chat.appendChild(msg);
+
+  env.guard.boot();
+  env.guard.setPref("freezeCardAnimations", true);
+
+  assert.equal(vinylRule.style.getPropertyValue("animation-play-state"), "paused");
+  assert.equal(vinylRule.style.getPropertyPriority("animation-play-state"), "important");
+  assert.equal(playingRule.style.getPropertyValue("animation-play-state"), "paused");
+  assert.equal(playingRule.style.getPropertyPriority("animation-play-state"), "important");
+  // Finite animation rule stays completely untouched
+  assert.equal(fadeRule.style.getPropertyValue("animation-play-state"), "");
+
+  // Toggling OFF restores exact original play-states & priorities
+  env.guard.setPref("freezeCardAnimations", false);
+  assert.equal(vinylRule.style.getPropertyValue("animation-play-state"), "paused");
+  assert.equal(vinylRule.style.getPropertyPriority("animation-play-state"), "");
+  assert.equal(playingRule.style.getPropertyValue("animation-play-state"), "running");
+  assert.equal(playingRule.style.getPropertyPriority("animation-play-state"), "");
+  env.guard.destroy();
+});
+
+
 
 

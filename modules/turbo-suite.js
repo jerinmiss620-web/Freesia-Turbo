@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.60)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.61)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -227,11 +227,12 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_PREF = `${NS}-opt-blackbox`;
   const STORAGE_KEY_BB_START = `${NS}-blackbox-start`;
   const STORAGE_KEY_BB_PULSE = `${NS}-blackbox-pulse`;
+  const STORAGE_KEY_BB_CHAT = `${NS}-blackbox-chat`;
   const STORAGE_KEY_BB_LIVE_LEGACY = `${NS}-blackbox-live`;
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.60";
+  const VERSION = "1.4.61";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -12104,6 +12105,7 @@ button.lt-btn.danger {
     tracker: null,
     installed: false,
     streaming: false,
+    chatWatching: false,
     phase: "disabled",
     subList: [],
     source: null,
@@ -12114,10 +12116,12 @@ button.lt-btn.danger {
     inBackground: false,
     justResumedFromBg: false,
     heartbeatTimer: null,
+    chatTimer: null,
     tailTimer: null,
     storageFailed: false,
     startMeta: null,
     pulse: null,
+    chatMeta: null,
     sessionMetrics: {
       startScanMs: "unavailable",
       rafFrames: 0,
@@ -12142,11 +12146,13 @@ button.lt-btn.danger {
       enabled: Boolean(state.blackboxEnabled),
       installed: Boolean(bbEngine.installed),
       streaming: Boolean(bbEngine.streaming),
+      chatWatching: Boolean(bbEngine.chatWatching),
       phase,
       storageFailed: bbEngine.storageFailed,
       activeHandles: {
         rafActive: bbEngine.rafId !== null,
         heartbeatActive: bbEngine.heartbeatTimer !== null,
+        chatWatchActive: bbEngine.chatTimer !== null,
         observerActive: Boolean(bbEngine.mesObserver),
         eventListeners: bbEngine.subList.length,
         winListenersActive: Boolean(bbEngine.winAbort && !bbEngine.winAbort.signal.aborted),
@@ -12597,6 +12603,138 @@ button.lt-btn.danger {
     }
   }
 
+  function hasActiveChatSession(ctx) {
+    if (!ctx) return false;
+    const cid = ctx.getCurrentChatId?.() ?? ctx.chatId;
+    if (cid !== undefined && cid !== null && String(cid).trim() !== "") return true;
+    if (ctx.characterId !== undefined && ctx.characterId !== null) return true;
+    if (ctx.groupId !== undefined && ctx.groupId !== null) return true;
+    return Array.isArray(ctx.chat) && ctx.chat.length > 0;
+  }
+
+  function flushBlackBoxChatWatch() {
+    const m = bbEngine.chatMeta;
+    if (!bbEngine.chatWatching || !m) return;
+    const now = Date.now();
+    m.lastHeartbeatAt = now;
+    m.durationMs = Math.max(0, now - m.startedAt);
+    m.visibilityState = isDocHidden() ? "hidden" : "visible";
+    try {
+      const last = getSTContext()?.chat?.at(-1)?.mes;
+      if (typeof last === "string") m.lastChars = last.length;
+    } catch {}
+    const mem = getMemoryMB();
+    if (mem !== null) {
+      m.heapLastMB = mem;
+      if (m.heapPeakMB === null || mem > m.heapPeakMB) m.heapPeakMB = mem;
+    }
+    try {
+      const mObj = WIN.performance?.memory;
+      if (mObj && mObj.jsHeapSizeLimit > 0 && mObj.usedJSHeapSize >= 0) {
+        const ratio = Number((mObj.usedJSHeapSize / mObj.jsHeapSizeLimit).toFixed(3));
+        m.heapRatioLast = ratio;
+        if (m.heapRatioPeak === null || m.heapRatioPeak === undefined || ratio > m.heapRatioPeak) {
+          m.heapRatioPeak = ratio;
+        }
+      }
+    } catch {}
+    const chatEl = DOC.getElementById("chat");
+    if (chatEl) {
+      m.mountedMesLast = chatEl.getElementsByClassName("mes").length;
+      m.fadeClass = chatEl.classList?.contains("tle-chat-fade-active");
+      m.iframeCount = chatEl.getElementsByTagName("iframe").length;
+      m.styleCount = chatEl.getElementsByTagName("style").length;
+    }
+    if (!saveStoredJson(STORAGE_KEY_BB_CHAT, m)) {
+      bbEngine.storageFailed = true;
+    }
+  }
+
+  function stopBlackBoxChatSession(options = null) {
+    const silentUi = Boolean(options && options.silentUi);
+    if (bbEngine.chatTimer !== null) {
+      WIN.clearInterval(bbEngine.chatTimer);
+      bbEngine.chatTimer = null;
+    }
+    bbEngine.chatWatching = false;
+    bbEngine.chatMeta = null;
+    removeStoredKey(STORAGE_KEY_BB_CHAT);
+    if (!silentUi) {
+      updateBlackBoxUi();
+    }
+  }
+
+  function beginBlackBoxChatSession() {
+    if (!state.blackboxEnabled || state.cleaned) return;
+    const ctx = getSTContext();
+    if (!hasActiveChatSession(ctx)) {
+      stopBlackBoxChatSession({ silentUi: true });
+      updateBlackBoxUi();
+      return;
+    }
+    stopBlackBoxChatSession({ silentUi: true });
+    try {
+      const chatEl = DOC.getElementById("chat");
+      const mem = getMemoryMB();
+      const chid = ctx?.characterId;
+      const charName =
+        chid !== undefined && chid !== null && ctx?.characters?.[chid]?.name
+          ? String(ctx.characters[chid].name)
+          : String(ctx?.name2 || "未知角色");
+      const now = Date.now();
+      const mountedMesStart = chatEl ? chatEl.getElementsByClassName("mes").length : 0;
+      const risks = inspectRegexAndRendererRisks(ctx);
+
+      bbEngine.chatWatching = true;
+      bbEngine.chatMeta = {
+        active: true,
+        phase: "chat",
+        cleanExit: false,
+        exitEvent: "",
+        version: VERSION,
+        startedAt: now,
+        startedTimeStr: nowTimeStr(),
+        lastHeartbeatAt: now,
+        durationMs: 0,
+        chatId: String(ctx?.getCurrentChatId?.() ?? ctx?.chatId ?? "unknown"),
+        charName,
+        totalFloors: Array.isArray(ctx?.chat) ? ctx.chat.length : 0,
+        mountedMesStart,
+        mountedMesLast: mountedMesStart,
+        iframeCount: chatEl ? chatEl.getElementsByTagName("iframe").length : 0,
+        styleCount: chatEl ? chatEl.getElementsByTagName("style").length : 0,
+        iframeRebuilds: 0,
+        styleRebuilds: 0,
+        domMutations: 0,
+        tokenCount: 0,
+        maxFrameGapMs: 0,
+        freezeCount: 0,
+        bgThrottleSamples: 0,
+        bgMaxGapMs: 0,
+        renderSettings: mobileGuard.settings(),
+        ttHost: Boolean(WIN.__TAURITAVERN__ || WIN.__TAURITAVERN_HOST__),
+        heapStartMB: mem,
+        heapPeakMB: mem,
+        heapLastMB: mem,
+        heapRatioPeak: null,
+        heapRatioLast: null,
+        visibilityState: isDocHidden() ? "hidden" : "visible",
+        risks,
+        errors: [],
+      };
+      flushBlackBoxChatWatch();
+      // 仅低频写轻量心跳（无 rAF、无持续 DOM 观察），避免驻留期间增加耗电发热
+      bbEngine.chatTimer = WIN.setInterval(() => {
+        if (!bbEngine.chatWatching || !bbEngine.chatMeta) return;
+        if (!bbEngine.streaming) flushBlackBoxChatWatch();
+      }, 4000);
+      updateBlackBoxUi();
+    } catch (err) {
+      log("启动进聊崩溃监测异常，已自动回滚", err);
+      stopBlackBoxChatSession({ silentUi: false });
+    }
+  }
+
   function beginBlackBoxStreamSession() {
     if (!state.blackboxEnabled || state.cleaned) return;
     if (bbEngine.streaming || bbEngine.rafId !== null || bbEngine.heartbeatTimer !== null || bbEngine.mesObserver) {
@@ -12720,23 +12858,26 @@ button.lt-btn.danger {
     );
     const hasJsErrorEvidence = Array.isArray(merged.errors) && merged.errors.length > 0;
 
+    const isChatPhase = merged.phase === "chat";
     let crashCategory = "unclean_unknown";
     let crashType = "";
     if (merged.cleanExit) {
       crashCategory = "clean_reload";
-      crashType = `⚡ 流式生成中途触发页面刷新/重载（捕获到 ${merged.exitEvent || "unload"}，可能为脚本刷新、后端断连或手动刷新）`;
+      crashType = `⚡ ${isChatPhase ? "聊天" : "流式生成"}中途触发页面刷新/重载（捕获到 ${merged.exitEvent || "unload"}，可能为脚本刷新、后端断连或手动刷新）`;
     } else if (hasMemoryEvidence) {
       crashCategory = "unclean_memory_pressure";
-      crashType = "⚠️ 未正常退出标记的异常中断 · 存在实测内存压力证据（疑似内存不足 / OOM，仍需结合系统日志最终确认）";
+      crashType = `⚠️ ${isChatPhase ? "聊天进入/驻留期异常中断" : "未正常退出标记的异常中断"} · 存在实测内存压力证据（疑似内存不足 / OOM，仍需结合系统日志最终确认）`;
     } else if (hasForegroundFreezeEvidence) {
       crashCategory = "unclean_main_thread_freeze";
       crashType = "⚠️ 未正常退出标记的异常中断 · 存在明显前台主线程冻结证据（疑似主线程阻塞导致卡死或重载；缺少内存证据，不直接定性为 OOM）";
     } else if (hasJsErrorEvidence) {
       crashCategory = "unclean_js_error";
-      crashType = "⚠️ 未正常退出标记的异常中断 · 监测期捕获到明确 JS 运行时异常（缺少内存证据，不直接定性为 OOM）";
+      crashType = `⚠️ ${isChatPhase ? "聊天进入/驻留期异常中断" : "未正常退出标记的异常中断"} · 监测期捕获到明确 JS 运行时异常（缺少内存证据，不直接定性为 OOM）`;
     } else {
       crashCategory = "unclean_unknown";
-      crashType = "未收到结束信号。手动关闭、更新或系统中断均有可能，无法确认闪退。";
+      crashType = isChatPhase
+        ? "聊天内未收到正常退出信号（非生成期 · 可能为进聊/驻留闪退重启，或系统强杀/手动划掉，无法单独确认为闪退）。"
+        : "未收到结束信号。手动关闭、更新或系统中断均有可能，无法确认闪退。";
     }
 
     if (merged.iframeRebuilds >= 8 || merged.repeatLoads >= 4 || merged.iframeWrites >= 8) {
@@ -12750,7 +12891,7 @@ button.lt-btn.danger {
         `【前台长帧】最长帧间隔 ${fmtShort(merged.maxFrameGapMs)}，≥250ms 共 ${merged.freezeCount} 次。仅凭间隔无法定位具体脚本或正则。`
       );
     }
-    if (!merged.tokenCount) suspects.push("未观测到流式分块。可能仍在等首块、使用非流式或缺少事件，无法归因于逐字渲染。");
+    if (!merged.tokenCount && !isChatPhase) suspects.push("未观测到流式分块。可能仍在等首块、使用非流式或缺少事件，无法归因于逐字渲染。");
 
     if (hasMemoryEvidence) {
       const ratioNote = typeof merged.heapRatioPeak === "number" ? `，堆占比峰值 ${Math.round(merged.heapRatioPeak * 100)}%` : "";
@@ -12819,12 +12960,15 @@ button.lt-btn.danger {
 
   // A missing unload signal cannot distinguish a force-close from a crash.
   function notableInterruption(c) {
-    return Boolean(c && !c.cleanExit && c.visibilityState === "visible" && c.tokenCount > 0 &&
-      (c.hasMemoryEvidence || c.hasForegroundFreezeEvidence || c.hasJsErrorEvidence));
+    if (!c || c.cleanExit || c.visibilityState !== "visible") return false;
+    const hasEvidence = Boolean(c.hasMemoryEvidence || c.hasForegroundFreezeEvidence || c.hasJsErrorEvidence);
+    if (c.phase === "chat") return hasEvidence;
+    return c.tokenCount > 0 && hasEvidence;
   }
 
   function blackBoxPhase(c) {
     if (c.phase === "tail") return "生成已结束 · 收尾 " + (c.tailMs ?? 0) + " ms";
+    if (c.phase === "chat") return "聊天内进聊/驻留期（非生成期）";
     return c.tokenCount > 0 ? "已收到流式分块" : "未观测到流式分块";
   }
 
@@ -12847,11 +12991,14 @@ button.lt-btn.danger {
 
     const prevPulse = loadStoredJson(STORAGE_KEY_BB_PULSE);
     const prevStart = loadStoredJson(STORAGE_KEY_BB_START);
+    const prevChat = loadStoredJson(STORAGE_KEY_BB_CHAT);
+    removeStoredKey(STORAGE_KEY_BB_START);
+    removeStoredKey(STORAGE_KEY_BB_PULSE);
+    removeStoredKey(STORAGE_KEY_BB_CHAT);
+
     if (prevPulse && prevPulse.active) {
       // A normal unload needs no recovered record.
       if (prevPulse.cleanExit === true) {
-        removeStoredKey(STORAGE_KEY_BB_START);
-        removeStoredKey(STORAGE_KEY_BB_PULSE);
         log("上次监测已正常卸载");
         return;
       }
@@ -12862,8 +13009,6 @@ button.lt-btn.danger {
         state.recoveredCrash = report;
         if (!saveStoredJson(STORAGE_KEY_BB_CRASH, report)) bbEngine.storageFailed = true;
       }
-      removeStoredKey(STORAGE_KEY_BB_START);
-      removeStoredKey(STORAGE_KEY_BB_PULSE);
       if (!notableInterruption(report)) return;
       WIN.setTimeout(() => {
         if (state.cleaned || state.recoveredCrash !== report) return;
@@ -12875,9 +13020,27 @@ button.lt-btn.danger {
           );
         } catch (_) {}
       }, 1500);
-    } else {
-      removeStoredKey(STORAGE_KEY_BB_START);
-      removeStoredKey(STORAGE_KEY_BB_PULSE);
+    } else if (prevChat && prevChat.active) {
+      if (prevChat.cleanExit === true) {
+        log("上次聊天监测已正常卸载");
+        return;
+      }
+      const report = analyzeCrashAutopsy(prevChat);
+      if (notableInterruption(report) || !notableInterruption(state.recoveredCrash)) {
+        state.recoveredCrash = report;
+        if (!saveStoredJson(STORAGE_KEY_BB_CRASH, report)) bbEngine.storageFailed = true;
+      }
+      if (!notableInterruption(report)) return;
+      WIN.setTimeout(() => {
+        if (state.cleaned || state.recoveredCrash !== report) return;
+        try {
+          WIN.toastr?.info?.(
+            "上次进入/驻留聊天时异常中断，已保留线索，可在加速侠查看。",
+            "加速侠 · " + blackBoxPhase(report),
+            { timeOut: 8000 }
+          );
+        } catch (_) {}
+      }, 1500);
     }
   }
 
@@ -12929,8 +13092,12 @@ button.lt-btn.danger {
     bindEv("CHAT_CHANGED", id => {
       reloadTrace.chatEvent("CHAT_CHANGED", id);
       if (bbEngine.streaming) stopBlackBoxStreamSession("changed");
+      if (state.blackboxEnabled) beginBlackBoxChatSession();
     }, "chat_id_changed");
-    bindEv("CHAT_LOADED", () => reloadTrace.chatEvent("CHAT_LOADED"), "chatLoaded");
+    bindEv("CHAT_LOADED", () => {
+      reloadTrace.chatEvent("CHAT_LOADED");
+      if (state.blackboxEnabled && !bbEngine.streaming) beginBlackBoxChatSession();
+    }, "chatLoaded");
 
     bindEv("GENERATION_STOPPED", () => {
       reloadTrace.finish();
@@ -12943,6 +13110,14 @@ button.lt-btn.danger {
     WIN.addEventListener("click", reloadTrace.send, { ...sig, capture: true, passive: true });
     const markCleanExit = (e) => {
       reloadTrace.reset();
+      if (bbEngine.chatWatching || bbEngine.chatTimer !== null || bbEngine.chatMeta) {
+        if (bbEngine.chatMeta) {
+          bbEngine.chatMeta.cleanExit = true;
+          bbEngine.chatMeta.active = false;
+          bbEngine.chatMeta.exitEvent = e?.type || "unload";
+        }
+        stopBlackBoxChatSession({ silentUi: true });
+      }
       if (bbEngine.streaming || bbEngine.pulse || bbEngine.rafId !== null || bbEngine.heartbeatTimer !== null || bbEngine.mesObserver) {
         if (bbEngine.pulse) {
           bbEngine.pulse.cleanExit = true;
@@ -12956,8 +13131,12 @@ button.lt-btn.danger {
     WIN.addEventListener("pagehide", markCleanExit, sig);
 
     const onVisibilityChange = () => {
-      if (!bbEngine.streaming || !bbEngine.pulse) return;
       const hidden = isDocHidden();
+      if (bbEngine.chatWatching && bbEngine.chatMeta) {
+        bbEngine.chatMeta.visibilityState = hidden ? "hidden" : "visible";
+        if (!bbEngine.streaming) flushBlackBoxChatWatch();
+      }
+      if (!bbEngine.streaming || !bbEngine.pulse) return;
       bbEngine.pulse.visibilityState = hidden ? "hidden" : "visible";
       if (hidden) {
         bbEngine.inBackground = true;
@@ -12974,13 +13153,19 @@ button.lt-btn.danger {
       "error",
       (e) => {
         reloadTrace.error();
-        if (!bbEngine.streaming || !bbEngine.pulse) return;
         const src = e.filename ? `${shortUrl(e.filename)}:${e.lineno || 0}` : "";
-        bbEngine.pulse.errors.push({
+        const errEntry = {
           message: String(e.message || "Script error").slice(0, 140),
           source: src,
           time: nowTimeStr(),
-        });
+        };
+        if (bbEngine.chatWatching && bbEngine.chatMeta) {
+          bbEngine.chatMeta.errors.push(errEntry);
+          if (bbEngine.chatMeta.errors.length > 5) bbEngine.chatMeta.errors.shift();
+          if (!bbEngine.streaming) flushBlackBoxChatWatch();
+        }
+        if (!bbEngine.streaming || !bbEngine.pulse) return;
+        bbEngine.pulse.errors.push(errEntry);
         if (bbEngine.pulse.errors.length > 5) bbEngine.pulse.errors.shift();
         flushBlackBoxPulse();
       },
@@ -12991,15 +13176,21 @@ button.lt-btn.danger {
       "unhandledrejection",
       (e) => {
         reloadTrace.error();
-        if (!bbEngine.streaming || !bbEngine.pulse) return;
         const reason = e.reason;
         const msg = reason instanceof Error ? reason.message : String(reason || "Promise rejected");
         const caller = reason?.stack ? parseStackCaller(reason.stack) : null;
-        bbEngine.pulse.errors.push({
+        const errEntry = {
           message: msg.slice(0, 140),
           source: caller?.sourcePath || "",
           time: nowTimeStr(),
-        });
+        };
+        if (bbEngine.chatWatching && bbEngine.chatMeta) {
+          bbEngine.chatMeta.errors.push(errEntry);
+          if (bbEngine.chatMeta.errors.length > 5) bbEngine.chatMeta.errors.shift();
+          if (!bbEngine.streaming) flushBlackBoxChatWatch();
+        }
+        if (!bbEngine.streaming || !bbEngine.pulse) return;
+        bbEngine.pulse.errors.push(errEntry);
         if (bbEngine.pulse.errors.length > 5) bbEngine.pulse.errors.shift();
         flushBlackBoxPulse();
       },
@@ -13008,12 +13199,16 @@ button.lt-btn.danger {
 
     bbEngine.installed = true;
     bbEngine.phase = bbEngine.streaming ? "streaming" : "armed";
-    log("已启用轻量流式崩溃监测（已待命 · 零草稿存储）");
+    if (hasActiveChatSession(ctx) && !bbEngine.streaming) {
+      beginBlackBoxChatSession();
+    }
+    log("已启用轻量崩溃监测（进聊驻留+流式生成 · 零草稿存储）");
     return true;
   }
 
   function uninstallBlackBoxHooks() {
     reloadTrace.reset();
+    stopBlackBoxChatSession({ silentUi: true });
     stopBlackBoxStreamSession("disabled", { silentUi: true });
     if (!bbEngine.installed) {
       bbEngine.phase = "disabled";
@@ -13054,8 +13249,9 @@ button.lt-btn.danger {
   function buildCrashAutopsyMarkdown(c) {
     if (!c) return "";
     const risks = c.risks || {};
+    const titleKind = c.phase === "chat" ? "聊天监测中断记录" : "生成监测中断记录";
     const lines = [
-      `# SillyTavern 生成监测中断记录 (v${c.version || "未知"})`,
+      `# SillyTavern ${titleKind} (v${c.version || "未知"})`,
       `监测开始时间：${c.startedTimeStr || "-"} | 重载检出时间：${c.recoveredAt || "-"} | 角色：${c.charName || "-"} | 聊天：${c.chatId || "-"}`,
       "",
       "## 中断线索",
@@ -13139,6 +13335,9 @@ button.lt-btn.danger {
       } else if (bbEngine.streaming) {
         badge.textContent = bbEngine.tailTimer !== null ? "收尾采集中" : "生成采集中";
         badge.className = "lt-badge-pill on";
+      } else if (bbEngine.installed && state.blackboxEnabled && bbEngine.chatWatching) {
+        badge.textContent = "聊天监测中";
+        badge.className = "lt-badge-pill on";
       } else if (bbEngine.installed && state.blackboxEnabled) {
         badge.textContent = "已待命";
         badge.className = "lt-badge-pill on";
@@ -13153,13 +13352,16 @@ button.lt-btn.danger {
         status.textContent = `${blackBoxPhase(bbEngine.pulse)} · Token ${bbEngine.pulse.tokenCount} 次 · 最长帧冻结 ${fmtShort(bbEngine.pulse.maxFrameGapMs)} · iframe 新增 ${bbEngine.pulse.iframeRebuilds} 次`;
       } else if (!state.blackboxEnabled) {
         status.textContent = "关闭状态（零后台开销 · 无 RAF/心跳/DOM监听）";
+      } else if (bbEngine.chatWatching && bbEngine.chatMeta) {
+        const cm = bbEngine.chatMeta;
+        status.textContent = `进聊监测中（零 RAF ·「${cm.charName || "未知"}」）· 发送/流式时自动升级高频采样${cm.heapLastMB !== null ? ` · 堆 ${cm.heapLastMB}MB` : ""}`;
       } else if (state.lastGenHealth) {
         const h = state.lastGenHealth;
         const pm = h.probeMetrics;
         const costHint = pm ? `${typeof pm.startScanMs === "number" ? ` · 启动扫描 ${fmtShort(pm.startScanMs)}` : ""} · 探针心跳 ${pm.pulseFlushes}次/${fmtShort(pm.pulseFlushTotalMs)}` : "";
         status.textContent = `已待命（无活动采样）· 上次监测(${h.endedReason}) ${fmtShort(h.durationMs)}/${h.tokenCount}块 · 冻结 ${fmtShort(h.maxFrameGapMs)}${h.heapPeakMB !== null ? ` · 峰堆 ${h.heapPeakMB}MB` : ""}${costHint}`;
       } else {
-        status.textContent = "已待命 · 监听发送和聊天加载，生成开始或收到流式块后每 1.5 秒记录一次";
+        status.textContent = "已待命 · 进入聊天即轻量监测，生成开始或收到流式块后每 1.5 秒高频采样";
       }
     }
 
@@ -16262,16 +16464,16 @@ button.lt-btn.danger {
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
-                <label class="lt-switch-label" title="独立诊断，记录发送后的同聊重载、生成期卡顿与 iframe 活动。导出前请检查角色名等信息。">
+                <label class="lt-switch-label" title="进入聊天即开始轻量监测（零 RAF），覆盖进聊/驻留/流式生成期；导出前请检查角色名等信息。">
                   <input type="checkbox" class="lt-bb-chk" ${state.blackboxEnabled ? "checked" : ""}>
-                  <span>🛫 流式崩溃监测（黑匣子）</span>
+                  <span>🛫 聊天崩溃监测（黑匣子）</span>
                 </label>
                 <span class="lt-badge-pill lt-bb-badge ${state.blackboxEnabled ? "on" : ""}">${state.blackboxEnabled ? "监测中" : "未开启"}</span>
               </div>
               <div class="lt-row">
                 <button type="button" class="lt-btn lt-bb-precheck" style="flex:1;" title="立即扫描当前角色卡/预设/全局正则与流式渲染开关，提前排查崩溃隐患">体检当前流式崩溃风险</button>
               </div>
-              <div class="lt-sub-status">点击发送即开始排查同一聊天重载，生成结束后继续观察 5 秒。重载线索单独保留最近 5 条。手动关闭也可能留下中断记录，分享中断记录前请检查名称和报错详情。</div>
+              <div class="lt-sub-status">进入聊天即启动低开销驻留监测（零 RAF，防进聊或静置崩溃），发送生成时自动升级高频采样。重载线索保留最近 5 条；手动强杀也可能留下中断记录。</div>
               <div class="lt-sub-status lt-bb-status">关闭状态</div>
               <div class="lt-bb-reloads" hidden>
                 <div class="lt-sub-status lt-bb-reload-summary"></div>

@@ -1161,6 +1161,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
                 (!m.target.hasAttribute?.(AUDIO_BLOCKED_ATTR) || m.target.hasAttribute?.("src") || m.target.hasAttribute?.("autoplay"))
               ) {
                 scanAudioSubtree(m.target, true);
+              } else if (prefs.freezeCardAnimations && (m.attributeName === "class" || m.attributeName === "style")) {
+                needAnim = true;
               }
               continue;
             }
@@ -1177,7 +1179,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ["src", "srcset", "autoplay", "style"],
+          attributeFilter: ["src", "srcset", "autoplay", "style", "class"],
         }));
       }
     }
@@ -2151,6 +2153,66 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     st.cleanupFns?.push(st.unpatchWaapi);
   }
 
+  function freezeFrameInfiniteCssRules(idoc, st) {
+    if (!prefs.freezeCardAnimations || !idoc) return;
+    if (!st.animSavedStyles) st.animSavedStyles = [];
+    if (!st.patchedAnimOwners) st.patchedAnimOwners = new WeakSet();
+
+    const collectInfinite = (rules, out, stateRef) => {
+      if (!rules) return;
+      for (let i = 0; i < rules.length; i++) {
+        const rule = rules[i];
+        if (!rule) continue;
+        if (rule.style) {
+          const iter = readStyleDecl(rule.style, "animationIterationCount", "animation-iteration-count").value.trim().toLowerCase();
+          const anim = readStyleDecl(rule.style, "animation", "animation").value;
+          const isInf = iter === "infinite" || /\binfinite\b/i.test(anim);
+          if (isInf) {
+            stateRef.hasInfinite = true;
+            out.infiniteRules.push(rule);
+          } else {
+            const ps = readStyleDecl(rule.style, "animationPlayState", "animation-play-state").value.trim().toLowerCase();
+            if (ps === "running" && (!iter || iter === "infinite")) {
+              out.runningRules.push(rule);
+            }
+          }
+        }
+        const nested = tryCall(() => rule.cssRules, null);
+        if (nested && nested.length) collectInfinite(nested, out, stateRef);
+      }
+    };
+
+    const sheets = tryCall(() => Array.from(idoc.styleSheets || []), []);
+    for (const sheet of sheets) {
+      let rules;
+      try { rules = sheet?.cssRules; } catch { continue; }
+      if (!rules) continue;
+      const bucket = { infiniteRules: [], runningRules: [] };
+      const stateRef = { hasInfinite: false };
+      collectInfinite(rules, bucket, stateRef);
+      const targets = stateRef.hasInfinite ? [...bucket.infiniteRules, ...bucket.runningRules] : bucket.infiniteRules;
+      for (const rule of targets) {
+        if (st.patchedAnimOwners.has(rule)) continue;
+        const { value, priority } = readStyleDecl(rule.style, "animationPlayState", "animation-play-state");
+        st.animSavedStyles.push({ style: rule.style, value, priority });
+        st.patchedAnimOwners.add(rule);
+        writeStyleDecl(rule.style, "animationPlayState", "animation-play-state", "paused", "important");
+      }
+    }
+
+    if (!st.unpatchAnimRules) {
+      st.unpatchAnimRules = () => {
+        const saved = st.animSavedStyles?.splice(0) || [];
+        for (let i = saved.length - 1; i >= 0; i--) {
+          const item = saved[i];
+          writeStyleDecl(item.style, "animationPlayState", "animation-play-state", item.value, item.priority);
+        }
+        st.patchedAnimOwners = new WeakSet();
+      };
+      st.cleanupFns?.push(st.unpatchAnimRules);
+    }
+  }
+
   function reduceFrameEffects(idoc, st) {
     if (!prefs.reduceCardEffects || !idoc) return;
     const styleTarget = idoc.head || idoc.documentElement;
@@ -2213,15 +2275,23 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
                   if (!m.target.hasAttribute?.(AUDIO_BLOCKED_ATTR) || m.target.hasAttribute?.("src") || m.target.hasAttribute?.("autoplay")) {
                     scanAudioSubtree(m.target);
                   }
-                } else if (prefs.stabilizeCardLayout && m.attributeName === "style") {
-                  needLayout = true;
+                } else {
+                  if (prefs.freezeCardAnimations && (m.attributeName === "class" || m.attributeName === "style")) {
+                    needAnim = true;
+                  }
+                  if (prefs.stabilizeCardLayout && m.attributeName === "style") {
+                    needLayout = true;
+                  }
                 }
                 continue;
               }
               for (const n of m.addedNodes) {
                 if (n?.nodeType !== 1) continue;
                 if (prefs.blockCardAudio) scanAudioSubtree(n);
-                if (prefs.freezeCardAnimations) needAnim = true;
+                if (prefs.freezeCardAnimations) {
+                  needAnim = true;
+                  if (n.nodeName === "STYLE") freezeFrameInfiniteCssRules(idoc, st);
+                }
                 if (prefs.stabilizeCardLayout) needLayout = true;
               }
             }
@@ -2234,7 +2304,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ["src", "srcset", "autoplay", "style"],
+          attributeFilter: ["src", "srcset", "autoplay", "style", "class"],
         });
       }
 
@@ -2353,6 +2423,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     if (prefs.freezeCardAnimations) {
       patchFrameRaf(frame, iwin, idoc, st);
       patchFrameWaapi(iwin, st);
+      freezeFrameInfiniteCssRules(idoc, st);
       scanAnimationsInFrameDoc(idoc);
     } else {
       if (st.unpatchRaf) {
@@ -2362,6 +2433,10 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       if (st.unpatchWaapi) {
         st.unpatchWaapi();
         st.unpatchWaapi = null;
+      }
+      if (st.unpatchAnimRules) {
+        st.unpatchAnimRules();
+        st.unpatchAnimRules = null;
       }
     }
 
@@ -2590,6 +2665,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
                   (!m.target.hasAttribute?.(AUDIO_BLOCKED_ATTR) || m.target.hasAttribute?.("src") || m.target.hasAttribute?.("autoplay"))
                 ) {
                   scanAudioSubtree(m.target);
+                } else if (prefs.freezeCardAnimations && (m.attributeName === "class" || m.attributeName === "style")) {
+                  needAnim = true;
                 }
                 continue;
               }
@@ -2616,7 +2693,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
             childList: true,
             subtree: true,
             attributes: true,
-            attributeFilter: ["src", "srcset", "autoplay", "srcdoc", "style", "height"],
+            attributeFilter: ["src", "srcset", "autoplay", "srcdoc", "style", "height", "class"],
           });
         }
       }
@@ -2658,6 +2735,10 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         if (st.unpatchWaapi) {
           st.unpatchWaapi();
           st.unpatchWaapi = null;
+        }
+        if (st.unpatchAnimRules) {
+          st.unpatchAnimRules();
+          st.unpatchAnimRules = null;
         }
       }
     }
