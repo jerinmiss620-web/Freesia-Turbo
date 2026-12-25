@@ -1072,4 +1072,100 @@ test("freezeCardAnimations catches late async host overlay animationstart (tanuk
   env.guard.destroy();
 });
 
+test("blockCardAudio prevents error/retry DOM mutation storm on iframe audio#bgm-player & <source> and restores cleanly", () => {
+  const env = makeEnv();
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  const iframeHead = makeElement("head");
+  const iframeRoot = makeElement("html");
+  iframeRoot.appendChild(iframeHead);
+
+  const bgm = makeAudio({ id: "bgm-player", src: "https://cdn.example/bgm1.mp3", preload: "auto" });
+  const srcChild = makeElement("source", { src: "https://cdn.example/alt1.mp3" });
+  bgm.appendChild(srcChild);
+  iframeRoot.appendChild(bgm);
+
+  let rawDomMutWrites = 0;
+  let retryHandlerRuns = 0;
+  const rawSetAttr = bgm.setAttribute.bind(bgm);
+  const rawRemAttr = bgm.removeAttribute.bind(bgm);
+  bgm.setAttribute = function (k, v) {
+    rawDomMutWrites++;
+    return rawSetAttr(k, v);
+  };
+  bgm.removeAttribute = function (k) {
+    rawDomMutWrites++;
+    return rawRemAttr(k);
+  };
+
+  let srcRawMutWrites = 0;
+  const rawSrcSetAttr = srcChild.setAttribute.bind(srcChild);
+  srcChild.setAttribute = function (k, v) {
+    srcRawMutWrites++;
+    return rawSrcSetAttr(k, v);
+  };
+
+  const origLoad = bgm.load;
+  bgm.load = function () {
+    origLoad();
+    // Simulate browser firing error/abort during load(), causing card JS to retry backup URLs in a tight loop
+    if (retryHandlerRuns < 100) {
+      retryHandlerRuns++;
+      bgm.src = "https://cdn.example/bgm2.mp3";
+      bgm.setAttribute("src", "https://cdn.example/bgm2.mp3");
+      bgm.setAttribute("preload", "auto");
+      srcChild.src = "https://cdn.example/alt2.mp3";
+      srcChild.setAttribute("src", "https://cdn.example/alt2.mp3");
+      bgm.load();
+    }
+  };
+
+  const iframeDoc = {
+    head: iframeHead,
+    documentElement: iframeRoot,
+    createElement: (tag) => makeElement(tag),
+    querySelector: (sel) => iframeRoot.querySelectorAll(sel)[0] || null,
+    querySelectorAll: (sel) => iframeRoot.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = { HTMLAudioElement: class {} };
+  frame.contentWindow.HTMLAudioElement.prototype.play = () => Promise.resolve();
+  msg.appendChild(frame);
+  env.chat.appendChild(msg);
+
+  env.guard.boot();
+  env.guard.setPref("blockCardAudio", true);
+
+  // Neutralization only triggers 1 abort load(), and retries must cause ZERO further DOM writes or load() recursion
+  assert.equal(retryHandlerRuns, 1);
+  assert.equal(bgm.loads, 1);
+  const writesRightAfterEnable = rawDomMutWrites;
+  const srcWritesRightAfterEnable = srcRawMutWrites;
+
+  // Simulate aggressive card retry timer/listener hammering attributes and properties
+  for (let i = 0; i < 50; i++) {
+    bgm.src = `https://cdn.example/loop-${i}.mp3`;
+    bgm.setAttribute("src", `https://cdn.example/loop-${i}.mp3`);
+    bgm.setAttribute("preload", "auto");
+    bgm.removeAttribute("src");
+    srcChild.setAttribute("src", `https://cdn.example/src-loop-${i}.mp3`);
+    bgm.load();
+  }
+  assert.equal(rawDomMutWrites, writesRightAfterEnable);
+  assert.equal(srcRawMutWrites, srcWritesRightAfterEnable);
+  assert.equal(bgm.loads, 1);
+
+  // Restoring cleans instance hooks and restores media cleanly
+  env.guard.setPref("blockCardAudio", false);
+  assert.equal(bgm.hasAttribute("data-ft-audio-blocked"), false);
+  assert.ok(bgm.getAttribute("src"));
+  assert.equal(bgm.preload, "auto");
+  assert.ok(srcChild.getAttribute("src"));
+  env.guard.destroy();
+});
+
+
 

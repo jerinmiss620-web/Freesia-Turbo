@@ -352,10 +352,13 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   const listeners = new Set();
   const savedAudioState = new WeakMap();
   const savedSourceState = new WeakMap();
+  const savedSourceHooks = new WeakMap();
   const savedAudioHooks = new WeakMap();
   const blockedAudioSet = new Set();
   const lazyAudioStubs = new Set();
   const guardedAudioInstances = new WeakSet();
+  const audioAbortedOnce = new WeakSet();
+  const audioMutationWindow = new WeakMap();
   const countedAudioSources = new WeakSet();
   const pausedAnimations = new Set();
   const hostOverlayRoots = new Set();
@@ -491,7 +494,88 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     });
   }
 
+  function isAudioMutationCoolingDown(audioEl) {
+    if (!audioEl) return false;
+    const now = Date.now();
+    const rec = audioMutationWindow.get(audioEl);
+    if (!rec || now - rec.start > 500) {
+      audioMutationWindow.set(audioEl, { start: now, count: 1 });
+      return false;
+    }
+    rec.count++;
+    return rec.count > 10;
+  }
+
+  function guardSourceElement(sourceEl) {
+    if (!sourceEl || savedSourceHooks.has(sourceEl)) return;
+    const origSetAttr = sourceEl.setAttribute;
+    const origRemoveAttr = sourceEl.removeAttribute;
+    savedSourceHooks.set(sourceEl, {
+      origSrcDesc: Object.getOwnPropertyDescriptor(sourceEl, "src") || null,
+      hasOwnSetAttr: Object.prototype.hasOwnProperty.call(sourceEl, "setAttribute"),
+      origSetAttr,
+      hasOwnRemoveAttr: Object.prototype.hasOwnProperty.call(sourceEl, "removeAttribute"),
+      origRemoveAttr,
+    });
+    try {
+      Object.defineProperty(sourceEl, "src", {
+        configurable: true,
+        get() { return ""; },
+        set(val) {
+          const prev = savedSourceState.get(sourceEl) || {};
+          if (val != null && String(val)) {
+            savedSourceState.set(sourceEl, { ...prev, hadSrcAttr: true, srcAttr: String(val) });
+          }
+        },
+      });
+    } catch {}
+    if (typeof origSetAttr === "function") {
+      try {
+        sourceEl.setAttribute = function guardedSourceSetAttr(name, value) {
+          const key = String(name || "").toLowerCase();
+          if (prefs.blockCardAudio && (key === "src" || key === "srcset")) {
+            const prev = savedSourceState.get(sourceEl) || {};
+            if (value != null && String(value)) {
+              if (key === "src") savedSourceState.set(sourceEl, { ...prev, hadSrcAttr: true, srcAttr: String(value) });
+              else savedSourceState.set(sourceEl, { ...prev, hadSrcsetAttr: true, srcsetAttr: String(value) });
+            }
+            return;
+          }
+          return origSetAttr.call(this, name, value);
+        };
+      } catch {}
+    }
+    if (typeof origRemoveAttr === "function") {
+      try {
+        sourceEl.removeAttribute = function guardedSourceRemoveAttr(name) {
+          const key = String(name || "").toLowerCase();
+          if (prefs.blockCardAudio && (key === "src" || key === "srcset")) return;
+          return origRemoveAttr.call(this, name);
+        };
+      } catch {}
+    }
+  }
+
   function restoreSourceOriginal(sourceEl) {
+    const hook = savedSourceHooks.get(sourceEl);
+    if (hook) {
+      savedSourceHooks.delete(sourceEl);
+      if (hook.origSrcDesc) {
+        try { Object.defineProperty(sourceEl, "src", hook.origSrcDesc); } catch {}
+      } else {
+        try { delete sourceEl.src; } catch {}
+      }
+      if (hook.hasOwnSetAttr) {
+        try { sourceEl.setAttribute = hook.origSetAttr; } catch {}
+      } else {
+        try { delete sourceEl.setAttribute; } catch {}
+      }
+      if (hook.hasOwnRemoveAttr) {
+        try { sourceEl.removeAttribute = hook.origRemoveAttr; } catch {}
+      } else {
+        try { delete sourceEl.removeAttribute; } catch {}
+      }
+    }
     const saved = savedSourceState.get(sourceEl);
     if (!saved) return;
     savedSourceState.delete(sourceEl);
@@ -519,40 +603,75 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     });
   }
 
-  function neutralizeAudioElement(audioEl) {
+  function neutralizeAudioElement(audioEl, guardInstance = true) {
     if (!audioEl || audioEl.nodeName !== "AUDIO") return false;
+    if (isAudioMutationCoolingDown(audioEl)) return false;
+
+    const alreadyGuarded = guardedAudioInstances.has(audioEl);
     saveAudioOriginal(audioEl);
 
     const sources = tryCall(() => Array.from(audioEl.querySelectorAll?.("source") || []), []);
     let hadMedia = Boolean(audioEl.getAttribute?.("src") || audioEl.currentSrc);
+    let dirty = Boolean(
+      audioEl.hasAttribute?.("src") ||
+      audioEl.hasAttribute?.("autoplay") ||
+      audioEl.getAttribute?.("preload") !== "none" ||
+      audioEl.getAttribute?.(AUDIO_BLOCKED_ATTR) !== "1"
+    );
 
     for (const srcEl of sources) {
       saveSourceOriginal(srcEl);
       if (srcEl.hasAttribute?.("src")) {
         hadMedia = true;
+        dirty = true;
         srcEl.removeAttribute("src");
       }
       if (srcEl.hasAttribute?.("srcset")) {
         hadMedia = true;
+        dirty = true;
         srcEl.removeAttribute("srcset");
       }
+      if (guardInstance) guardSourceElement(srcEl);
     }
 
+    if (!dirty && alreadyGuarded) {
+      return false;
+    }
+
+    const hookBefore = savedAudioHooks.get(audioEl);
+    const origPause = hookBefore?.origPause || audioEl.pause;
+    const origLoad = hookBefore?.origLoad || audioEl.load;
+    const origSetAttr = hookBefore?.origSetAttr || audioEl.setAttribute;
+    const origRemoveAttr = hookBefore?.origRemoveAttr || audioEl.removeAttribute;
+
     audioEl.autoplay = false;
-    audioEl.removeAttribute?.("autoplay");
+    if (audioEl.hasAttribute?.("autoplay")) {
+      tryCall(() => origRemoveAttr?.call(audioEl, "autoplay"));
+    }
     audioEl.muted = true;
     audioEl.preload = "none";
-    audioEl.setAttribute?.("preload", "none");
+    if (audioEl.getAttribute?.("preload") !== "none") {
+      tryCall(() => origSetAttr?.call(audioEl, "preload", "none"));
+    }
     if (audioEl.hasAttribute?.("src")) {
       hadMedia = true;
-      audioEl.removeAttribute("src");
+      tryCall(() => origRemoveAttr?.call(audioEl, "src"));
     }
-    tryCall(() => audioEl.pause?.());
-    if (hadMedia) {
-      tryCall(() => audioEl.load?.());
+    if (audioEl.getAttribute?.(AUDIO_BLOCKED_ATTR) !== "1") {
+      tryCall(() => origSetAttr?.call(audioEl, AUDIO_BLOCKED_ATTR, "1"));
     }
-    audioEl.setAttribute?.(AUDIO_BLOCKED_ATTR, "1");
+    tryCall(() => origPause?.call(audioEl));
     blockedAudioSet.add(audioEl);
+
+    if (guardInstance && !alreadyGuarded) {
+      guardDetachedAudioInstance(audioEl, origSetAttr);
+    }
+
+    // Abort in-flight load at most once AFTER instance hooks are active so synchronous/async error handlers cannot re-assign src.
+    if (hadMedia && !audioAbortedOnce.has(audioEl)) {
+      audioAbortedOnce.add(audioEl);
+      tryCall(() => origLoad?.call(audioEl));
+    }
     return true;
   }
 
@@ -562,6 +681,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     for (const srcEl of sources) {
       restoreSourceOriginal(srcEl);
     }
+    audioAbortedOnce.delete(audioEl);
+    audioMutationWindow.delete(audioEl);
     if (guardedAudioInstances.has(audioEl)) {
       guardedAudioInstances.delete(audioEl);
       const hook = savedAudioHooks.get(audioEl);
@@ -577,6 +698,11 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         } else {
           try { delete audioEl.setAttribute; } catch {}
         }
+        if (hook.hasOwnRemoveAttr) {
+          try { audioEl.removeAttribute = hook.origRemoveAttr; } catch {}
+        } else {
+          try { delete audioEl.removeAttribute; } catch {}
+        }
         if (hook.hasOwnPlay) {
           try { audioEl.play = hook.origPlay; } catch {}
         } else {
@@ -590,6 +716,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       } else {
         try { delete audioEl.src; } catch {}
         try { delete audioEl.setAttribute; } catch {}
+        try { delete audioEl.removeAttribute; } catch {}
         try { delete audioEl.play; } catch {}
         try { delete audioEl.load; } catch {}
       }
@@ -625,16 +752,23 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     if (!audioEl || guardedAudioInstances.has(audioEl)) return;
     guardedAudioInstances.add(audioEl);
     saveAudioOriginal(audioEl);
+    const origSetAttr = typeof origSetAttribute === "function" ? origSetAttribute : audioEl.setAttribute;
+    const origRemoveAttr = audioEl.removeAttribute;
     savedAudioHooks.set(audioEl, {
       origSrcDesc: Object.getOwnPropertyDescriptor(audioEl, "src") || null,
       hasOwnSetAttr: Object.prototype.hasOwnProperty.call(audioEl, "setAttribute"),
-      origSetAttr: typeof origSetAttribute === "function" ? origSetAttribute : audioEl.setAttribute,
+      origSetAttr,
+      hasOwnRemoveAttr: Object.prototype.hasOwnProperty.call(audioEl, "removeAttribute"),
+      origRemoveAttr,
       hasOwnPlay: Object.prototype.hasOwnProperty.call(audioEl, "play"),
       origPlay: audioEl.play,
       hasOwnLoad: Object.prototype.hasOwnProperty.call(audioEl, "load"),
       origLoad: audioEl.load,
+      origPause: audioEl.pause,
     });
-    audioEl.setAttribute?.(AUDIO_BLOCKED_ATTR, "1");
+    if (audioEl.getAttribute?.(AUDIO_BLOCKED_ATTR) !== "1") {
+      tryCall(() => origSetAttr?.call(audioEl, AUDIO_BLOCKED_ATTR, "1"));
+    }
     audioEl.preload = "none";
     audioEl.muted = true;
     audioEl.autoplay = false;
@@ -675,11 +809,11 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       });
     } catch {}
 
-    if (typeof origSetAttribute === "function") {
+    if (typeof origSetAttr === "function") {
       try {
         audioEl.setAttribute = function guardedSetAttribute(name, value) {
           const key = String(name || "").toLowerCase();
-          if (key === "src") {
+          if (prefs.blockCardAudio && key === "src") {
             const prev = savedAudioState.get(audioEl) || {};
             if (value != null && String(value)) {
               savedAudioState.set(audioEl, { ...prev, hadSrcAttr: true, srcAttr: String(value) });
@@ -690,12 +824,27 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
             }
             return;
           }
-          if (key === "autoplay") {
+          if (prefs.blockCardAudio && key === "autoplay") {
             const prev = savedAudioState.get(audioEl) || {};
             savedAudioState.set(audioEl, { ...prev, hadAutoplayAttr: true, autoplay: true });
             return;
           }
-          return origSetAttribute.call(this, name, value);
+          if (prefs.blockCardAudio && (key === "preload" || key === "muted")) {
+            return;
+          }
+          return origSetAttr.call(this, name, value);
+        };
+      } catch {}
+    }
+
+    if (typeof origRemoveAttr === "function") {
+      try {
+        audioEl.removeAttribute = function guardedRemoveAttribute(name) {
+          const key = String(name || "").toLowerCase();
+          if (prefs.blockCardAudio && (key === "src" || key === "autoplay" || key === "preload" || key === "muted")) {
+            return;
+          }
+          return origRemoveAttr.call(this, name);
         };
       } catch {}
     }
@@ -788,14 +937,12 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     blockedJsAudioCount = 0;
   }
 
-  function scanAudioSubtree(root, guardInstances = false) {
+  function scanAudioSubtree(root, guardInstances = true) {
     if (!prefs.blockCardAudio || !root) return false;
     let changed = false;
     const blockOne = (audio) => {
       if (!audio || isNativeHostAudio(audio)) return false;
-      const hit = neutralizeAudioElement(audio);
-      if (guardInstances) guardDetachedAudioInstance(audio, audio.setAttribute);
-      return hit;
+      return neutralizeAudioElement(audio, guardInstances);
     };
     if (root.nodeName === "AUDIO") {
       changed = blockOne(root) || changed;
@@ -1495,6 +1642,15 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     for (const anim of list) {
       pauseAnimationIfMatching(anim, idoc.documentElement || idoc, false);
     }
+    const frameEls = collectSubtreeElements(idoc.documentElement || idoc, 320);
+    for (const el of frameEls) {
+      if (el?.shadowRoot?.getAnimations) {
+        const sList = tryCall(() => el.shadowRoot.getAnimations({ subtree: true }) || [], []);
+        for (const anim of sList) {
+          pauseAnimationIfMatching(anim, el.shadowRoot, false);
+        }
+      }
+    }
   }
 
   function resumeAllPausedAnimations() {
@@ -1526,8 +1682,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const audio = target.nodeName === "AUDIO" ? target : target.nodeName === "SOURCE" ? target.closest?.("audio") : null;
     if (!audio || isNativeHostAudio(audio)) return;
     ensureShadowRootTrackedForNode(audio);
-    neutralizeAudioElement(audio);
-    if (isInsideChatOrShadow(audio)) guardDetachedAudioInstance(audio, audio.setAttribute);
+    neutralizeAudioElement(audio, true);
     event.stopImmediatePropagation?.();
   }
 
@@ -2156,7 +2311,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
               enumerable: origFramePlayDesc.enumerable,
               value: function guardedFramePlay(...args) {
                 if (prefs.blockCardAudio && this?.nodeName === "AUDIO") {
-                  neutralizeAudioElement(this);
+                  neutralizeAudioElement(this, true);
                   return Promise.resolve();
                 }
                 return origPlay.apply(this, args);
@@ -2189,7 +2344,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         styleEl.textContent = `audio[${AUDIO_BLOCKED_ATTR}]{opacity:.45 !important;pointer-events:none !important;}`;
         styleTarget.appendChild(styleEl);
       }
-      scanAudioSubtree(idoc.documentElement || idoc);
+      scanAudioSubtree(idoc.documentElement || idoc, true);
     } else if (st.unpatchAudio) {
       st.unpatchAudio();
       st.unpatchAudio = null;

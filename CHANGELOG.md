@@ -2,6 +2,13 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.4.60 (2026-12-26)
+
+- **彻底根治「🔇 禁止角色卡音乐加载与发声」遭遇 `audio#bgm-player` 错误重试循环时的百万次 DOM 震荡与重启崩溃风险**：
+  - 修复同源 `iframe` 与 `#chat` 内静态 `<audio>`/`<source>` 节点在剥离 `src` 调用 `load()` 后若卡片监听 `error`/`abort`/`emptied` 不断切源重试（如 `audio#bgm-player`），引发 `MutationObserver` 与脚本之间 **每秒数万次 DOM 属性互搏（20 秒百万次变更）** 导致 WebView OOM/重启的问题。
+  - `neutralizeAudioElement()` 改为**先安装实例属性/方法拦截（含 `.src`、`setAttribute`、`removeAttribute`、`load`、`play` 及子 `<source>` 节点），再单次调用原生 `load()` 中断请求**，并引入单位时间高频重写熔断保护与冗余属性跳过，使后续重设 `src`/`preload` 变为零 DOM 改写。
+  - 同源 `iframe` 动画扫描同步兼容内部开放 `ShadowRoot`。
+
 ## v1.4.59 (2026-12-25)
 
 - **修复宿主页异步浮窗（如狸猫机悬浮球 `tanuki-phone-float`）动画漏网**：
