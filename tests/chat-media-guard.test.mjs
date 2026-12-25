@@ -997,3 +997,79 @@ test("chatMediaGuard blocks ShadowDOM audio/animations/blur inside #chat and det
   env.guard.destroy();
 });
 
+test("freezeCardAnimations catches late async host overlay animationstart (tanuki-phone-float) & nested overlay ShadowDOM and restores cleanly", async () => {
+  const env = makeEnv();
+  const docListeners = new Map();
+  env.doc.addEventListener = (ev, fn) => {
+    if (!docListeners.has(ev)) docListeners.set(ev, new Set());
+    docListeners.get(ev).add(fn);
+  };
+  env.doc.removeEventListener = (ev, fn) => {
+    docListeners.get(ev)?.delete(fn);
+  };
+  env.win.getComputedStyle = (el) => ({
+    position: el.id === "tanuki-phone-ball" || el.id === "tanuki-phone-panel" ? "fixed" : "static",
+  });
+  env.win.Element = class {};
+  env.win.Element.prototype.attachShadow = function (init) {
+    return this.attachShadow(init);
+  };
+
+  env.guard.boot();
+  env.guard.setPref("freezeCardAnimations", true);
+  env.guard.setPref("reduceCardEffects", true);
+  assert.equal((docListeners.get("animationstart")?.size || 0), 1);
+
+  // Async overlay ball mounted after toggles were already active (like tanuki-phone loader)
+  const ball = makeElement("div");
+  ball.id = "tanuki-phone-ball";
+  const svg = makeElement("svg");
+  ball.appendChild(svg);
+  env.body.appendChild(ball);
+
+  const floatAnim = makeAnim("tanuki-phone-float", Infinity, "running", svg);
+  svg.getAnimations = () => [floatAnim];
+
+  // Dispatch capture animationstart on doc as Chrome does on first rendered frame
+  for (const fn of docListeners.get("animationstart") || []) {
+    fn({ target: svg });
+  }
+  assert.equal(floatAnim.playState, "paused");
+
+  // Nested ShadowRoot inside #tanuki-phone-panel (.tk-xpage)
+  const panel = makeElement("div");
+  panel.id = "tanuki-phone-panel";
+  const xpage = makeElement("div");
+  xpage.className = "tk-xpage";
+  panel.appendChild(xpage);
+  env.body.appendChild(panel);
+
+  const xpageSr = makeElement("#shadow-root");
+  xpageSr.host = xpage;
+  xpageSr.getRootNode = () => xpageSr;
+  const innerAnimNode = makeElement("div");
+  xpageSr.appendChild(innerAnimNode);
+  const haloAnim = makeAnim("tanuki-phone-halo", Infinity, "running", innerAnimNode);
+  xpageSr.getAnimations = () => [haloAnim];
+  xpage.attachShadow = () => {
+    xpage.shadowRoot = xpageSr;
+    return xpageSr;
+  };
+  env.win.Element.prototype.attachShadow.call(xpage, { mode: "open" });
+  await Promise.resolve();
+
+  assert.equal(haloAnim.playState, "paused");
+  assert.ok(xpageSr.children.some((c) => c.getAttribute?.("data-ft-cmg-style") === "effects"));
+
+  // Disabling restores all animations, removes nested shadow style, and unbinds doc listener
+  env.guard.setPref("freezeCardAnimations", false);
+  env.guard.setPref("reduceCardEffects", false);
+  assert.equal(floatAnim.playState, "running");
+  assert.equal(haloAnim.playState, "running");
+  assert.equal(xpageSr.children.some((c) => c.getAttribute?.("data-ft-cmg-style") === "effects"), false);
+  assert.equal((docListeners.get("animationstart")?.size || 0), 0);
+
+  env.guard.destroy();
+});
+
+

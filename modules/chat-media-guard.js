@@ -337,6 +337,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   let chatObserver = null;
   let bodyObserver = null;
   let rootObserver = null;
+  let docAnimListenerBound = false;
   let eventBus = null;
   let offChatChanged = null;
   let animScanScheduled = false;
@@ -359,6 +360,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   const pausedAnimations = new Set();
   const hostOverlayRoots = new Set();
   const shadowEffectStyles = new Map();
+  const overlayShadowStates = new Map();
   const chatShadowStates = new Map();
   const frameStates = new Map();
 
@@ -1163,6 +1165,87 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
   }
 
+  function findEscapedOverlayAncestor(target) {
+    if (!target || isInsideChatOrShadow(target)) return null;
+    let cur = target;
+    for (let i = 0; i < 20 && cur; i++) {
+      for (const overlay of hostOverlayRoots) {
+        if (overlay?.isConnected === false) continue;
+        if (cur === overlay || tryCall(() => overlay.contains?.(cur), false)) return overlay;
+      }
+      if ((doc?.body && cur.parentElement === doc.body) || (doc?.documentElement && cur.parentElement === doc.documentElement)) {
+        if (isHostEscapedOverlayRoot(cur)) return cur;
+      }
+      if (cur.parentElement) {
+        cur = cur.parentElement;
+        continue;
+      }
+      const root = tryCall(() => cur.getRootNode?.(), null);
+      if (!root || root === doc || !root.host || root.host === cur) break;
+      cur = root.host;
+    }
+    return null;
+  }
+
+  function trackOverlayShadowRoot(sr, host, overlay) {
+    if (!sr || !host || !(prefs.freezeCardAnimations || prefs.reduceCardEffects)) return;
+    let st = overlayShadowStates.get(sr);
+    if (!st) {
+      st = { sr, host, overlay: overlay || host, onAnim: null, styleEl: null, listenersAttached: false };
+      overlayShadowStates.set(sr, st);
+    } else {
+      st.host = host;
+      if (overlay) st.overlay = overlay;
+    }
+    if (!st.listenersAttached) {
+      st.listenersAttached = true;
+      st.onAnim = (ev) => onCaptureAnimationStart(sr, false, ev);
+      sr.addEventListener?.("animationstart", st.onAnim, true);
+    }
+    if (prefs.reduceCardEffects && doc?.createElement && !shadowEffectStyles.has(host)) {
+      if (!st.styleEl) {
+        const s = doc.createElement("style");
+        s.setAttribute?.(FRAME_STYLE_ATTR, "effects");
+        s.textContent = "*,*::before,*::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}";
+        st.styleEl = s;
+        tryCall(() => sr.appendChild?.(s));
+      }
+    } else if (st.styleEl && (!prefs.reduceCardEffects || shadowEffectStyles.has(host))) {
+      tryCall(() => st.styleEl.remove?.());
+      st.styleEl = null;
+    }
+    if (prefs.freezeCardAnimations) {
+      const sList = tryCall(() => sr.getAnimations?.({ subtree: true }) || [], []);
+      for (const anim of sList) {
+        pauseAnimationIfMatching(anim, sr, false);
+      }
+    }
+    const nested = collectSubtreeElements(sr, 120);
+    for (const el of nested) {
+      if (el?.shadowRoot) trackOverlayShadowRoot(el.shadowRoot, el, st.overlay);
+    }
+  }
+
+  function cleanupOverlayShadowState(sr) {
+    const st = overlayShadowStates.get(sr);
+    if (!st) return;
+    overlayShadowStates.delete(sr);
+    if (st.listenersAttached) {
+      if (st.onAnim) sr.removeEventListener?.("animationstart", st.onAnim, true);
+      st.listenersAttached = false;
+    }
+    if (st.styleEl) {
+      tryCall(() => st.styleEl.remove?.());
+      st.styleEl = null;
+    }
+  }
+
+  function cleanupAllOverlayShadows() {
+    for (const sr of Array.from(overlayShadowStates.keys())) {
+      cleanupOverlayShadowState(sr);
+    }
+  }
+
   function installHostAttachShadowHook() {
     if (!anyEnabled()) {
       uninstallHostAttachShadowHook();
@@ -1187,10 +1270,14 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
             if (disposed || !anyEnabled()) return;
             if (isInsideChatOrShadow(host)) {
               trackChatShadowRoot(sr, host);
-            } else if ((prefs.freezeCardAnimations || prefs.reduceCardEffects) && isHostEscapedOverlayRoot(host)) {
-              hostOverlayRoots.add(host);
-              syncOverlayEffects(host);
-              if (prefs.freezeCardAnimations) scheduleAnimationScan();
+            } else if (prefs.freezeCardAnimations || prefs.reduceCardEffects) {
+              const overlay = findEscapedOverlayAncestor(host);
+              if (overlay) {
+                hostOverlayRoots.add(overlay);
+                syncOverlayEffects(overlay);
+                trackOverlayShadowRoot(sr, host, overlay);
+                if (prefs.freezeCardAnimations) scheduleAnimationScan();
+              }
             }
           });
         }
@@ -1245,6 +1332,13 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         tryCall(() => s.remove?.());
       }
     }
+    if (prefs.freezeCardAnimations || prefs.reduceCardEffects) {
+      if (el.shadowRoot) trackOverlayShadowRoot(el.shadowRoot, el, el);
+      const kids = collectSubtreeElements(el, 80);
+      for (const k of kids) {
+        if (k?.shadowRoot) trackOverlayShadowRoot(k.shadowRoot, k, el);
+      }
+    }
   }
 
   function scanHostEscapedOverlays() {
@@ -1280,6 +1374,13 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         shadowEffectStyles.delete(el);
         tryCall(() => s.remove?.());
       }
+    }
+    for (const [sr, st] of Array.from(overlayShadowStates.entries())) {
+      if (st.styleEl) {
+        tryCall(() => st.styleEl.remove?.());
+        st.styleEl = null;
+      }
+      if (!prefs.freezeCardAnimations) cleanupOverlayShadowState(sr);
     }
   }
 
@@ -1374,6 +1475,16 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         for (const anim of sList) {
           pauseAnimationIfMatching(anim, null, false);
         }
+      }
+    }
+    for (const [sr, st] of Array.from(overlayShadowStates.entries())) {
+      if (st?.host?.isConnected === false) {
+        cleanupOverlayShadowState(sr);
+        continue;
+      }
+      const sList = tryCall(() => sr.getAnimations?.({ subtree: true }) || [], []);
+      for (const anim of sList) {
+        pauseAnimationIfMatching(anim, sr, false);
       }
     }
   }
@@ -2173,11 +2284,28 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     onCaptureAnimationStart(chatEl, true, e);
   }
 
+  function onDocOverlayAnimStart(e) {
+    if (!prefs.freezeCardAnimations || !e?.target) return;
+    if (isInsideChatOrShadow(e.target)) return;
+    const overlay = findEscapedOverlayAncestor(e.target);
+    if (!overlay) return;
+    if (!hostOverlayRoots.has(overlay)) {
+      hostOverlayRoots.add(overlay);
+      syncOverlayEffects(overlay);
+    }
+    onCaptureAnimationStart(null, false, e);
+  }
+
   function detachBodyObserver() {
     bodyObserver?.disconnect();
     bodyObserver = null;
     rootObserver?.disconnect();
     rootObserver = null;
+    if (docAnimListenerBound) {
+      doc?.removeEventListener?.("animationstart", onDocOverlayAnimStart, true);
+      docAnimListenerBound = false;
+    }
+    cleanupAllOverlayShadows();
   }
 
   function syncBodyObserver() {
@@ -2185,6 +2313,18 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     if (!needHostObs || !doc?.body) {
       detachBodyObserver();
       return;
+    }
+    if (prefs.freezeCardAnimations) {
+      if (!docAnimListenerBound && doc?.addEventListener) {
+        doc.addEventListener("animationstart", onDocOverlayAnimStart, true);
+        docAnimListenerBound = true;
+      }
+    } else if (docAnimListenerBound) {
+      doc?.removeEventListener?.("animationstart", onDocOverlayAnimStart, true);
+      docAnimListenerBound = false;
+    }
+    if (!prefs.freezeCardAnimations && !prefs.reduceCardEffects) {
+      cleanupAllOverlayShadows();
     }
     if (prefs.blockCardAudio) scanHostEscapedAudios();
     if (prefs.freezeCardAnimations || prefs.reduceCardEffects) scanHostEscapedOverlays();
