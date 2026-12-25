@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.53)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.54)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -230,7 +230,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.53";
+  const VERSION = "1.4.54";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -14012,25 +14012,33 @@ button.lt-btn.danger {
     if (!snap) return;
     const audioChk = root.querySelector(".lt-cmg-audio-chk");
     const animChk = root.querySelector(".lt-cmg-anim-chk");
+    const layoutChk = root.querySelector(".lt-cmg-layout-chk");
     const badge = root.querySelector(".lt-cmg-badge");
     const status = root.querySelector(".lt-cmg-status");
     if (audioChk) audioChk.checked = Boolean(snap.prefs.blockCardAudio);
     if (animChk) animChk.checked = Boolean(snap.prefs.freezeCardAnimations);
-    const onCount = (snap.prefs.blockCardAudio ? 1 : 0) + (snap.prefs.freezeCardAnimations ? 1 : 0);
+    if (layoutChk) layoutChk.checked = Boolean(snap.prefs.stabilizeCardLayout);
+    const onCount =
+      (snap.prefs.blockCardAudio ? 1 : 0) +
+      (snap.prefs.freezeCardAnimations ? 1 : 0) +
+      (snap.prefs.stabilizeCardLayout ? 1 : 0);
     if (badge) {
-      badge.textContent = onCount > 0 ? `已开启 ${onCount}/2` : "未开启";
+      badge.textContent = onCount > 0 ? `已开启 ${onCount}/3` : "未开启";
       badge.classList.toggle("on", onCount > 0);
     }
     if (status) {
       if (onCount === 0) {
-        status.textContent = "关闭状态（原卡音频与动效全部正常加载播放）";
+        status.textContent = "关闭状态（原卡音频、动效与自适应高度全部正常加载运行）";
       } else {
         const parts = [];
         if (snap.prefs.blockCardAudio) {
           parts.push(`音频屏蔽中（已拦截 ${snap.stats.blockedAudioCount} 处）`);
         }
         if (snap.prefs.freezeCardAnimations) {
-          parts.push(`无限动画已冻结（已暂停 ${snap.stats.frozenAnimationCount} 个）`);
+          parts.push(`无限动画/帧循环已冻结（已暂停 ${snap.stats.frozenAnimationCount} 处）`);
+        }
+        if (snap.prefs.stabilizeCardLayout) {
+          parts.push(`防无限撑高中（已稳定 ${snap.stats.stabilizedLayoutCount ?? 0} 个卡片）`);
         }
         if (snap.stats.guardedFrameCount > 0) {
           parts.push(`覆盖同源卡片框架 ${snap.stats.guardedFrameCount} 个`);
@@ -15353,10 +15361,11 @@ button.lt-btn.danger {
     }
     const hasCmg = Boolean(chatMediaGuard);
     if (chatMediaGuard?.prefs?.blockCardAudio) enabledNames.push("禁角色卡音乐");
-    if (chatMediaGuard?.prefs?.freezeCardAnimations) enabledNames.push("冻结消息无限动画");
+    if (chatMediaGuard?.prefs?.freezeCardAnimations) enabledNames.push("冻结消息无限动画与帧循环");
+    if (chatMediaGuard?.prefs?.stabilizeCardLayout) enabledNames.push("阻止卡片无限撑高");
     const extra = renderBudget.summary();
     enabledNames.push(...extra.names);
-    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 2 : 0);
+    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 3 : 0);
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
@@ -15380,6 +15389,7 @@ button.lt-btn.danger {
       sortableLeakCleanup: Boolean(frontendBoosts?.prefs?.sortableLeakCleanup),
       blockCardAudio: Boolean(chatMediaGuard?.prefs?.blockCardAudio),
       freezeCardAnimations: Boolean(chatMediaGuard?.prefs?.freezeCardAnimations),
+      stabilizeCardLayout: Boolean(chatMediaGuard?.prefs?.stabilizeCardLayout),
       autoCleanDisabledExtensions: Boolean(extCleaner?.prefs?.autoCleanOnBoot),
       charPreflightAutoWarn: Boolean(charPreflight?.prefs?.autoWarnOnSwitch),
       records: state.records.length,
@@ -15888,17 +15898,22 @@ button.lt-btn.danger {
                 <span class="lt-section-label">🎭 重卡音画降负（可选 · 默认关闭）</span>
                 <span class="lt-badge-pill lt-cmg-badge">未开启</span>
               </div>
-              <label class="lt-switch-label" title="彻底拦截聊天正文与同源内嵌卡片中的音频加载与播放（含 <audio>、new Audio 与 AudioContext），节省网络与解码内存，不改动卡数据">
+              <label class="lt-switch-label" title="彻底拦截聊天正文、同源内嵌卡片以及卡片逃逸到主页面的 BGM、音效、内置播放器加载与播放，不影响酒馆原生提示音，不改动卡数据">
                 <input type="checkbox" class="lt-cmg-audio-chk">
-                <span>🔇 禁止角色卡音乐加载与发声（彻底禁音与拉流）</span>
+                <span>🔇 禁止角色卡音乐加载与发声（含宿主页逃逸播放器）</span>
               </label>
-              <div class="lt-sub-status">受限说明：开启后将彻底阻止角色卡正文与同源内嵌卡片内的 BGM、剧情音效、卡内自带语音/播放器加载与出声（点播放也无声；酒馆自带消息提示音不受影响，纯跨域外链网页弹窗受浏览器隔离限制）。若需要听卡内音乐或音效，请勿开启此项。</div>
-              <label class="lt-switch-label" title="暂停当前屏幕及历史消息（含同源内嵌卡片）里正在无限循环的 CSS @keyframes 动画，不影响一次性淡入动画">
+              <div class="lt-sub-status">受限说明：开启后将彻底阻止角色卡正文、同源内嵌卡片以及逃逸到外层主页面的卡内播放器加载与出声（点播放也无声；酒馆自带消息提示音不受影响，纯跨域外链网页弹窗受浏览器隔离限制）。若需要听卡内音乐或音效，请勿开启此项。</div>
+              <label class="lt-switch-label" title="暂停当前屏幕及历史消息（含同源内嵌卡片）里正在无限循环的 CSS @keyframes 动画，并冻结持续空转的 requestAnimationFrame 帧循环，不影响一次性淡入和点击交互">
                 <input type="checkbox" class="lt-cmg-anim-chk">
-                <span>🧊 冻结消息内无限循环动画（含当前屏装饰动效）</span>
+                <span>🧊 冻结消息内无限循环动画与帧循环（防空转发热）</span>
               </label>
-              <div class="lt-sub-status">受限说明：开启后当前楼与历史楼中的飘雪、霓虹发光、闪烁边框等无限循环 CSS 动画会静止，同样使用无限动画的状态栏 loading 转圈、呼吸指示灯也会定格；不影响一次性淡入动效，JS Canvas 特效与跨域外链页面不受影响。</div>
-              <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频与动效全部正常加载播放）</div>
+              <div class="lt-sub-status">受限说明：开启后当前楼与历史楼中的飘雪、霓虹发光、闪烁边框等无限循环 CSS 动画会静止，持续空转的 JS requestAnimationFrame 进度条/粒子循环也会在首屏过渡后冻结省电（点击卡片会短暂放行交互）；一次性淡入动效不受影响。</div>
+              <label class="lt-switch-label" title="固化同源内嵌卡片中的 100vh 高度并熔断无休止撑高循环，防止手机端开场白卡片无限拉长与持续重排发烫">
+                <input type="checkbox" class="lt-cmg-layout-chk">
+                <span>📐 阻止卡片无限撑高（防 100vh 死循环）</span>
+              </label>
+              <div class="lt-sub-status">受限说明：开启后会将同源内嵌卡片里的 100vh 高度折算为固定像素并对连续暴走增高的消息 iframe 自动限高滚动，彻底止住无限延伸重排；正常卡片内容可内部滚动查看，关闭后立即恢复原样式。</div>
+              <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频、动效与自适应高度全部正常加载运行）</div>
             </div>` : ""}
 
             <div class="lt-box lt-boost-box">
@@ -16904,6 +16919,10 @@ button.lt-btn.danger {
       });
       root.querySelector(".lt-cmg-anim-chk")?.addEventListener("change", (e) => {
         chatMediaGuard.setPref("freezeCardAnimations", e.target.checked);
+        updateChatMediaGuardUi();
+      });
+      root.querySelector(".lt-cmg-layout-chk")?.addEventListener("change", (e) => {
+        chatMediaGuard.setPref("stabilizeCardLayout", e.target.checked);
         updateChatMediaGuardUi();
       });
     }

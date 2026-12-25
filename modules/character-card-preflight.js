@@ -86,6 +86,11 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
   const hasScript = /<script\b/i.test(repStr);
   const hasCanvas = /<canvas\b/i.test(repStr);
   const hasAudioObj = /\b(?:new\s+Audio|AudioContext|webkitAudioContext)\b/i.test(scriptBody);
+  const hasHostEscape = Boolean(
+    scriptBody &&
+    /\b(?:parent|top)\s*\.\s*document\b/i.test(scriptBody) &&
+    /(?:createElement\s*\(|appendChild\s*\(|Audio\b|__[\w$]+)/i.test(scriptBody)
+  );
   const hasNetworkAutoFetch =
     /\bfetch\s*\(/i.test(scriptBody) &&
     /(?:addEventListener\s*\(\s*['"]load['"]|DOMContentLoaded|\bsetTimeout\s*\()/i.test(scriptBody);
@@ -109,6 +114,14 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
   let score = 0;
 
   const htmlTemplate = /<!doctype\s+html\b|<iframe\b|(?:```|~~~)\s*html\b/i.test(repStr);
+  const hasVhLoopRisk = Boolean(
+    htmlTemplate &&
+    /(?:height|min-height)\s*:\s*[^;}]*\b100vh\b/i.test(repStr) &&
+    (
+      /(?:body|html)\s*\{[^}]*(?:padding|margin)(?:-(?:top|bottom))?\s*:\s*[1-9]/i.test(repStr) ||
+      /@media\b[\s\S]{0,400}\bheight\s*:\s*100vh\b/i.test(repStr)
+    )
+  );
   const broadHtml = Boolean(entry.markdownOnly && wideDepth && htmlTemplate);
   const openingMarker = /^(?:\/\^?)?【开场白】(?:\$?\/[gimu]*)?$/.test(findStr.trim());
   const renderLoads = [];
@@ -159,6 +172,16 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
     tags.push(`CSS 动画声明`);
     reasons.push(`含 ${keyframesCount} 个 @keyframes 与 ${infiniteAnimCount} 处 infinite 关键词`);
   }
+  if (hasVhLoopRisk) {
+    score += 2;
+    tags.push("100vh 撑高死循环线索");
+    reasons.push("HTML 模板含 100vh 高度与外层边距/媒体查询组合，在自适应 iframe 中可能持续增高重排，可开启「阻止卡片无限撑高」");
+  }
+  if (hasHostEscape) {
+    score += 2;
+    tags.push("宿主页逃逸注入线索");
+    reasons.push("内嵌脚本尝试通过 parent/top 访问宿主页 document 注入节点或音频，切楼后仍可能残留，可开启「禁止角色卡音乐」拦截");
+  }
   if (hasAudioObj || hasNetworkAutoFetch) {
     score += 1;
     tags.push("音频或请求代码");
@@ -201,6 +224,8 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
           hasExternalFont: fonts.hasExternalFont,
           externalFontCount: fonts.cdnUrls.length,
           broadHtml, openingMarker, renderLoads,
+          hasVhLoopRisk,
+          hasHostEscape,
         }
       : null;
 
@@ -423,6 +448,12 @@ function* cardScan(ctx, { resolvedRemoteMap = null, managed = false, tt = false,
   }
   if (hasStreamingMultiplier) {
     recommendations.push("建议前往「酒馆助手 -> 渲染设置」关闭「流式渲染（allow_streaming）」，等消息生成完再渲染一次。");
+  }
+  if (regexRisks.some((r) => r.heavyHtml?.hasVhLoopRisk)) {
+    recommendations.push("检测到 100vh 与外层边距组合，移动端易出现消息框无限向下拉长与发烫，建议开启加速侠「📐 阻止卡片无限撑高」。");
+  }
+  if (regexRisks.some((r) => r.heavyHtml?.hasHostEscape)) {
+    recommendations.push("检测到脚本尝试通过 parent/top 向宿主页注入音乐播放器，建议开启加速侠「🔇 禁止角色卡音乐加载与发声」。");
   }
   if (scriptRisks.some((s) => s.isRemoteLoader && s.resolvedChars === s.chars)) {
     recommendations.push("该角色卡内含远程外链脚本（壳体仅数百字节，本体在外部 CDN），可在加速侠「性能黑洞雷达」点击扫描穿透复核其真实源码开销。");

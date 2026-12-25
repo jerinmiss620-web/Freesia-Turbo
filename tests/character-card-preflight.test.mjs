@@ -335,3 +335,49 @@ test("detectRegexPatternReDoS denoises whitespace/delimited classes, anchored st
     assert.ok(!tempered.reasons.some((r) => /指数级/.test(r)));
   }
 });
+
+test("inspectRegexEntryRisk detects 100vh iframe stretch loops and host.parent escaped players", () => {
+  const vhCard = inspectRegexEntryRisk(
+    {
+      scriptName: "开场白",
+      disabled: false,
+      promptOnly: false,
+      markdownOnly: true,
+      maxDepth: null,
+      findRegex: "/【开场】/s",
+      replaceString: `<!DOCTYPE html><html><head><style>
+        body { min-height: 100vh; padding: 12px; }
+        @media screen and (max-width: 600px) { .card-container { height: 100vh; } }
+      </style></head><body><div class="card-container"></div></body></html>`,
+    },
+    "测试正则",
+    0
+  );
+  assert.equal(vhCard.riskLevel, "high");
+  assert.equal(vhCard.heavyHtml?.hasVhLoopRisk, true);
+  assert.ok(vhCard.tags.includes("100vh 撑高死循环线索"));
+
+  const escapedPlayer = inspectRegexEntryRisk(
+    {
+      scriptName: "开场音乐播放器",
+      disabled: false,
+      promptOnly: false,
+      markdownOnly: true,
+      maxDepth: null,
+      findRegex: "/<mp3_player>(.*?)<\\/mp3_player>/s",
+      replaceString: `<!DOCTYPE html><html><body><script>
+        let host = window;
+        while (host.parent !== host && host.parent.document.body) host = host.parent;
+        const s = host.document.createElement('script');
+        host.document.body.appendChild(s);
+        function refresh(){ requestAnimationFrame(refresh); }
+        refresh();
+      </script></body></html>`,
+    },
+    "测试正则",
+    1
+  );
+  assert.equal(escapedPlayer.riskLevel, "high");
+  assert.equal(escapedPlayer.heavyHtml?.hasHostEscape, true);
+  assert.ok(escapedPlayer.tags.includes("宿主页逃逸注入线索"));
+});

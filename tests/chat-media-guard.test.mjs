@@ -123,13 +123,17 @@ function makeEnv() {
     return Promise.resolve("native");
   };
 
+  const body = makeElement("body");
   const doc = {
     head,
+    body,
     getElementById: (id) => (id === "chat" ? chat : id === "ft-chat-media-guard-style" ? head.children.find((c) => c.id === id) || null : null),
     createElement: (tag) => makeElement(tag),
   };
 
   const win = {
+    innerHeight: 800,
+    location: { origin: "http://localhost:8000" },
     document: doc,
     HTMLAudioElement,
     MutationObserver: null,
@@ -144,6 +148,7 @@ function makeEnv() {
   return {
     win,
     doc,
+    body,
     chat,
     head,
     outsideAudio,
@@ -407,7 +412,190 @@ test("createTurboSuite boots cleanly with chatMediaGuard, mounts 4 tabs, and avo
   }
   assert.equal(suite.getSummaryState().blockCardAudio, false);
   assert.equal(suite.getSummaryState().freezeCardAnimations, false);
-  assert.equal(suite.getEnabledBoostSummary().total >= 2, true);
+  assert.equal(suite.getSummaryState().stabilizeCardLayout, false);
+  assert.equal(suite.getEnabledBoostSummary().total >= 3, true);
   suite.cleanup();
   chatMediaGuard.destroy();
+});
+
+test("blockCardAudio intercepts host-escaped players on document.body without touching native ST audio, and restores cleanly", async () => {
+  const env = makeEnv();
+  const escapedAudio = makeAudio({
+    id: "ins-persistent-audio-v2",
+    src: "https://cdn.example/escaped-bgm.mp3",
+    preload: "auto",
+  });
+  escapedAudio.style.display = "none";
+  env.body.appendChild(escapedAudio);
+  env.win.__insMp3PersistentV2 = { audio: escapedAudio, wanted: true };
+
+  // A hidden external audio directly under body without known id must also be caught
+  const genericBodyAudio = makeAudio({
+    src: "https://music.163.com/song/media/outer/url?id=123.mp3",
+  });
+  genericBodyAudio.style.display = "none";
+  env.body.appendChild(genericBodyAudio);
+
+  // Native ST sound under body must remain untouched
+  env.body.appendChild(env.outsideAudio);
+
+  env.guard.boot();
+  env.guard.setPref("blockCardAudio", true);
+
+  assert.equal(escapedAudio.hasAttribute("src"), false);
+  assert.equal(escapedAudio.getAttribute("data-ft-audio-blocked"), "1");
+  assert.equal(genericBodyAudio.hasAttribute("src"), false);
+  assert.equal(env.outsideAudio.getAttribute("src"), "/sounds/blank.mp3");
+
+  // Re-assigning src and calling play on escaped audio must stay silent
+  escapedAudio.src = "https://cdn.example/next-song.mp3";
+  assert.equal(escapedAudio.src, "");
+  await env.HTMLAudioElement.prototype.play.call(escapedAudio);
+  assert.equal(env.getNativePlayCalls(), 0);
+
+  // Native outsideAudio play still works
+  await env.HTMLAudioElement.prototype.play.call(env.outsideAudio);
+  assert.equal(env.getNativePlayCalls(), 1);
+
+  // Turning off restores the latest escaped src and native setAttribute cleanly
+  env.guard.setPref("blockCardAudio", false);
+  assert.equal(escapedAudio.getAttribute("src"), "https://cdn.example/next-song.mp3");
+  assert.equal(escapedAudio.hasAttribute("data-ft-audio-blocked"), false);
+  env.guard.destroy();
+});
+
+test("freezeCardAnimations throttles runaway rAF loops inside same-origin iframes and resumes on toggle off", () => {
+  const env = makeEnv();
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  env.chat.appendChild(msg);
+
+  let nextId = 1;
+  const scheduled = new Map();
+  const iListeners = new Map();
+  const iframeDoc = {
+    hidden: false,
+    documentElement: Object.assign(makeElement("html"), { contains: () => true }),
+    getAnimations: () => [],
+    addEventListener(ev, fn) {
+      if (!iListeners.has(ev)) iListeners.set(ev, new Set());
+      iListeners.get(ev).add(fn);
+    },
+    removeEventListener(ev, fn) {
+      iListeners.get(ev)?.delete(fn);
+    },
+  };
+  const iframeWin = {
+    requestAnimationFrame(cb) {
+      const id = nextId++;
+      scheduled.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      scheduled.delete(id);
+    },
+  };
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = iframeWin;
+  msg.appendChild(frame);
+
+  env.guard.boot();
+  env.guard.setPref("freezeCardAnimations", true);
+
+  let runs = 0;
+  function refresh() {
+    runs++;
+    iframeWin.requestAnimationFrame(refresh);
+  }
+  iframeWin.requestAnimationFrame(refresh);
+
+  // Drain native scheduled frames until the burst limit freezes the infinite loop
+  for (let i = 0; i < 100 && scheduled.size > 0; i++) {
+    const [[id, fn]] = Array.from(scheduled.entries());
+    scheduled.delete(id);
+    fn(i * 16);
+  }
+  assert.equal(runs, 40);
+  assert.equal(scheduled.size, 0);
+  assert.equal(env.guard.getUiSnapshot().stats.frozenAnimationCount, 1);
+
+  // Turning off restores requestAnimationFrame and resumes held callbacks
+  env.guard.setPref("freezeCardAnimations", false);
+  assert.equal(scheduled.size, 1);
+  assert.equal(env.guard.getUiSnapshot().stats.frozenAnimationCount, 0);
+  env.guard.destroy();
+});
+
+test("stabilizeCardLayout neutralizes 100vh CSS feedback loops and trips runaway iframe height breaker cleanly", () => {
+  const env = makeEnv();
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  env.chat.appendChild(msg);
+
+  const bodyRule = {
+    selectorText: "body",
+    style: { minHeight: "100vh", padding: "12px" },
+  };
+  const mediaCardRule = {
+    selectorText: ".card-container",
+    style: { height: "100vh" },
+  };
+  const mediaRule = {
+    cssRules: [mediaCardRule],
+  };
+  const inlineBox = makeElement("div");
+  inlineBox.style = { height: "50vh" };
+
+  const iframeDoc = {
+    documentElement: Object.assign(makeElement("html"), { style: {} }),
+    body: Object.assign(makeElement("body"), { style: {} }),
+    styleSheets: [{ cssRules: [bodyRule, mediaRule] }],
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === "[style]" ? [inlineBox] : []),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const frame = makeElement("iframe");
+  frame.style = { height: "600px" };
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = {};
+  msg.appendChild(frame);
+
+  let roCallback = null;
+  env.win.ResizeObserver = class {
+    constructor(cb) { roCallback = cb; }
+    observe() {}
+    disconnect() {}
+  };
+
+  env.guard.boot();
+  env.guard.setPref("stabilizeCardLayout", true);
+
+  // 1) CSS 100vh rules & inline vh converted to bounded pixel / 0px
+  assert.equal(bodyRule.style.minHeight, "0px");
+  assert.equal(mediaCardRule.style.height, "656px"); // Math.round(800 * 0.82)
+  assert.equal(inlineBox.style.height, "328px");
+  assert.equal(env.guard.getUiSnapshot().stats.stabilizedLayoutCount, 1);
+
+  // 2) Runaway monotonic frame height growth trips outer circuit breaker
+  for (let i = 1; i <= 6; i++) {
+    frame.style.height = `${600 + i * 24}px`;
+    roCallback?.();
+  }
+  assert.equal(frame.getAttribute("data-ft-layout-guarded"), "1");
+  assert.equal(frame.style.overflowY, "auto");
+  assert.equal(frame.style.maxHeight, "600px");
+  assert.equal(frame.style.height, "600px");
+
+  // 3) Turning off restores both inner CSS rules and outer iframe box
+  env.guard.setPref("stabilizeCardLayout", false);
+  assert.equal(bodyRule.style.minHeight, "100vh");
+  assert.equal(mediaCardRule.style.height, "100vh");
+  assert.equal(inlineBox.style.height, "50vh");
+  assert.equal(frame.hasAttribute("data-ft-layout-guarded"), false);
+  assert.equal(frame.style.maxHeight, "");
+  assert.equal(frame.style.overflowY, "");
+  assert.equal(frame.style.height, "744px");
+  env.guard.destroy();
 });
