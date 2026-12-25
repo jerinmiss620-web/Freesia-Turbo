@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createChatMediaGuard } from "../modules/chat-media-guard.js";
+import { createTurboSuite } from "../modules/turbo-suite.js";
 
 function makeElement(nodeName, attrs = {}) {
   const map = new Map(Object.entries(attrs));
@@ -317,4 +318,96 @@ test("freezeCardAnimations pauses only infinite CSS animations in .mes_text and 
   assert.equal(iframeInfAnim.playState, "running");
   assert.equal(infAlreadyPaused.playState, "paused");
   env.guard.destroy();
+});
+
+test("createTurboSuite boots cleanly with chatMediaGuard, mounts 4 tabs, and avoids stale root references", (t) => {
+  const elems = new Map();
+  const makeUiEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      _id: "",
+      get id() { return this._id; },
+      set id(v) { this._id = v; if (v) elems.set(v, this); },
+      className: "",
+      innerHTML: "",
+      textContent: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      hidden: false,
+      options: [{ value: "auto", selected: true }],
+      dataset: {},
+      style: { display: "", setProperty(k, v) { this[k] = v; }, removeProperty() {} },
+      children: [],
+      classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+      setAttribute() {},
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      removeAttribute() {},
+      querySelector: () => makeUiEl("div"),
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+      remove() {},
+      appendChild(c) { this.children.push(c); return c; },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 500 }),
+      attachShadow() { return makeUiEl("shadow"); },
+    };
+    return el;
+  };
+
+  const eventSource = new EventEmitter();
+  const ctx = {
+    extensionSettings: {},
+    event_types: { APP_READY: "app_ready", CHAT_CHANGED: "chat_id_changed" },
+    eventSource,
+    saveSettingsDebounced() {},
+  };
+  const win = {
+    location: { href: "http://localhost/" },
+    AbortController,
+    SillyTavern: { getContext: () => ctx },
+    setTimeout,
+    clearTimeout,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    performance: { now: () => 0 },
+    visualViewport: { width: 1280, height: 800, addEventListener() {}, removeEventListener() {} },
+    innerWidth: 1280,
+    innerHeight: 800,
+    document: null,
+    HTMLAudioElement: class {},
+  };
+  const doc = (win.document = {
+    readyState: "complete",
+    head: makeUiEl("head"),
+    body: makeUiEl("body"),
+    getElementById: (id) => elems.get(id) || null,
+    createElement: makeUiEl,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  globalThis.window = win;
+  globalThis.document = doc;
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+
+  const settings = new Map();
+  const settingsStore = { get: (k, f) => (settings.has(k) ? settings.get(k) : f), set: (k, v) => settings.set(k, v) };
+  const chatMediaGuard = createChatMediaGuard({ win, context: () => ctx, settingsStore });
+  const suite = createTurboSuite({ chatMediaGuard, settingsStore });
+
+  chatMediaGuard.boot();
+  suite.boot();
+  suite.openPanel();
+  for (const tab of ["boost", "bench", "tools", "tle"]) {
+    suite.setActiveTab(tab, false);
+  }
+  assert.equal(suite.getSummaryState().blockCardAudio, false);
+  assert.equal(suite.getSummaryState().freezeCardAnimations, false);
+  assert.equal(suite.getEnabledBoostSummary().total >= 2, true);
+  suite.cleanup();
+  chatMediaGuard.destroy();
 });

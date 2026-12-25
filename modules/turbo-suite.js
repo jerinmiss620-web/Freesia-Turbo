@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.52)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.53)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -230,7 +230,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.52";
+  const VERSION = "1.4.53";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -17333,16 +17333,6 @@ button.lt-btn.danger {
         updateTabBadges();
         updateMinPill();
         try { onStateChange?.(); } catch (_) {}
-      });
-    }
-    if (chatMediaGuard) {
-      root.querySelector(".lt-cmg-audio-chk")?.addEventListener("change", (e) => {
-        chatMediaGuard.setPref("blockCardAudio", e.target.checked);
-        updateChatMediaGuardUi();
-      });
-      root.querySelector(".lt-cmg-anim-chk")?.addEventListener("change", (e) => {
-        chatMediaGuard.setPref("freezeCardAnimations", e.target.checked);
-        updateChatMediaGuardUi();
       });
     }
 
