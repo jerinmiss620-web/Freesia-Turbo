@@ -878,3 +878,122 @@ test("blockCardAudio reversibly restores cached new Audio() instances and detach
 
   env.guard.destroy();
 });
+
+test("chatMediaGuard blocks ShadowDOM audio/animations/blur inside #chat and detached host external audio, restoring cleanly", async () => {
+  const env = makeEnv();
+  const makeShadowAwareEl = (tag) => {
+    const el = makeElement(tag);
+    el.attachShadow = function (init) {
+      const sr = makeElement("#shadow-root");
+      sr.host = el;
+      sr.isConnected = el.isConnected;
+      sr.getRootNode = () => sr;
+      const origAppend = sr.appendChild.bind(sr);
+      sr.appendChild = (child) => {
+        const setTreeConn = (node) => {
+          node.isConnected = el.isConnected;
+          node.getRootNode = () => sr;
+          for (const ch of node.children || []) setTreeConn(ch);
+        };
+        setTreeConn(child);
+        return origAppend(child);
+      };
+      sr.getAnimations = () => sr._anims || [];
+      if (init?.mode === "open") el.shadowRoot = sr;
+      return sr;
+    };
+    return el;
+  };
+  env.win.Element = class {};
+  env.win.Element.prototype.attachShadow = function (init) {
+    return this.attachShadow(init);
+  };
+  env.win.Element.prototype.animate = function (keyframes, options) {
+    return {
+      animationName: "",
+      playState: "running",
+      effect: { target: this, getTiming: () => ({ iterations: options?.iterations ?? 1 }) },
+      pause() { this.playState = "paused"; },
+      play() { this.playState = "running"; },
+    };
+  };
+
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  env.chat.appendChild(msg);
+
+  // Existing open ShadowRoot inside #chat .mes_text (like <night-cover-ty>)
+  const slot = makeShadowAwareEl("div");
+  msg.appendChild(slot);
+  const openSr = slot.attachShadow({ mode: "open" });
+  const shadowAudio = makeAudio({ preload: "none" });
+  shadowAudio.getRootNode = () => openSr;
+  openSr.appendChild(shadowAudio);
+  const glassNode = makeElement("div");
+  glassNode.className = "glass";
+  openSr.appendChild(glassNode);
+  const shadowInfAnim = makeAnim("spin", Infinity, "running", glassNode);
+  openSr._anims = [shadowInfAnim];
+
+  // Detached host audio outside #chat (like doc.createElement("audio") in 小天鹅日记)
+  const detachedCardAudio = makeAudio();
+  detachedCardAudio.isConnected = false;
+  detachedCardAudio.src = "https://music-api.gdstudio.xyz/track.mp3";
+  detachedCardAudio.setAttribute("src", "https://music-api.gdstudio.xyz/track.mp3");
+
+  const detachedNativeAudio = makeAudio({ src: "/sounds/notify.mp3" });
+  detachedNativeAudio.isConnected = false;
+
+  env.guard.boot();
+  env.guard.setPref("blockCardAudio", true);
+  env.guard.setPref("freezeCardAnimations", true);
+  env.guard.setPref("reduceCardEffects", true);
+
+  // 1) Lazy src + play on ShadowDOM <audio> inside #chat must be intercepted
+  shadowAudio.src = "https://771553.xyz/file/studio/theme.mp3";
+  assert.equal(shadowAudio.src, "");
+  await env.win.HTMLAudioElement.prototype.play.call(shadowAudio);
+  assert.equal(env.getNativePlayCalls(), 0);
+
+  // 2) Infinite CSS animation + WAAPI .animate() + backdrop-filter inside ShadowDOM are paused/guarded
+  assert.equal(shadowInfAnim.playState, "paused");
+  const shadowWaapi = env.win.Element.prototype.animate.call(glassNode, [], { iterations: Infinity });
+  assert.equal(shadowWaapi.playState, "paused");
+  assert.ok(openSr.children.some((c) => c.getAttribute?.("data-ft-cmg-style") === "shadow" && /backdrop-filter:none/.test(c.textContent || "")));
+
+  // 3) Late closed attachShadow inside #chat via Element.prototype.attachShadow hook
+  const closedSlot = makeShadowAwareEl("div");
+  msg.appendChild(closedSlot);
+  const closedSr = env.win.Element.prototype.attachShadow.call(closedSlot, { mode: "closed" });
+  const closedAudio = makeAudio({ src: "https://cdn.example/closed-bgm.mp3", autoplay: "" });
+  closedSr.appendChild(closedAudio);
+  await Promise.resolve();
+  assert.equal(closedAudio.hasAttribute("src"), false);
+  await env.win.HTMLAudioElement.prototype.play.call(closedAudio);
+  assert.equal(env.getNativePlayCalls(), 0);
+
+  // 4) Detached host external audio blocked, detached native /sounds/ audio unaffected
+  await env.win.HTMLAudioElement.prototype.play.call(detachedCardAudio);
+  assert.equal(env.getNativePlayCalls(), 0);
+  assert.equal(detachedCardAudio.hasAttribute("src"), false);
+  await env.win.HTMLAudioElement.prototype.play.call(detachedNativeAudio);
+  assert.equal(env.getNativePlayCalls(), 1);
+
+  // 5) Turning all toggles OFF restores shadow/detached audio src, resumes animation, and cleans shadow style
+  env.guard.setPref("blockCardAudio", false);
+  env.guard.setPref("freezeCardAnimations", false);
+  env.guard.setPref("reduceCardEffects", false);
+
+  assert.equal(shadowAudio.getAttribute("src"), "https://771553.xyz/file/studio/theme.mp3");
+  assert.equal(detachedCardAudio.getAttribute("src"), "https://music-api.gdstudio.xyz/track.mp3");
+  assert.equal(shadowInfAnim.playState, "running");
+  assert.equal(shadowWaapi.playState, "running");
+  assert.equal(openSr.children.some((c) => c.getAttribute?.("data-ft-cmg-style") === "shadow"), false);
+
+  await env.win.HTMLAudioElement.prototype.play.call(shadowAudio);
+  await env.win.HTMLAudioElement.prototype.play.call(detachedCardAudio);
+  assert.equal(env.getNativePlayCalls(), 3);
+
+  env.guard.destroy();
+});
+

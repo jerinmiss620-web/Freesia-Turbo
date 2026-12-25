@@ -80,37 +80,90 @@ function classifyHostAnimationScope(target, chatEl) {
   return "host";
 }
 
-function readAnimationSummary(doc, scopeKind, chatEl, shouldIgnore) {
-  const anims = tryCall(() => doc?.getAnimations?.() || [], []);
+function collectHostShadowRoots(doc, chatEl, shouldIgnore) {
+  const out = [];
+  const seen = new Set();
+  if (!doc) return out;
+
+  const pushShadow = (host, scopeLabel) => {
+    const sr = tryCall(() => host?.shadowRoot, null);
+    if (!sr || seen.has(sr)) return;
+    if (shouldIgnore(host)) return;
+    seen.add(sr);
+    out.push({ sr, host, scopeLabel });
+    const nested = tryCall(() => Array.from(sr.querySelectorAll?.("*") || []), []);
+    const cap = Math.min(nested.length, 160);
+    for (let i = 0; i < cap; i++) {
+      if (nested[i]?.shadowRoot) pushShadow(nested[i], scopeLabel);
+    }
+  };
+
+  const rootChildren = tryCall(() => Array.from(doc.documentElement?.children || []), []);
+  for (const el of rootChildren) {
+    if (el !== doc.head && el !== doc.body && el !== doc.documentElement && el?.shadowRoot) {
+      pushShadow(el, "hostOverlay");
+    }
+  }
+  const bodyChildren = tryCall(() => Array.from(doc.body?.children || []), []);
+  for (const el of bodyChildren) {
+    if (el?.id === "chat" || el?.id === "sheld") continue;
+    if (el?.shadowRoot) pushShadow(el, "hostOverlay");
+  }
+  const chatEls = tryCall(() => Array.from(doc.querySelectorAll?.("#chat .mes_text, #chat .mes_text *") || []), []);
+  for (let i = Math.max(0, chatEls.length - 200); i < chatEls.length; i++) {
+    if (chatEls[i]?.shadowRoot) pushShadow(chatEls[i], "chat");
+  }
+  return out;
+}
+
+function readAnimationSummary(doc, scopeKind, chatEl, shouldIgnore, shadowEntries = []) {
+  const sources = [
+    { root: doc, defaultWhere: null, list: tryCall(() => doc?.getAnimations?.() || [], []) },
+  ];
+  if (scopeKind === "host" && shadowEntries.length) {
+    for (const entry of shadowEntries) {
+      const sList = tryCall(
+        () => entry.sr?.getAnimations?.({ subtree: true }) || entry.sr?.getAnimations?.() || [],
+        []
+      );
+      if (sList.length) sources.push({ root: entry.sr, defaultWhere: entry.scopeLabel || "chat", list: sList });
+    }
+  }
+
   let cssInfinite = 0;
   let waapiInfinite = 0;
   let finiteRunning = 0;
   const samples = [];
 
-  for (const anim of anims) {
-    if (!anim || anim.playState !== "running") continue;
-    const target = anim.effect?.target || null;
-    if (scopeKind === "host" && target && shouldIgnore(target)) continue;
+  for (const src of sources) {
+    for (const anim of src.list) {
+      if (!anim || anim.playState !== "running") continue;
+      const target = anim.effect?.target || null;
+      if (scopeKind === "host" && target && shouldIgnore(target)) continue;
 
-    const timing = tryCall(() => anim.effect?.getTiming?.(), null);
-    const iterations = timing?.iterations;
-    const isInf = iterations === Infinity;
-    const isCss = Boolean(anim.animationName);
+      const timing = tryCall(() => anim.effect?.getTiming?.(), null);
+      const iterations = timing?.iterations;
+      const isInf = iterations === Infinity;
+      const isCss = Boolean(anim.animationName);
 
-    if (isInf) {
-      if (isCss) cssInfinite++;
-      else waapiInfinite++;
-      if (samples.length < 10) {
-        const where = scopeKind === "iframe" ? "iframe" : classifyHostAnimationScope(target, chatEl);
-        samples.push({
-          kind: isCss ? "css-infinite" : "waapi-infinite",
-          name: isCss ? String(anim.animationName) : "WAAPI(.animate)",
-          where,
-          target: describeNodeShort(target),
-        });
+      if (isInf) {
+        if (isCss) cssInfinite++;
+        else waapiInfinite++;
+        if (samples.length < 10) {
+          const where =
+            scopeKind === "iframe"
+              ? "iframe"
+              : src.defaultWhere || classifyHostAnimationScope(target, chatEl);
+          samples.push({
+            kind: isCss ? "css-infinite" : "waapi-infinite",
+            name: isCss ? String(anim.animationName) : "WAAPI(.animate)",
+            where,
+            target: describeNodeShort(target),
+          });
+        }
+      } else {
+        finiteRunning++;
       }
-    } else {
-      finiteRunning++;
     }
   }
 
@@ -122,7 +175,7 @@ function readComputedSafe(winObj, el) {
   return tryCall(() => winObj.getComputedStyle(el), null);
 }
 
-function scanVisualCompositorCost(winObj, doc, scopeKind, viewportArea, shouldIgnore) {
+function scanVisualCompositorCost(winObj, doc, scopeKind, viewportArea, shouldIgnore, shadowEntries = []) {
   if (!doc) return { backdropCount: 0, backdropAreaPx: 0, filterBlurCount: 0, heavyShadowCount: 0, canvasCount: 0, samples: [] };
 
   let backdropCount = 0;
@@ -154,6 +207,12 @@ function scanVisualCompositorCost(winObj, doc, scopeKind, viewportArea, shouldIg
     const chatEls = tryCall(() => Array.from(doc.querySelectorAll?.("#chat .mes_text *") || []), []);
     for (let i = Math.max(0, chatEls.length - 180); i < chatEls.length; i++) {
       candidates.push(chatEls[i]);
+    }
+    for (const entry of shadowEntries) {
+      const sEls = tryCall(() => Array.from(entry.sr?.querySelectorAll?.("*") || []), []);
+      for (let i = 0; i < Math.min(sEls.length, 120); i++) {
+        candidates.push(sEls[i]);
+      }
     }
   }
 
@@ -200,6 +259,12 @@ function scanVisualCompositorCost(winObj, doc, scopeKind, viewportArea, shouldIg
   }
 
   const canvases = tryCall(() => Array.from(doc.querySelectorAll?.(scopeKind === "iframe" ? "canvas" : "#chat canvas, body > * canvas, html > div canvas") || []), []);
+  if (scopeKind === "host" && shadowEntries.length) {
+    for (const entry of shadowEntries) {
+      const sCanvases = tryCall(() => Array.from(entry.sr?.querySelectorAll?.("canvas") || []), []);
+      for (const sc of sCanvases) canvases.push(sc);
+    }
+  }
   let canvasCount = 0;
   for (const cv of canvases) {
     if (scopeKind === "host" && shouldIgnore(cv)) continue;
@@ -217,9 +282,15 @@ function scanVisualCompositorCost(winObj, doc, scopeKind, viewportArea, shouldIg
   };
 }
 
-function countPlayingMedia(doc, scopeKind, shouldIgnore) {
+function countPlayingMedia(doc, scopeKind, shouldIgnore, shadowEntries = []) {
   if (!doc) return { playingAudioCount: 0, playingVideoCount: 0, items: [] };
   const els = tryCall(() => Array.from(doc.querySelectorAll?.("audio, video") || []), []);
+  if (scopeKind === "host" && shadowEntries.length) {
+    for (const entry of shadowEntries) {
+      const sMedia = tryCall(() => Array.from(entry.sr?.querySelectorAll?.("audio, video") || []), []);
+      for (const sm of sMedia) els.push(sm);
+    }
+  }
   let playingAudioCount = 0;
   let playingVideoCount = 0;
   const items = [];
@@ -507,10 +578,11 @@ export function createIdleHeatProbe({
     const innerH = Number(tryCall(() => win.innerHeight, 0)) || 844;
     const viewportArea = Math.max(1, innerW * innerH);
     const chatEl = tryCall(() => doc?.getElementById?.("chat"), null);
+    const shadowEntries = collectHostShadowRoots(doc, chatEl, shouldIgnoreNode);
 
-    const hostAnim = readAnimationSummary(doc, "host", chatEl, shouldIgnoreNode);
-    const hostComp = scanVisualCompositorCost(win, doc, "host", viewportArea, shouldIgnoreNode);
-    const hostMedia = countPlayingMedia(doc, "host", shouldIgnoreNode);
+    const hostAnim = readAnimationSummary(doc, "host", chatEl, shouldIgnoreNode, shadowEntries);
+    const hostComp = scanVisualCompositorCost(win, doc, "host", viewportArea, shouldIgnoreNode, shadowEntries);
+    const hostMedia = countPlayingMedia(doc, "host", shouldIgnoreNode, shadowEntries);
 
     let cssInfinite = hostAnim.cssInfinite;
     let waapiInfinite = hostAnim.waapiInfinite;
@@ -691,6 +763,14 @@ export function createIdleHeatProbe({
         const moHead = new win.MutationObserver((recs) => recordMutationBatch("hostOverlay", recs, "head:"));
         tryCall(() => moHead.observe(doc.head, { childList: true }));
         observers.push(moHead);
+      }
+      const shadowEntries = collectHostShadowRoots(doc, chatEl, shouldIgnoreNode);
+      for (const entry of shadowEntries) {
+        if (entry.scopeLabel !== "chat") continue;
+        const prefix = `${describeNodeShort(entry.host)}#shadow `;
+        const moShadow = new win.MutationObserver((recs) => recordMutationBatch("chat", recs, prefix));
+        tryCall(() => moShadow.observe(entry.sr, { childList: true, subtree: true, attributes: true, characterData: true }));
+        observers.push(moShadow);
       }
       const frames = tryCall(() => Array.from(doc.querySelectorAll?.("#chat iframe") || []), []);
       frames.forEach((f, idx) => {

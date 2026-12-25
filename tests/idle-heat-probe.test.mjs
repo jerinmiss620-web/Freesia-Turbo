@@ -226,3 +226,120 @@ test("idleHeatProbe captures WAAPI infinite loops, backdrop-filter area, idle DO
   assert.match(md, /家族-前端/);
   probe.destroy();
 });
+
+test("idle-heat-probe detects open ShadowDOM audio, infinite animations, blur, and DOM mutations inside #chat", async () => {
+  const callbacks = new Map();
+  let nextId = 1;
+  const mutObservers = [];
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; mutObservers.push(this); }
+    observe(target, opts) { this.target = target; this.opts = opts; }
+    disconnect() {}
+  }
+
+  const glassEl = {
+    nodeType: 1,
+    tagName: "DIV",
+    className: "glass",
+    getBoundingClientRect: () => ({ width: 200, height: 150 }),
+    getAnimations: () => [],
+  };
+  const shadowAudio = {
+    nodeType: 1,
+    nodeName: "AUDIO",
+    tagName: "AUDIO",
+    paused: false,
+    ended: false,
+    currentSrc: "https://771553.xyz/file/studio/lxAP2Il9v61mu9lm.mp3",
+  };
+  const shadowAnim = {
+    playState: "running",
+    animationName: "spin",
+    effect: { target: glassEl, getTiming: () => ({ iterations: Infinity }) },
+  };
+  const openSr = {
+    getAnimations: () => [shadowAnim],
+    querySelectorAll: (sel) => {
+      if (sel === "*") return [glassEl, shadowAudio];
+      if (sel === "audio, video") return [shadowAudio];
+      return [];
+    },
+  };
+  const slotHost = {
+    nodeType: 1,
+    tagName: "DIV",
+    className: "night-cover-slot",
+    shadowRoot: openSr,
+  };
+  const mesText = {
+    nodeType: 1,
+    tagName: "DIV",
+    className: "mes_text",
+  };
+  const chatEl = {
+    nodeType: 1,
+    tagName: "DIV",
+    id: "chat",
+    contains: (t) => t === chatEl || t === mesText || t === slotHost,
+  };
+  const hostBody = { nodeType: 1, nodeName: "BODY", id: "", children: [chatEl] };
+
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    performance: { now: () => 5000 },
+    MutationObserver: FakeMutationObserver,
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    requestAnimationFrame: (fn) => {
+      const id = nextId++;
+      callbacks.set(id, fn);
+      return id;
+    },
+    cancelAnimationFrame: (id) => callbacks.delete(id),
+    getComputedStyle: (el) => {
+      if (el === glassEl) {
+        return {
+          display: "block",
+          visibility: "visible",
+          opacity: "1",
+          backdropFilter: "blur(8px)",
+          filter: "none",
+          boxShadow: "none",
+        };
+      }
+      return { display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" };
+    },
+    document: {
+      documentElement: { nodeType: 1, nodeName: "HTML", children: [hostBody] },
+      head: { nodeType: 1, nodeName: "HEAD" },
+      body: hostBody,
+      getElementById: (id) => (id === "chat" ? chatEl : null),
+      getAnimations: () => [],
+      querySelectorAll: (sel) => {
+        if (sel === "#chat .mes_text, #chat .mes_text *") return [mesText, slotHost];
+        return [];
+      },
+    },
+  };
+
+  const probe = createIdleHeatProbe({ win, context: () => ({ characterId: 0, chat: [{}], characters: { 0: { name: "谈天序", data: {} } } }) });
+  const promise = probe.start({ durationSec: 5 });
+
+  const srObs = mutObservers.find((o) => o.target === openSr);
+  assert.ok(srObs);
+  srObs.cb([{ target: glassEl, addedNodes: [{}], removedNodes: [] }]);
+
+  assert.equal(probe.stop(), true);
+  const report = await promise;
+
+  assert.equal(report.animations.peakCssInfinite, 1);
+  assert.equal(report.media.peakPlayingAudio, 1);
+  assert.equal(report.compositor.peakBackdropCount, 1);
+  assert.equal(report.domMutations.chatRecords, 1);
+  assert.ok(report.verdict.recommendations.some((r) => r.key === "blockCardAudio"));
+  probe.destroy();
+});
+

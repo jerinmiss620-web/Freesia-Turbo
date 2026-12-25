@@ -345,6 +345,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   let savedThAudio = null;
   let origHostAnimateDesc = null;
   let patchedHostAnimateProto = null;
+  let origHostAttachShadowDesc = null;
+  let patchedHostAttachShadowProto = null;
 
   const listeners = new Set();
   const savedAudioState = new WeakMap();
@@ -357,6 +359,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   const pausedAnimations = new Set();
   const hostOverlayRoots = new Set();
   const shadowEffectStyles = new Map();
+  const chatShadowStates = new Map();
   const frameStates = new Map();
 
   let blockedJsAudioCount = 0;
@@ -433,6 +436,13 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       if (el?.isConnected !== false) n++;
       else hostOverlayRoots.delete(el);
     }
+    for (const [sr, st] of chatShadowStates) {
+      if (st?.host?.isConnected !== false) {
+        if (st?.effectsPatched) n++;
+      } else {
+        cleanupChatShadowState(sr);
+      }
+    }
     if (prefs.reduceCardEffects && doc?.getElementById?.(HOST_STYLE_ID)) n = Math.max(1, n);
     return n;
   }
@@ -493,9 +503,12 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
 
   function saveAudioOriginal(audioEl) {
     if (!audioEl || savedAudioState.has(audioEl)) return;
+    const hadAttr = Boolean(audioEl.hasAttribute?.("src"));
+    const attrSrc = audioEl.getAttribute?.("src") ?? null;
+    const propSrc = hadAttr ? "" : String(tryCall(() => audioEl.src, "") || tryCall(() => audioEl.currentSrc, "") || "").trim();
     savedAudioState.set(audioEl, {
-      hadSrcAttr: Boolean(audioEl.hasAttribute?.("src")),
-      srcAttr: audioEl.getAttribute?.("src") ?? null,
+      hadSrcAttr: hadAttr || Boolean(propSrc),
+      srcAttr: hadAttr ? attrSrc : (propSrc || null),
       hadAutoplayAttr: Boolean(audioEl.hasAttribute?.("autoplay")),
       autoplay: Boolean(audioEl.autoplay),
       hadPreloadAttr: Boolean(audioEl.hasAttribute?.("preload")),
@@ -704,7 +717,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
 
   function isCardEscapedHostAudio(audioEl) {
     if (!audioEl || audioEl.nodeName !== "AUDIO") return false;
-    if (chatEl && tryCall(() => chatEl.contains(audioEl), false)) return false;
+    if (isInsideChatOrShadow(audioEl)) return false;
 
     const id = String(audioEl.id || "");
     if (/^ins-persistent-audio/i.test(id)) return true;
@@ -719,11 +732,13 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     if (isNativeHostAudio(audioEl)) return false;
 
     const isDirectBodyChild = Boolean(doc?.body && audioEl.parentElement === doc.body);
-    if (!isDirectBodyChild) return false;
+    const isDetachedHost = audioEl.isConnected === false && !audioEl.parentElement;
+    if (!isDirectBodyChild && !isDetachedHost) return false;
 
-    if (audioEl.style?.display === "none" || audioEl.hasAttribute?.("hidden")) return true;
+    if (isDirectBodyChild && (audioEl.style?.display === "none" || audioEl.hasAttribute?.("hidden"))) return true;
     const rawSrc = String(
       tryCall(() => audioEl.getAttribute?.("src"), null) ||
+      tryCall(() => audioEl.src, null) ||
       tryCall(() => audioEl.currentSrc, null) ||
       ""
     ).trim();
@@ -771,18 +786,24 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     blockedJsAudioCount = 0;
   }
 
-  function scanAudioSubtree(root) {
+  function scanAudioSubtree(root, guardInstances = false) {
     if (!prefs.blockCardAudio || !root) return false;
     let changed = false;
+    const blockOne = (audio) => {
+      if (!audio || isNativeHostAudio(audio)) return false;
+      const hit = neutralizeAudioElement(audio);
+      if (guardInstances) guardDetachedAudioInstance(audio, audio.setAttribute);
+      return hit;
+    };
     if (root.nodeName === "AUDIO") {
-      changed = neutralizeAudioElement(root) || changed;
+      changed = blockOne(root) || changed;
     } else if (root.nodeName === "SOURCE") {
       const parentAudio = root.closest?.("audio");
-      if (parentAudio) changed = neutralizeAudioElement(parentAudio) || changed;
+      if (parentAudio) changed = blockOne(parentAudio) || changed;
     }
     const audios = tryCall(() => root.querySelectorAll?.("audio") || [], []);
     for (const audio of audios) {
-      changed = neutralizeAudioElement(audio) || changed;
+      changed = blockOne(audio) || changed;
     }
     return changed;
   }
@@ -814,8 +835,10 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       enumerable: targetDesc.enumerable,
       value: function guardedHostPlay(...args) {
         if (prefs.blockCardAudio && this?.nodeName === "AUDIO") {
-          if (blockedAudioSet.has(this) || (chatEl && tryCall(() => chatEl.contains(this), false))) {
+          if (blockedAudioSet.has(this) || (!isNativeHostAudio(this) && isInsideChatOrShadow(this))) {
+            ensureShadowRootTrackedForNode(this);
             neutralizeAudioElement(this);
+            guardDetachedAudioInstance(this, this.setAttribute);
             return Promise.resolve();
           }
           if (isCardEscapedHostAudio(this)) {
@@ -929,9 +952,265 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     return false;
   }
 
+  function getTopHostInsideChat(node) {
+    if (!node || !chatEl) return null;
+    let cur = node;
+    for (let i = 0; i < 12 && cur; i++) {
+      if (tryCall(() => chatEl.contains(cur), false)) return cur;
+      const root = tryCall(() => cur.getRootNode?.(), null);
+      if (!root || root === doc || !root.host || root.host === cur) break;
+      cur = root.host;
+    }
+    return null;
+  }
+
+  function isInsideChatOrShadow(node) {
+    return Boolean(getTopHostInsideChat(node));
+  }
+
+  function isInsideMesTextOrShadow(node) {
+    const topInChat = getTopHostInsideChat(node);
+    return Boolean(topInChat && tryCall(() => topInChat.closest?.(".mes_text"), null));
+  }
+
+  function ensureShadowRootTrackedForNode(node) {
+    if (!node || !chatEl) return;
+    let cur = node;
+    for (let i = 0; i < 12 && cur; i++) {
+      const root = tryCall(() => cur.getRootNode?.(), null);
+      if (!root || root === doc || !root.host || root.host === cur) break;
+      if (isInsideChatOrShadow(root.host)) {
+        trackChatShadowRoot(root, root.host);
+      }
+      cur = root.host;
+    }
+  }
+
+  function syncChatShadowState(st) {
+    if (!st || !st.sr) return;
+    const { sr, host } = st;
+    if (host?.isConnected === false) {
+      cleanupChatShadowState(sr);
+      return;
+    }
+
+    if (!st.listenersAttached) {
+      st.listenersAttached = true;
+      for (const ev of ["play", "playing", "loadstart"]) {
+        sr.addEventListener?.(ev, onChatAudioEvent, true);
+      }
+      st.onAnim = (ev) => onCaptureAnimationStart(sr, false, ev);
+      sr.addEventListener?.("animationstart", st.onAnim, true);
+      if (win.MutationObserver) {
+        st.mo = new win.MutationObserver((records) => {
+          let needAnim = false;
+          for (const m of records) {
+            if (m.type === "attributes") {
+              if (
+                prefs.blockCardAudio &&
+                (m.target?.nodeName === "AUDIO" || m.target?.nodeName === "SOURCE") &&
+                (!m.target.hasAttribute?.(AUDIO_BLOCKED_ATTR) || m.target.hasAttribute?.("src") || m.target.hasAttribute?.("autoplay"))
+              ) {
+                scanAudioSubtree(m.target, true);
+              }
+              continue;
+            }
+            for (const add of m.addedNodes) {
+              if (add?.nodeType !== 1) continue;
+              if (prefs.blockCardAudio) scanAudioSubtree(add, true);
+              scanShadowRootsInSubtree(add);
+              if (prefs.freezeCardAnimations) needAnim = true;
+            }
+          }
+          if (needAnim) scheduleAnimationScan();
+        });
+        tryCall(() => st.mo.observe(sr, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["src", "srcset", "autoplay", "style"],
+        }));
+      }
+    }
+
+    const rules = [];
+    if (prefs.blockCardAudio) {
+      rules.push(`audio[${AUDIO_BLOCKED_ATTR}]{opacity:.45 !important;pointer-events:none !important;}`);
+    }
+    if (prefs.reduceCardEffects && isInsideMesTextOrShadow(host)) {
+      rules.push("*,*::before,*::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}");
+      st.effectsPatched = true;
+    } else {
+      st.effectsPatched = false;
+    }
+
+    if (rules.length > 0 && doc?.createElement) {
+      if (!st.styleEl) {
+        const s = doc.createElement("style");
+        s.setAttribute?.(FRAME_STYLE_ATTR, "shadow");
+        st.styleEl = s;
+        tryCall(() => sr.appendChild?.(s));
+      }
+      st.styleEl.textContent = rules.join("\n");
+    } else if (st.styleEl) {
+      tryCall(() => st.styleEl.remove?.());
+      st.styleEl = null;
+    }
+
+    if (prefs.blockCardAudio) {
+      scanAudioSubtree(sr, true);
+    }
+    if (prefs.freezeCardAnimations && isInsideMesTextOrShadow(host)) {
+      const sList = tryCall(() => sr.getAnimations?.({ subtree: true }) || [], []);
+      for (const anim of sList) {
+        pauseAnimationIfMatching(anim, sr, false);
+      }
+    }
+  }
+
+  function collectSubtreeElements(root, maxNodes = 600) {
+    if (!root) return [];
+    const directChildren = tryCall(() => Array.from(root.children || []), []);
+    if (directChildren.length) {
+      const out = [];
+      const stack = [];
+      for (let i = directChildren.length - 1; i >= 0; i--) stack.push(directChildren[i]);
+      while (stack.length && out.length < maxNodes) {
+        const cur = stack.pop();
+        if (!cur || cur.nodeType !== 1) continue;
+        out.push(cur);
+        const kids = tryCall(() => cur.children, null);
+        if (kids && kids.length) {
+          for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+        }
+      }
+      return out;
+    }
+    const all = tryCall(() => Array.from(root.querySelectorAll?.("*") || []), []);
+    return all.length > maxNodes ? all.slice(all.length - maxNodes) : all;
+  }
+
+  function trackChatShadowRoot(sr, host) {
+    if (!sr || !host || !anyEnabled()) return;
+    if (!isInsideChatOrShadow(host)) return;
+    let st = chatShadowStates.get(sr);
+    if (!st) {
+      st = { sr, host, mo: null, onAnim: null, styleEl: null, listenersAttached: false, effectsPatched: false };
+      chatShadowStates.set(sr, st);
+    } else {
+      st.host = host;
+    }
+    syncChatShadowState(st);
+    const nested = collectSubtreeElements(sr, 240);
+    for (const el of nested) {
+      if (el?.shadowRoot) trackChatShadowRoot(el.shadowRoot, el);
+    }
+  }
+
+  function cleanupChatShadowState(sr) {
+    const st = chatShadowStates.get(sr);
+    if (!st) return;
+    chatShadowStates.delete(sr);
+    st.mo?.disconnect?.();
+    st.mo = null;
+    if (st.listenersAttached) {
+      for (const ev of ["play", "playing", "loadstart"]) {
+        sr.removeEventListener?.(ev, onChatAudioEvent, true);
+      }
+      if (st.onAnim) sr.removeEventListener?.("animationstart", st.onAnim, true);
+      st.listenersAttached = false;
+    }
+    if (st.styleEl) {
+      tryCall(() => st.styleEl.remove?.());
+      st.styleEl = null;
+    }
+    st.effectsPatched = false;
+  }
+
+  function cleanupAllChatShadows() {
+    for (const sr of Array.from(chatShadowStates.keys())) {
+      cleanupChatShadowState(sr);
+    }
+  }
+
+  function syncAllChatShadows() {
+    for (const [sr, st] of Array.from(chatShadowStates.entries())) {
+      syncChatShadowState(st);
+      if (st.host?.isConnected === false) cleanupChatShadowState(sr);
+    }
+  }
+
+  function scanShadowRootsInSubtree(root, maxNodes = 600) {
+    if (!root || !anyEnabled() || !chatEl) return;
+    if (root.shadowRoot) {
+      trackChatShadowRoot(root.shadowRoot, root);
+    }
+    let scopeEls = [];
+    if (root === chatEl) {
+      const mesList = tryCall(() => Array.from(chatEl.querySelectorAll?.(".mes_text") || []), []);
+      for (const mes of mesList) {
+        if (mes?.shadowRoot) trackChatShadowRoot(mes.shadowRoot, mes);
+        const kids = collectSubtreeElements(mes, maxNodes);
+        for (const k of kids) scopeEls.push(k);
+      }
+    } else {
+      scopeEls = collectSubtreeElements(root, maxNodes);
+    }
+    const start = scopeEls.length > maxNodes ? scopeEls.length - maxNodes : 0;
+    for (let i = start; i < scopeEls.length; i++) {
+      const el = scopeEls[i];
+      if (el?.shadowRoot) trackChatShadowRoot(el.shadowRoot, el);
+    }
+  }
+
+  function installHostAttachShadowHook() {
+    if (!anyEnabled()) {
+      uninstallHostAttachShadowHook();
+      return;
+    }
+    const proto = win.Element?.prototype;
+    if (!proto || origHostAttachShadowDesc) return;
+    const desc = Object.getOwnPropertyDescriptor(proto, "attachShadow");
+    if (!desc || typeof desc.value !== "function" || desc.configurable === false) return;
+    const origFn = desc.value;
+    origHostAttachShadowDesc = desc;
+    patchedHostAttachShadowProto = proto;
+    Object.defineProperty(proto, "attachShadow", {
+      configurable: true,
+      writable: desc.writable !== false,
+      enumerable: desc.enumerable,
+      value: function guardedHostAttachShadow(init) {
+        const sr = origFn.call(this, init);
+        if (anyEnabled() && sr) {
+          const host = this;
+          queueMicrotask(() => {
+            if (disposed || !anyEnabled()) return;
+            if (isInsideChatOrShadow(host)) {
+              trackChatShadowRoot(sr, host);
+            } else if ((prefs.freezeCardAnimations || prefs.reduceCardEffects) && isHostEscapedOverlayRoot(host)) {
+              hostOverlayRoots.add(host);
+              syncOverlayEffects(host);
+              if (prefs.freezeCardAnimations) scheduleAnimationScan();
+            }
+          });
+        }
+        return sr;
+      },
+    });
+  }
+
+  function uninstallHostAttachShadowHook() {
+    if (!patchedHostAttachShadowProto || !origHostAttachShadowDesc) return;
+    try {
+      Object.defineProperty(patchedHostAttachShadowProto, "attachShadow", origHostAttachShadowDesc);
+    } catch {}
+    patchedHostAttachShadowProto = null;
+    origHostAttachShadowDesc = null;
+  }
+
   function isInsideCardHostScope(target) {
     if (!target) return false;
-    if (chatEl && tryCall(() => target.closest?.(".mes_text") && chatEl.contains(target), false)) return true;
+    if (isInsideMesTextOrShadow(target)) return true;
     const rootNode = tryCall(() => target.getRootNode?.(), null);
     const host = rootNode && rootNode !== doc ? rootNode.host : null;
     for (const overlay of hostOverlayRoots) {
@@ -1023,6 +1302,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       value: function guardedHostAnimate(keyframes, options) {
         const anim = origFn.call(this, keyframes, options);
         if (prefs.freezeCardAnimations && anim && isInsideCardHostScope(this)) {
+          ensureShadowRootTrackedForNode(this);
           const iters = typeof options === "number" ? options : options?.iterations;
           if (iters === Infinity || isInfiniteAnimation(anim)) {
             tryCall(() => anim.pause?.());
@@ -1063,11 +1343,23 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   function scanAnimationsInHost() {
     if (!prefs.freezeCardAnimations) return;
     if (chatEl) {
+      scanShadowRootsInSubtree(chatEl);
       const bodies = tryCall(() => chatEl.querySelectorAll(".mes_text") || [], []);
       for (const body of bodies) {
         const list = tryCall(() => body.getAnimations?.({ subtree: true }) || [], []);
         for (const anim of list) {
           pauseAnimationIfMatching(anim, body, false);
+        }
+      }
+      for (const [sr, st] of Array.from(chatShadowStates.entries())) {
+        if (st?.host?.isConnected === false) {
+          cleanupChatShadowState(sr);
+          continue;
+        }
+        if (!isInsideMesTextOrShadow(st.host)) continue;
+        const sList = tryCall(() => sr.getAnimations?.({ subtree: true }) || [], []);
+        for (const anim of sList) {
+          pauseAnimationIfMatching(anim, sr, false);
         }
       }
     }
@@ -1121,15 +1413,17 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const target = event?.target;
     if (!target) return;
     const audio = target.nodeName === "AUDIO" ? target : target.nodeName === "SOURCE" ? target.closest?.("audio") : null;
-    if (!audio) return;
+    if (!audio || isNativeHostAudio(audio)) return;
+    ensureShadowRootTrackedForNode(audio);
     neutralizeAudioElement(audio);
+    if (isInsideChatOrShadow(audio)) guardDetachedAudioInstance(audio, audio.setAttribute);
     event.stopImmediatePropagation?.();
   }
 
   function onCaptureAnimationStart(scopeRoot, requireMesText, event) {
     if (!prefs.freezeCardAnimations) return;
     const target = event?.target;
-    if (requireMesText && !target?.closest?.(".mes_text")) return;
+    if (requireMesText && !isInsideMesTextOrShadow(target)) return;
     const anims = tryCall(() => target?.getAnimations?.({ subtree: false }) || [], []);
     let pausedAny = false;
     for (const anim of anims) {
@@ -1931,6 +2225,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     chatObserver?.disconnect();
     chatObserver = null;
     detachBodyObserver();
+    cleanupAllChatShadows();
     if (chatEl) {
       for (const ev of ["play", "playing", "loadstart"]) {
         chatEl.removeEventListener?.(ev, onChatAudioEvent, true);
@@ -1950,10 +2245,12 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       uninstallHostAudioPlayHook();
       uninstallTavernHelperAudioHook();
       uninstallHostWaapiHook();
+      uninstallHostAttachShadowHook();
       return;
     }
 
     ensureHostStyle();
+    installHostAttachShadowHook();
     if (prefs.blockCardAudio) {
       installHostAudioPlayHook();
       installTavernHelperAudioHook();
@@ -2013,6 +2310,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
               for (const add of m.addedNodes) {
                 if (add?.nodeType !== 1) continue;
                 scanSubtreeIframes(add);
+                scanShadowRootsInSubtree(add);
                 if (prefs.blockCardAudio) scanAudioSubtree(add);
                 if (prefs.freezeCardAnimations) needAnim = true;
               }
@@ -2031,9 +2329,11 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
 
     if (chatEl) {
       scanSubtreeIframes(chatEl);
+      scanShadowRootsInSubtree(chatEl);
       if (prefs.blockCardAudio) scanAudioSubtree(chatEl);
       if (prefs.freezeCardAnimations) scanAnimationsInHost();
     }
+    syncAllChatShadows();
   }
 
   function applyCurrentPrefs() {
