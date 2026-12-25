@@ -1309,6 +1309,60 @@ test("freezeCardAnimations allows external resize/layout rAFs (ResizeObserver / 
   env.guard.destroy();
 });
 
+test("patchFrameRaf never collides with pre-patch native requestAnimationFrame IDs on cancelAnimationFrame", () => {
+  const env = makeEnv();
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  env.chat.appendChild(msg);
+
+  let nextId = 1;
+  const scheduled = new Map();
+  const iframeDoc = {
+    hidden: false,
+    documentElement: Object.assign(makeElement("html"), { contains: () => true }),
+    getAnimations: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const iframeWin = {
+    requestAnimationFrame(cb) {
+      const id = nextId++;
+      scheduled.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      scheduled.delete(id);
+    },
+  };
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = iframeWin;
+  msg.appendChild(frame);
+
+  // Schedule a native rAF (id=1) BEFORE guard patches iframeWin
+  let preRan = false;
+  const preId = iframeWin.requestAnimationFrame(() => { preRan = true; });
+  assert.equal(preId, 1);
+
+  env.guard.boot();
+  env.guard.setPref("freezeCardAnimations", true);
+
+  // Schedule resize rAF AFTER guard patches iframeWin, then cancel preId
+  let resizeRan = false;
+  const resizeId = iframeWin.requestAnimationFrame(() => { resizeRan = true; });
+  assert.notEqual(resizeId, preId);
+  iframeWin.cancelAnimationFrame(preId);
+
+  for (const [id, fn] of Array.from(scheduled.entries())) {
+    scheduled.delete(id);
+    fn(16);
+  }
+  assert.equal(preRan, false);
+  assert.equal(resizeRan, true);
+  env.guard.destroy();
+});
+
+
 
 
 

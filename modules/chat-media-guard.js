@@ -1977,7 +1977,11 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       }
       return;
     }
-    if (st.rafPatched || typeof iwin?.requestAnimationFrame !== "function") return;
+    if ((st.rafPatched && iwin?.requestAnimationFrame === st.rafWrapperFn) || typeof iwin?.requestAnimationFrame !== "function") return;
+    if (st.rafPatched) {
+      st.unpatchRaf?.();
+      st.unpatchRaf = null;
+    }
 
     const origRafDesc = Object.getOwnPropertyDescriptor(iwin, "requestAnimationFrame");
     const origCafDesc = Object.getOwnPropertyDescriptor(iwin, "cancelAnimationFrame");
@@ -1988,17 +1992,17 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     let extBurstRemaining = 8;
     let extWindowStart = Date.now();
     let inRafDepth = 0;
-    let nextFakeId = 1;
+    let heldSeq = 0;
     const heldQueue = new Map();
-    const activeNativeIds = new Map();
+    const activePromotedIds = new Map();
 
     const syncHeldCount = () => {
       st.heldRafCount = heldQueue.size;
     };
 
-    const runOrigRaf = (fakeId, cb) => {
+    const runOrigRaf = (cb, promotedFakeId = 0) => {
       const realId = origRaf((ts) => {
-        activeNativeIds.delete(fakeId);
+        if (promotedFakeId) activePromotedIds.delete(promotedFakeId);
         inRafDepth++;
         try {
           cb(ts);
@@ -2006,8 +2010,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
           inRafDepth--;
         }
       });
-      activeNativeIds.set(fakeId, realId);
-      return fakeId;
+      if (promotedFakeId) activePromotedIds.set(promotedFakeId, realId);
+      return realId;
     };
 
     const grantInteractBurst = (e) => {
@@ -2026,7 +2030,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
           continue;
         }
         burstRemaining--;
-        runOrigRaf(fakeId, cb);
+        runOrigRaf(cb, fakeId);
       }
     };
 
@@ -2040,39 +2044,41 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
     idoc.addEventListener?.("visibilitychange", onVisibilityRestore);
 
+    let wrapperFn = null;
     try {
+      wrapperFn = function guardedRequestAnimationFrame(cb) {
+        if (!prefs.freezeCardAnimations || typeof cb !== "function") {
+          return origRaf(cb);
+        }
+        const now = Date.now();
+        if (now - extWindowStart > 200) {
+          extWindowStart = now;
+          extBurstRemaining = 8;
+          // Only refill chained animation burst when no animation loop was already frozen.
+          if (heldQueue.size === 0 && inRafDepth === 0) {
+            burstRemaining = Math.max(burstRemaining, RAF_BURST_INITIAL);
+          }
+        }
+        if (!idoc.hidden) {
+          if (burstRemaining > 0) {
+            burstRemaining--;
+            return runOrigRaf(cb);
+          }
+          // Allow non-chained external callbacks (ResizeObserver, img.onload, font load, TH auto-height) even after an animation loop is parked.
+          if (inRafDepth === 0 && heldQueue.size > 0 && extBurstRemaining > 0) {
+            extBurstRemaining--;
+            return runOrigRaf(cb);
+          }
+        }
+        const fakeId = 1073741824 + (++heldSeq);
+        heldQueue.set(fakeId, cb);
+        syncHeldCount();
+        return fakeId;
+      };
       Object.defineProperty(iwin, "requestAnimationFrame", {
         configurable: true,
         writable: true,
-        value: function guardedRequestAnimationFrame(cb) {
-          if (!prefs.freezeCardAnimations || typeof cb !== "function") {
-            return origRaf(cb);
-          }
-          const now = Date.now();
-          if (now - extWindowStart > 200) {
-            extWindowStart = now;
-            extBurstRemaining = 8;
-            // Only refill chained animation burst when no animation loop was already frozen.
-            if (heldQueue.size === 0 && inRafDepth === 0) {
-              burstRemaining = Math.max(burstRemaining, RAF_BURST_INITIAL);
-            }
-          }
-          const fakeId = nextFakeId++;
-          if (!idoc.hidden) {
-            if (burstRemaining > 0) {
-              burstRemaining--;
-              return runOrigRaf(fakeId, cb);
-            }
-            // Allow non-chained external callbacks (ResizeObserver, img.onload, font load, TH auto-height) even after an animation loop is parked.
-            if (inRafDepth === 0 && heldQueue.size > 0 && extBurstRemaining > 0) {
-              extBurstRemaining--;
-              return runOrigRaf(fakeId, cb);
-            }
-          }
-          heldQueue.set(fakeId, cb);
-          syncHeldCount();
-          return fakeId;
-        },
+        value: wrapperFn,
       });
     } catch {
       for (const ev of ["pointerdown", "click", "keydown"]) {
@@ -2093,9 +2099,9 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
               syncHeldCount();
               return;
             }
-            if (activeNativeIds.has(id)) {
-              const realId = activeNativeIds.get(id);
-              activeNativeIds.delete(id);
+            if (activePromotedIds.has(id)) {
+              const realId = activePromotedIds.get(id);
+              activePromotedIds.delete(id);
               origCaf(realId);
               return;
             }
@@ -2106,8 +2112,10 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
 
     st.rafPatched = true;
+    st.rafWrapperFn = wrapperFn;
     st.unpatchRaf = () => {
       st.rafPatched = false;
+      st.rafWrapperFn = null;
       for (const ev of ["pointerdown", "click", "keydown"]) {
         idoc.removeEventListener?.(ev, grantInteractBurst, true);
       }
@@ -2124,7 +2132,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       }
       const pending = Array.from(heldQueue.values());
       heldQueue.clear();
-      activeNativeIds.clear();
+      activePromotedIds.clear();
       st.heldRafCount = 0;
       if (!disposed && frame.isConnected && !prefs.freezeCardAnimations) {
         for (const cb of pending) {
