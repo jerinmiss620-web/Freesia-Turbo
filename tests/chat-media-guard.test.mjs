@@ -1231,6 +1231,85 @@ test("freezeCardAnimations locks initially-paused infinite CSS rules (.vinyl-ico
   env.guard.destroy();
 });
 
+test("freezeCardAnimations allows external resize/layout rAFs (ResizeObserver / hidden->visible) even while runaway loops are held", () => {
+  const env = makeEnv();
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  env.chat.appendChild(msg);
+
+  let nextId = 1;
+  const scheduled = new Map();
+  const iListeners = new Map();
+  const iframeDoc = {
+    hidden: true,
+    documentElement: Object.assign(makeElement("html"), { contains: () => true }),
+    getAnimations: () => [],
+    addEventListener(ev, fn) {
+      if (!iListeners.has(ev)) iListeners.set(ev, new Set());
+      iListeners.get(ev).add(fn);
+    },
+    removeEventListener(ev, fn) {
+      iListeners.get(ev)?.delete(fn);
+    },
+  };
+  const iframeWin = {
+    requestAnimationFrame(cb) {
+      const id = nextId++;
+      scheduled.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      scheduled.delete(id);
+    },
+  };
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = iframeWin;
+  msg.appendChild(frame);
+
+  env.guard.boot();
+  env.guard.setPref("freezeCardAnimations", true);
+
+  // 1) Resize queued while iframe was briefly hidden must flush once iframe becomes visible
+  let resizeRuns = 0;
+  iframeWin.requestAnimationFrame(() => { resizeRuns++; });
+  assert.equal(scheduled.size, 0);
+  iframeDoc.hidden = false;
+  for (const fn of iListeners.get("visibilitychange") || []) fn();
+  assert.equal(scheduled.size, 1);
+  for (const [id, fn] of Array.from(scheduled.entries())) {
+    scheduled.delete(id);
+    fn(16);
+  }
+  assert.equal(resizeRuns, 1);
+
+  // 2) Park a runaway rAF loop into heldQueue
+  let loopRuns = 0;
+  function spin() {
+    loopRuns++;
+    iframeWin.requestAnimationFrame(spin);
+  }
+  iframeWin.requestAnimationFrame(spin);
+  for (let i = 0; i < 60 && scheduled.size > 0; i++) {
+    const [[id, fn]] = Array.from(scheduled.entries());
+    scheduled.delete(id);
+    fn(i * 16);
+  }
+  assert.equal(scheduled.size, 0);
+  assert.ok(env.guard.getUiSnapshot().stats.frozenAnimationCount >= 1);
+
+  // 3) External layout resize rAF from ResizeObserver/img.onload still executes cleanly without getting trapped behind heldQueue
+  iframeWin.requestAnimationFrame(() => { resizeRuns++; });
+  assert.equal(scheduled.size, 1);
+  for (const [id, fn] of Array.from(scheduled.entries())) {
+    scheduled.delete(id);
+    fn(999);
+  }
+  assert.equal(resizeRuns, 2);
+  env.guard.destroy();
+});
+
+
 
 
 

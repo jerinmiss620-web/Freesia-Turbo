@@ -1985,7 +1985,9 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const origCaf = typeof iwin.cancelAnimationFrame === "function" ? iwin.cancelAnimationFrame.bind(iwin) : null;
 
     let burstRemaining = RAF_BURST_INITIAL;
-    let lastRafAt = 0;
+    let extBurstRemaining = 8;
+    let extWindowStart = Date.now();
+    let inRafDepth = 0;
     let nextFakeId = 1;
     const heldQueue = new Map();
     const activeNativeIds = new Map();
@@ -1994,9 +1996,24 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       st.heldRafCount = heldQueue.size;
     };
 
+    const runOrigRaf = (fakeId, cb) => {
+      const realId = origRaf((ts) => {
+        activeNativeIds.delete(fakeId);
+        inRafDepth++;
+        try {
+          cb(ts);
+        } finally {
+          inRafDepth--;
+        }
+      });
+      activeNativeIds.set(fakeId, realId);
+      return fakeId;
+    };
+
     const grantInteractBurst = (e) => {
       if (!prefs.freezeCardAnimations || (e && e.isTrusted === false)) return;
       burstRemaining = Math.max(burstRemaining, RAF_BURST_INTERACT);
+      extBurstRemaining = Math.max(extBurstRemaining, 8);
       if (st.resizeBreaker) st.resizeBreaker.lastInteractAt = Date.now();
       if (heldQueue.size === 0) return;
       const queued = Array.from(heldQueue.entries());
@@ -2009,17 +2026,19 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
           continue;
         }
         burstRemaining--;
-        const realId = origRaf((ts) => {
-          activeNativeIds.delete(fakeId);
-          cb(ts);
-        });
-        activeNativeIds.set(fakeId, realId);
+        runOrigRaf(fakeId, cb);
       }
+    };
+
+    const onVisibilityRestore = () => {
+      if (!prefs.freezeCardAnimations || idoc.hidden) return;
+      grantInteractBurst({ isTrusted: true });
     };
 
     for (const ev of ["pointerdown", "click", "keydown"]) {
       idoc.addEventListener?.(ev, grantInteractBurst, true);
     }
+    idoc.addEventListener?.("visibilitychange", onVisibilityRestore);
 
     try {
       Object.defineProperty(iwin, "requestAnimationFrame", {
@@ -2030,19 +2049,25 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
             return origRaf(cb);
           }
           const now = Date.now();
-          if (now - lastRafAt > RAF_IDLE_RESET_MS && heldQueue.size === 0) {
-            burstRemaining = RAF_BURST_INITIAL;
+          if (now - extWindowStart > 200) {
+            extWindowStart = now;
+            extBurstRemaining = 8;
+            // Only refill chained animation burst when no animation loop was already frozen.
+            if (heldQueue.size === 0 && inRafDepth === 0) {
+              burstRemaining = Math.max(burstRemaining, RAF_BURST_INITIAL);
+            }
           }
-          lastRafAt = now;
           const fakeId = nextFakeId++;
-          if (!idoc.hidden && burstRemaining > 0) {
-            burstRemaining--;
-            const realId = origRaf((ts) => {
-              activeNativeIds.delete(fakeId);
-              cb(ts);
-            });
-            activeNativeIds.set(fakeId, realId);
-            return fakeId;
+          if (!idoc.hidden) {
+            if (burstRemaining > 0) {
+              burstRemaining--;
+              return runOrigRaf(fakeId, cb);
+            }
+            // Allow non-chained external callbacks (ResizeObserver, img.onload, font load, TH auto-height) even after an animation loop is parked.
+            if (inRafDepth === 0 && heldQueue.size > 0 && extBurstRemaining > 0) {
+              extBurstRemaining--;
+              return runOrigRaf(fakeId, cb);
+            }
           }
           heldQueue.set(fakeId, cb);
           syncHeldCount();
@@ -2053,6 +2078,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       for (const ev of ["pointerdown", "click", "keydown"]) {
         idoc.removeEventListener?.(ev, grantInteractBurst, true);
       }
+      idoc.removeEventListener?.("visibilitychange", onVisibilityRestore);
       return;
     }
 
@@ -2085,6 +2111,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       for (const ev of ["pointerdown", "click", "keydown"]) {
         idoc.removeEventListener?.(ev, grantInteractBurst, true);
       }
+      idoc.removeEventListener?.("visibilitychange", onVisibilityRestore);
       if (origRafDesc) {
         try { Object.defineProperty(iwin, "requestAnimationFrame", origRafDesc); } catch {}
       } else {
