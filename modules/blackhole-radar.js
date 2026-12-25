@@ -25,7 +25,7 @@ import {
   classifyScriptRisks,
 } from "./blackhole-risk-classifier.js";
 import { analysisPass } from "./static-analysis.js";
-import { inspectRegexEntriesList } from "./character-card-preflight.js";
+import { extractCharacterTavernHelperScripts, inspectRegexEntriesList } from "./character-card-preflight.js";
 
 export {
   EXECUTION_STATUS_MAP,
@@ -177,6 +177,7 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
   function collectTavernHelperScriptTrees(explicitTrees = null, { includeCharacter = true, includeDiagnostics = true } = {}) {
     const buckets = [];
     const sourceDiagnostics = includeDiagnostics ? [] : null;
+    const pendingAsync = [];
     const allTreeSources = [
       ["global", "酒馆助手全局脚本树"],
       ["preset", "当前预设脚本树"],
@@ -193,15 +194,25 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
       return "script:" + String(item.name || "") + ":" + String(item.content || "") + ":" + String(item.info || "");
     };
     const recordSource = (source, status, count = 0, detail = "", scriptCount = null) => {
-      if (sourceDiagnostics) sourceDiagnostics.push({ source, status, count, scriptCount, detail });
+      if (!sourceDiagnostics) return;
+      const existing = sourceDiagnostics.find((x) => x.source === source);
+      if (existing) {
+        existing.status = status;
+        existing.count = count;
+        existing.scriptCount = scriptCount;
+        existing.detail = detail;
+      } else {
+        sourceDiagnostics.push({ source, status, count, scriptCount, detail });
+      }
     };
-    const pushList = (list, origin, scope, source = origin) => {
+    const pushList = (list, origin, scope, source = origin, detail = "") => {
       if (!Array.isArray(list)) {
         recordSource(source, "invalid-shape", 0, "返回值不是脚本数组");
-        return;
+        return false;
       }
-      recordSource(source, list.length > 0 ? "read" : "empty", list.length, "", flattenScriptTree(list).length);
+      recordSource(source, list.length > 0 ? "read" : "empty", list.length, detail, flattenScriptTree(list).length);
       if (list.length > 0) buckets.push({ origin, scope, list });
+      return true;
     };
 
     if (Array.isArray(explicitTrees)) {
@@ -222,6 +233,8 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
         sourceCoverageComplete: false,
         sourceCoverageMode: "explicit",
         duplicateCount: explicitDuplicates,
+        pendingAsync,
+        finalize: () => null,
       };
     }
 
@@ -252,6 +265,7 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
           const trees = getTrees({ type });
           if (trees && typeof trees.then === "function") {
             recordSource(label, "async-unsupported", 0, "当前脚本树 API 返回 Promise；本次同步静态扫描未等待异步结果");
+            pendingAsync.push({ type, label, promise: trees });
           } else {
             pushList(trees, label, type, label);
           }
@@ -265,36 +279,77 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
       }
     }
 
-    const merged = [];
-    const seenKeys = new Set();
-    let duplicateCount = 0;
-    for (const bucket of buckets) {
-      for (const item of bucket.list) {
-        if (!item || typeof item !== "object") continue;
-        const id = item.id ? String(item.id) : "";
-        const key = id
-          ? bucket.scope + ":" + id
-          : bucket.scope + ":" + treeItemSignature(item);
-        if (seenKeys.has(key)) { duplicateCount += 1; continue; }
-        seenKeys.add(key);
-        merged.push({ ...item, _origin: bucket.origin });
+    const finalize = () => {
+      if (includeCharacter) {
+        const charEntry = (sourceDiagnostics || []).find((x) => x.source === "当前角色脚本树");
+        const charDone = charEntry && (charEntry.status === "read" || charEntry.status === "empty");
+        if (!charDone) {
+          try {
+            const chid = ctx?.characterId;
+            const charObj = chid !== undefined && chid !== null ? ctx?.characters?.[chid] : null;
+            const hasThField = Boolean(charObj?.data?.extensions?.tavern_helper || charObj?.extensions?.tavern_helper);
+            if (hasThField) {
+              const directCharScripts = extractCharacterTavernHelperScripts(charObj);
+              pushList(
+                directCharScripts,
+                "当前角色配套脚本（卡内直读）",
+                "character",
+                "当前角色脚本树",
+                "已从当前角色卡 tavern_helper 字段直接补充读取"
+              );
+            }
+          } catch (_) {}
+        }
       }
-    }
 
-    const treeStatus = new Map(
-      (sourceDiagnostics || []).filter((x) => treeSources.some(([, label]) => label === x.source)).map((x) => [x.source, x.status])
-    );
-    const sourceCoverageComplete = Boolean(includeDiagnostics && treeSources.every(([, label]) => {
-      const status = treeStatus.get(label);
-      return status === "read" || status === "empty";
-    }));
+      const merged = [];
+      const seenKeys = new Set();
+      let duplicateCount = 0;
+      for (const bucket of buckets) {
+        for (const item of bucket.list) {
+          if (!item || typeof item !== "object") continue;
+          const id = item.id ? String(item.id) : "";
+          const key = id
+            ? bucket.scope + ":" + id
+            : bucket.scope + ":" + treeItemSignature(item);
+          if (seenKeys.has(key)) { duplicateCount += 1; continue; }
+          seenKeys.add(key);
+          merged.push({ ...item, _origin: bucket.origin });
+        }
+      }
 
+      const treeStatus = new Map(
+        (sourceDiagnostics || []).filter((x) => treeSources.some(([, label]) => label === x.source)).map((x) => [x.source, x.status])
+      );
+      const sourceCoverageComplete = Boolean(includeDiagnostics && treeSources.every(([, label]) => {
+        const status = treeStatus.get(label);
+        return status === "read" || status === "empty";
+      }));
+
+      return {
+        trees: merged,
+        sourceDiagnostics: sourceDiagnostics || [],
+        sourceCoverageComplete,
+        sourceCoverageMode: "tavern-helper-api",
+        duplicateCount,
+      };
+    };
+
+    const result = finalize();
     return {
-      trees: merged,
-      sourceDiagnostics: sourceDiagnostics || [],
-      sourceCoverageComplete,
-      sourceCoverageMode: "tavern-helper-api",
-      duplicateCount,
+      ...result,
+      pendingAsync,
+      resolveAsync: async () => {
+        for (const item of pendingAsync) {
+          try {
+            const awaited = await item.promise;
+            pushList(awaited, item.label, item.type, item.label);
+          } catch (error) {
+            recordSource(item.label, "error", 0, String(error?.message || error).slice(0, 180));
+          }
+        }
+        return finalize();
+      },
     };
   }
 
@@ -743,13 +798,14 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
     verifiedAssessmentsOverride = null,
     resolveRemoteScripts = false,
   } = {}) {
+    const collected = collectTavernHelperScriptTrees(scriptTrees);
     const {
       trees: rawTrees,
       sourceDiagnostics,
       sourceCoverageComplete,
       sourceCoverageMode,
       duplicateCount: sourceDuplicateCount,
-    } = collectTavernHelperScriptTrees(scriptTrees);
+    } = collected.pendingAsync?.length ? await collected.resolveAsync() : collected;
     const flat = flattenScriptTree(rawTrees);
     const initial = scriptTrees === null ? getSTContext() : null;
     const characterId = initial?.characterId;

@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.54) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.55) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -16,7 +16,7 @@ import { createChatMediaGuard } from "./modules/chat-media-guard.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.54";
+const VERSION = "1.4.55";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -143,6 +143,7 @@ function syncSettingsDrawer() {
   setChk(".ft-d-cmg-audio", st.blockCardAudio);
   setChk(".ft-d-cmg-anim", st.freezeCardAnimations);
   setChk(".ft-d-cmg-layout", st.stabilizeCardLayout);
+  setChk(".ft-d-cmg-effects", st.reduceCardEffects);
   setChk(".ft-d-tpl-hints", st.avatarTemplateHints);
   setChk(".ft-d-save-queue", st.saveQueue);
   setChk(".ft-d-bg-parallel", st.parallelBackgrounds);
@@ -370,10 +371,11 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="100 行起按需还原管理控件，请先关闭独立轻量版和对照脚本"><input type="checkbox" class="ft-d-lite"><span>📋 局部正则列表轻量化</span></label>
           <label class="checkbox_label" title="大型角色卡管理面板懒加载与渲染隔离"><input type="checkbox" class="ft-d-lib-char"><span>🃏 角色卡列表加速</span></label>
           <label class="checkbox_label" title="世界书管理面板折叠条目渲染隔离"><input type="checkbox" class="ft-d-lib-wi"><span>📖 世界书列表加速</span></label>
-          <label class="checkbox_label" title="彻底拦截聊天正文、同源卡片与宿主页逃逸播放器内的角色卡 BGM、音效加载与播放"><input type="checkbox" class="ft-d-cmg-audio"><span>🔇 禁止角色卡音乐加载与发声</span></label>
-          <label class="checkbox_label" title="暂停消息与同源内嵌卡片里的无限循环 CSS 动画，并冻结持续空转的 requestAnimationFrame 帧循环"><input type="checkbox" class="ft-d-cmg-anim"><span>🧊 冻结无限动画与帧循环</span></label>
+          <label class="checkbox_label" title="彻底拦截聊天正文、同源卡片、宿主页逃逸播放器以及 TavernHelper.playAudio 内的角色卡音乐加载与发声"><input type="checkbox" class="ft-d-cmg-audio"><span>🔇 禁止角色卡音乐加载与发声</span></label>
+          <label class="checkbox_label" title="暂停消息、同源内嵌卡片与逃逸浮层里的无限循环 CSS / WAAPI 动画，并冻结持续空转的 requestAnimationFrame 帧循环"><input type="checkbox" class="ft-d-cmg-anim"><span>🧊 冻结无限动画与帧循环</span></label>
           <label class="checkbox_label" title="固化同源内嵌卡片中的 100vh 高度并熔断无休止撑高循环，防止消息气泡无限延申与重排发烫"><input type="checkbox" class="ft-d-cmg-layout"><span>📐 阻止卡片无限撑高</span></label>
-          <div class="ft-drawer-status">重卡降负提示：开启「禁角色卡音乐」后，卡内与宿主页逃逸播放器均将无法加载与出声；开启「冻结无限动画与帧循环」可止住飘雪、转圈及 rAF 空转；开启「阻止卡片无限撑高」可掐断 100vh 无限延申死循环。</div>
+          <label class="checkbox_label" title="去除角色卡、同源卡片及逃逸浮层（含 ShadowDOM）里的 backdrop-filter 毛玻璃模糊合成，显著降低手机端 GPU 功耗"><input type="checkbox" class="ft-d-cmg-effects"><span>🫥 降级卡片毛玻璃与重阴影</span></label>
+          <div class="ft-drawer-status">重卡降负提示：可按需独立开启禁音（含 TavernHelper.playAudio）、冻无限动画（CSS + WAAPI + rAF）、防 100vh 撑高与降级毛玻璃特效，全部支持随时关闭即时还原。</div>
 
           <div class="ft-drawer-group-title">🔧 进阶网络与协同</div>
           <label class="checkbox_label" title="头像模板预标记：克隆前即启用浏览器原生懒加载"><input type="checkbox" class="ft-d-tpl-hints"><span>🏷️ 角色头像懒加载优化</span></label>
@@ -617,6 +619,7 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-cmg-audio")?.addEventListener("change", (e) => chatMediaGuard?.setPref("blockCardAudio", e.currentTarget.checked));
   wrap.querySelector(".ft-d-cmg-anim")?.addEventListener("change", (e) => chatMediaGuard?.setPref("freezeCardAnimations", e.currentTarget.checked));
   wrap.querySelector(".ft-d-cmg-layout")?.addEventListener("change", (e) => chatMediaGuard?.setPref("stabilizeCardLayout", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-cmg-effects")?.addEventListener("change", (e) => chatMediaGuard?.setPref("reduceCardEffects", e.currentTarget.checked));
   wrap.querySelector(".ft-d-tpl-hints")?.addEventListener("change", (e) => frontendBoosts?.setPref("avatarTemplateHints", e.currentTarget.checked));
   wrap.querySelector(".ft-d-save-queue")?.addEventListener("change", (e) => frontendBoosts?.setPref("saveQueue", e.currentTarget.checked));
   wrap.querySelector(".ft-d-bg-parallel")?.addEventListener("change", (e) => frontendBoosts?.setPref("parallelBackgrounds", e.currentTarget.checked));

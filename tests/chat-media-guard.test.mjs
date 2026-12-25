@@ -599,3 +599,158 @@ test("stabilizeCardLayout neutralizes 100vh CSS feedback loops and trips runaway
   assert.equal(frame.style.height, "744px");
   env.guard.destroy();
 });
+
+test("blockCardAudio intercepts TavernHelper.playAudio and restores original function when disabled", async () => {
+  const env = makeEnv();
+  const thCalls = [];
+  const pauseCalls = [];
+  function nativePlayAudio(slot, track) {
+    thCalls.push({ slot, track });
+    return Promise.resolve("played");
+  }
+  env.win.TavernHelper = {
+    playAudio: nativePlayAudio,
+    pauseAudio: (slot) => pauseCalls.push(slot),
+  };
+
+  env.guard.boot();
+  env.guard.setPref("blockCardAudio", true);
+
+  await env.win.TavernHelper.playAudio("bgm", { title: "B", url: "https://x.test/a.mp3" });
+  assert.equal(thCalls.length, 0);
+  assert.deepEqual(pauseCalls, ["bgm"]);
+  assert.equal(env.guard.getUiSnapshot().stats.blockedAudioCount, 1);
+
+  env.guard.setPref("blockCardAudio", false);
+  assert.equal(env.win.TavernHelper.playAudio, nativePlayAudio);
+  await env.win.TavernHelper.playAudio("bgm", { title: "B", url: "https://x.test/a.mp3" });
+  assert.equal(thCalls.length, 1);
+  env.guard.destroy();
+});
+
+test("freezeCardAnimations pauses infinite WAAPI (.animate) loops in iframes and host ShadowDOM overlays and restores cleanly", () => {
+  const env = makeEnv();
+  class MockElement {}
+  const waapiCreated = [];
+  MockElement.prototype.animate = function (keyframes, options) {
+    const anim = makeAnim("", options?.iterations ?? 1, "running", this);
+    waapiCreated.push(anim);
+    return anim;
+  };
+  env.win.Element = MockElement;
+
+  const shadowEl = makeElement("div");
+  const shadowWaapi = makeAnim(null, Infinity, "running", shadowEl);
+  const shadowRoot = {
+    children: [],
+    appendChild(c) { this.children.push(c); return c; },
+    getAnimations: () => [shadowWaapi],
+  };
+  const overlay = makeElement("div");
+  overlay.id = "ns-drawer";
+  overlay.shadowRoot = shadowRoot;
+  shadowEl.getRootNode = () => ({ host: overlay });
+  env.body.appendChild(overlay);
+
+  const iframeAnimList = [];
+  class FrameElement {}
+  FrameElement.prototype.animate = function (kf, opts) {
+    const anim = makeAnim("", opts?.iterations ?? 1, "running", this);
+    iframeAnimList.push(anim);
+    return anim;
+  };
+  const iframeDoc = {
+    documentElement: makeElement("html"),
+    head: makeElement("head"),
+    body: makeElement("body"),
+    getAnimations: () => iframeAnimList,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = { Element: FrameElement };
+  msg.appendChild(frame);
+  env.chat.appendChild(msg);
+
+  env.guard.boot();
+  env.guard.setPref("freezeCardAnimations", true);
+
+  assert.equal(shadowWaapi.playState, "paused");
+
+  // New infinite WAAPI inside iframe & host ShadowDOM overlay are paused immediately
+  const frameTarget = Object.assign(new FrameElement(), {});
+  const newFrameAnim = env.chat.querySelectorAll("iframe")[0].contentWindow.Element.prototype.animate.call(
+    frameTarget,
+    [{ transform: "translateX(0)" }, { transform: "translateX(-50%)" }],
+    { duration: 18000, iterations: Infinity }
+  );
+  assert.equal(newFrameAnim.playState, "paused");
+
+  const hostTarget = Object.assign(new MockElement(), { getRootNode: () => ({ host: overlay }) });
+  const newHostAnim = env.win.Element.prototype.animate.call(
+    hostTarget,
+    [{ opacity: 0.4 }, { opacity: 1 }],
+    { duration: 2000, iterations: Infinity }
+  );
+  assert.equal(newHostAnim.playState, "paused");
+
+  // Toggle off restores WAAPI loops & prototype descriptors
+  env.guard.setPref("freezeCardAnimations", false);
+  assert.equal(shadowWaapi.playState, "running");
+  assert.equal(newFrameAnim.playState, "running");
+  assert.equal(newHostAnim.playState, "running");
+  env.guard.destroy();
+});
+
+test("reduceCardEffects neutralizes backdrop-filter in card iframes and host ShadowDOM overlays cleanly", () => {
+  const env = makeEnv();
+  const shadowChildren = [];
+  const overlay = makeElement("div");
+  overlay.id = "kz-line-root";
+  overlay.style = { position: "fixed" };
+  overlay.shadowRoot = {
+    appendChild(c) { shadowChildren.push(c); return c; },
+  };
+  env.body.appendChild(overlay);
+
+  const iframeHead = makeElement("head");
+  const iframeDoc = {
+    documentElement: makeElement("html"),
+    head: iframeHead,
+    body: makeElement("body"),
+    querySelector: (sel) => (sel === '[data-ft-cmg-style="effects"]' ? iframeHead.children.find((c) => c.getAttribute("data-ft-cmg-style") === "effects") || null : null),
+    querySelectorAll: (sel) => (sel === '[data-ft-cmg-style="effects"]' ? iframeHead.children.filter((c) => c.getAttribute("data-ft-cmg-style") === "effects") : []),
+    createElement: (tag) => makeElement(tag),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = {};
+  msg.appendChild(frame);
+  env.chat.appendChild(msg);
+
+  env.guard.boot();
+  env.guard.setPref("reduceCardEffects", true);
+
+  assert.equal(overlay.getAttribute("data-ft-card-overlay"), "1");
+  assert.equal(shadowChildren.length, 1);
+  assert.match(shadowChildren[0].textContent, /backdrop-filter:none !important/);
+  assert.equal(iframeHead.children.length, 1);
+  const iframeStyleEl = iframeHead.children[0];
+  assert.ok(env.head.children.some((s) => s.textContent.includes("backdrop-filter:none !important")));
+  assert.ok(env.guard.getUiSnapshot().stats.reducedEffectCount >= 1);
+
+  env.guard.setPref("reduceCardEffects", false);
+  assert.equal(overlay.hasAttribute("data-ft-card-overlay"), false);
+  assert.equal(shadowChildren[0].isConnected, false);
+  assert.equal(iframeStyleEl.isConnected, false);
+  assert.equal(iframeHead.children.length, 0);
+  env.guard.destroy();
+});

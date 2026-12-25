@@ -2,6 +2,19 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.4.55 (2026-12-25)
+
+- **新增「🔥 静置热负载实时探针（5s / 10s / 20s 可选）」**：
+  - 打开角色卡不动即可抓拍宿主页与同源消息 `iframe` 在静置期间的真实硬件耗电根因：平均 FPS 与慢帧/掉帧/冻帧、`PerformanceObserver('longtask')` 主线程阻塞、**CSS `@keyframes` 与 WAAPI `element.animate()`** 无限动画数、`backdrop-filter` 模糊覆盖视口面积比、静置 DOM 狂改次数（拆分 `#chat` / 宿主页浮窗与 `head` / `iframe`）、气泡自增高幅度以及后台在播媒体。
+  - 自动给出热负载分级结论、直接定位罪魁目标、支持一键开启对应降温开关并支持导出可复制 Markdown 取证报告。
+- **修复切聊扫描与黑洞雷达漏报角色卡脚本/正则**：
+  - `modules/blackhole-radar.js` 支持在 `TavernHelper.getScriptTrees` 异步或不可用时从当前角色卡 `tavern_helper.scripts` 直读与异步等待，`scanBlackholes` 不再漏扫角色卡内置脚本。
+  - 「扫描当前切聊监听」与导出报告新增「当前角色卡配套脚本与正则」清单，即使角色卡脚本通过酒馆助手桥接统一挂载、不再单起原生 `CHAT_CHANGED` 监听，也能在同份报告里一目了然。
+- **重卡音画降负增强至 4 项独立开关**：
+  - **禁角色卡音乐加载与发声**：新增拦截宿主 `TavernHelper.playAudio` / 全局 `playAudio` 调用，切掉通过酒馆助手音频接口起播的卡内 BGM（关闭开关后完整恢复原生函数）。
+  - **冻结无限动画与帧循环**：突破仅靠 `animationName` 的限制，同步冻结 `#chat`、同源 `iframe` 与宿主页逃逸浮层（含开放 `ShadowRoot`）内的 **WAAPI `element.animate({ iterations: Infinity })`** 无限动画并拦截新建无限 WAAPI 动画。
+  - **新增「🫥 降级卡片毛玻璃与重阴影」**：撤销角色卡正文、同源 `iframe` 与逃逸浮层（含 `ShadowRoot`）内的 `backdrop-filter` 实时毛玻璃合成层，大幅降低移动端 GPU 发热，关闭后秒恢复。
+
 ## v1.4.54 (2026-12-25)
 
 - **重卡音画降负升级（3 开关独立可控 · 默认全关 · 完整还原）**：

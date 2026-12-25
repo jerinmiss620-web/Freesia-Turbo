@@ -4,16 +4,38 @@
 const PREF_AUDIO = "blockCardAudio";
 const PREF_ANIM = "freezeCardAnimations";
 const PREF_LAYOUT = "stabilizeCardLayout";
+const PREF_EFFECTS = "reduceCardEffects";
 const HOST_STYLE_ID = "ft-chat-media-guard-style";
 const FRAME_STYLE_ATTR = "data-ft-cmg-style";
 const AUDIO_BLOCKED_ATTR = "data-ft-audio-blocked";
 const LAYOUT_GUARD_ATTR = "data-ft-layout-guarded";
+const OVERLAY_GUARD_ATTR = "data-ft-card-overlay";
 const RAF_BURST_INITIAL = 40;
 const RAF_BURST_INTERACT = 30;
 const RAF_IDLE_RESET_MS = 120;
 const RESIZE_STREAK_LIMIT = 6;
 const RESIZE_WINDOW_MS = 1500;
 const USER_GRACE_MS = 800;
+
+const ST_NATIVE_ROOT_IDS = new Set([
+  "sheld",
+  "top-bar",
+  "top-settings-holder",
+  "left-nav-panel",
+  "right-nav-panel",
+  "background_container",
+  "movingDivs",
+  "dialogue_popup",
+  "shadow_popup",
+  "toast-container",
+  "world_popup",
+  "character_popup",
+  "gallery",
+  "freesia-turbo-panel",
+  "freesia_turbo_drawer",
+  "ft-update-modal-backdrop",
+  "ft-charpf-modal-backdrop",
+]);
 
 function tryCall(fn, fallback = null) {
   try {
@@ -23,8 +45,8 @@ function tryCall(fn, fallback = null) {
   }
 }
 
-function isInfiniteCssAnimation(anim) {
-  if (!anim || !anim.animationName || anim.playState !== "running") return false;
+function isInfiniteAnimation(anim) {
+  if (!anim || anim.playState !== "running") return false;
   const iterations = tryCall(() => anim.effect?.getTiming?.()?.iterations, 1);
   return iterations === Infinity;
 }
@@ -159,8 +181,9 @@ function createSilentHtmlAudioConstructor(onBlocked) {
 
 /**
  * Create the optional chat media guard controller (blocks card audio loading/playback
- * including host-escaped players, freezes infinite CSS/rAF animations, and stabilizes
- * 100vh / runaway iframe height loops inside #chat and same-origin message iframes).
+ * including host-escaped players & TavernHelper.playAudio, freezes infinite CSS/WAAPI/rAF
+ * animations, stabilizes 100vh / runaway iframe height loops, and downgrades heavy GPU
+ * backdrop-filter blur effects inside #chat, same-origin iframes, and escaped overlays).
  */
 export function createChatMediaGuard({ win = window, context, settingsStore, onStateChange } = {}) {
   const doc = win.document;
@@ -168,17 +191,22 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     blockCardAudio: false,
     freezeCardAnimations: false,
     stabilizeCardLayout: false,
+    reduceCardEffects: false,
   };
 
   let disposed = false;
   let chatEl = null;
   let chatObserver = null;
   let bodyObserver = null;
+  let rootObserver = null;
   let eventBus = null;
   let offChatChanged = null;
   let animScanScheduled = false;
   let origWinAudioPlayDesc = null;
   let patchedWinProto = null;
+  let savedThAudio = null;
+  let origHostAnimateDesc = null;
+  let patchedHostAnimateProto = null;
 
   const listeners = new Set();
   const savedAudioState = new WeakMap();
@@ -188,6 +216,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   const guardedAudioInstances = new WeakSet();
   const countedAudioSources = new WeakSet();
   const pausedAnimations = new Set();
+  const hostOverlayRoots = new Set();
+  const shadowEffectStyles = new Map();
   const frameStates = new Map();
 
   let blockedJsAudioCount = 0;
@@ -204,7 +234,12 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   }
 
   function anyEnabled() {
-    return Boolean(prefs.blockCardAudio || prefs.freezeCardAnimations || prefs.stabilizeCardLayout);
+    return Boolean(
+      prefs.blockCardAudio ||
+      prefs.freezeCardAnimations ||
+      prefs.stabilizeCardLayout ||
+      prefs.reduceCardEffects
+    );
   }
 
   function countActiveAudios() {
@@ -244,6 +279,19 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     return n;
   }
 
+  function countReducedEffects() {
+    let n = 0;
+    for (const [frame, st] of frameStates) {
+      if (frame?.isConnected !== false && st?.effectsPatched) n++;
+    }
+    for (const el of hostOverlayRoots) {
+      if (el?.isConnected !== false) n++;
+      else hostOverlayRoots.delete(el);
+    }
+    if (prefs.reduceCardEffects && doc?.getElementById?.(HOST_STYLE_ID)) n = Math.max(1, n);
+    return n;
+  }
+
   function countGuardedFrames() {
     let n = 0;
     for (const [frame, st] of frameStates) {
@@ -255,7 +303,16 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   function ensureHostStyle() {
     if (!doc?.head) return;
     let style = doc.getElementById(HOST_STYLE_ID);
-    if (!prefs.blockCardAudio) {
+    const rules = [];
+    if (prefs.blockCardAudio) {
+      rules.push(`#chat audio[${AUDIO_BLOCKED_ATTR}]{opacity:.45 !important;pointer-events:none !important;}`);
+    }
+    if (prefs.reduceCardEffects) {
+      rules.push(
+        `#chat .mes_text,#chat .mes_text *,[${OVERLAY_GUARD_ATTR}],[${OVERLAY_GUARD_ATTR}] *,html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel):not(#freesia_turbo_drawer):not(#ft-update-modal-backdrop):not(#ft-charpf-modal-backdrop),html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel) *{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}`
+      );
+    }
+    if (rules.length === 0) {
       style?.remove();
       return;
     }
@@ -264,7 +321,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       style.id = HOST_STYLE_ID;
       doc.head.appendChild(style);
     }
-    style.textContent = `#chat audio[${AUDIO_BLOCKED_ATTR}]{opacity:.45 !important;pointer-events:none !important;}`;
+    style.textContent = rules.join("\n");
   }
 
   function saveSourceOriginal(sourceEl) {
@@ -600,8 +657,214 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     origWinAudioPlayDesc = null;
   }
 
+  function installTavernHelperAudioHook() {
+    if (!prefs.blockCardAudio) {
+      uninstallTavernHelperAudioHook();
+      return;
+    }
+    const th = tryCall(() => win.TavernHelper, null);
+    if (th && typeof th.playAudio === "function" && (!savedThAudio || savedThAudio.th !== th)) {
+      uninstallTavernHelperAudioHook();
+      const origDesc = Object.getOwnPropertyDescriptor(th, "playAudio");
+      const origFn = th.playAudio;
+      const entry = { th, origDesc, origFn, globalDesc: null, globalFn: null, hasGlobal: false };
+      try {
+        Object.defineProperty(th, "playAudio", {
+          configurable: true,
+          writable: true,
+          value: function guardedThPlayAudio(...args) {
+            if (prefs.blockCardAudio) {
+              blockedJsAudioCount++;
+              tryCall(() => th.pauseAudio?.(args[0]));
+              return Promise.resolve();
+            }
+            return origFn.apply(this, args);
+          },
+        });
+        savedThAudio = entry;
+      } catch {
+        try {
+          th.playAudio = function guardedThPlayAudioFallback(...args) {
+            if (prefs.blockCardAudio) {
+              blockedJsAudioCount++;
+              tryCall(() => th.pauseAudio?.(args[0]));
+              return Promise.resolve();
+            }
+            return origFn.apply(this, args);
+          };
+          savedThAudio = entry;
+        } catch {}
+      }
+      if (savedThAudio && typeof win.playAudio === "function" && win.playAudio === origFn) {
+        const gDesc = Object.getOwnPropertyDescriptor(win, "playAudio");
+        savedThAudio.hasGlobal = true;
+        savedThAudio.globalDesc = gDesc || null;
+        savedThAudio.globalFn = win.playAudio;
+        try {
+          win.playAudio = th.playAudio;
+        } catch {}
+      }
+    }
+  }
+
+  function uninstallTavernHelperAudioHook() {
+    if (!savedThAudio) return;
+    const { th, origDesc, origFn, hasGlobal, globalDesc, globalFn } = savedThAudio;
+    savedThAudio = null;
+    if (th) {
+      if (origDesc) {
+        try { Object.defineProperty(th, "playAudio", origDesc); } catch {
+          try { th.playAudio = origFn; } catch {}
+        }
+      } else {
+        try { th.playAudio = origFn; } catch {}
+      }
+    }
+    if (hasGlobal) {
+      if (globalDesc) {
+        try { Object.defineProperty(win, "playAudio", globalDesc); } catch {
+          try { win.playAudio = globalFn; } catch {}
+        }
+      } else {
+        try { win.playAudio = globalFn; } catch {}
+      }
+    }
+  }
+
+  function isHostEscapedOverlayRoot(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const tag = String(el.nodeName || "");
+    if (tag === "HEAD" || tag === "BODY" || tag === "SCRIPT" || tag === "STYLE" || tag === "LINK") return false;
+    const id = String(el.id || "");
+    if (ST_NATIVE_ROOT_IDS.has(id) || /^freesia/i.test(id) || /^ft-/i.test(id)) return false;
+    if (chatEl && (el === chatEl || tryCall(() => chatEl.contains(el), false))) return false;
+    if (doc?.documentElement && el.parentElement === doc.documentElement) return true;
+    if (doc?.body && el.parentElement === doc.body) {
+      if (el.shadowRoot) return true;
+      if (/^(?:kz-|ns-|nyb-|ins-)/i.test(id)) return true;
+      if (el.style?.position === "fixed") return true;
+      const cs = tryCall(() => win.getComputedStyle?.(el), null);
+      if (cs?.position === "fixed") return true;
+    }
+    return false;
+  }
+
+  function isInsideCardHostScope(target) {
+    if (!target) return false;
+    if (chatEl && tryCall(() => target.closest?.(".mes_text") && chatEl.contains(target), false)) return true;
+    const rootNode = tryCall(() => target.getRootNode?.(), null);
+    const host = rootNode && rootNode !== doc ? rootNode.host : null;
+    for (const overlay of hostOverlayRoots) {
+      if (overlay?.isConnected === false) continue;
+      if (target === overlay || tryCall(() => overlay.contains?.(target), false) || (host && (host === overlay || tryCall(() => overlay.contains?.(host), false)))) {
+        return true;
+      }
+    }
+    if (host && isHostEscapedOverlayRoot(host)) {
+      hostOverlayRoots.add(host);
+      return true;
+    }
+    return false;
+  }
+
+  function syncOverlayEffects(el) {
+    if (!el || el.nodeType !== 1) return;
+    if (prefs.reduceCardEffects) {
+      tryCall(() => el.setAttribute?.(OVERLAY_GUARD_ATTR, "1"));
+      if (el.shadowRoot && !shadowEffectStyles.has(el)) {
+        const s = doc.createElement("style");
+        s.setAttribute(FRAME_STYLE_ATTR, "effects");
+        s.textContent = "*,*::before,*::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}";
+        tryCall(() => el.shadowRoot.appendChild(s));
+        shadowEffectStyles.set(el, s);
+      }
+    } else {
+      tryCall(() => el.removeAttribute?.(OVERLAY_GUARD_ATTR));
+      const s = shadowEffectStyles.get(el);
+      if (s) {
+        shadowEffectStyles.delete(el);
+        tryCall(() => s.remove?.());
+      }
+    }
+  }
+
+  function scanHostEscapedOverlays() {
+    if (!doc) return;
+    const candidates = [];
+    for (const el of tryCall(() => Array.from(doc.documentElement?.children || []), [])) candidates.push(el);
+    for (const el of tryCall(() => Array.from(doc.body?.children || []), [])) candidates.push(el);
+    for (const el of candidates) {
+      if (isHostEscapedOverlayRoot(el)) {
+        hostOverlayRoots.add(el);
+        syncOverlayEffects(el);
+      }
+    }
+    for (const el of Array.from(hostOverlayRoots)) {
+      if (el?.isConnected === false) {
+        hostOverlayRoots.delete(el);
+        const s = shadowEffectStyles.get(el);
+        if (s) {
+          shadowEffectStyles.delete(el);
+          tryCall(() => s.remove?.());
+        }
+      } else {
+        syncOverlayEffects(el);
+      }
+    }
+  }
+
+  function clearHostOverlayMarkers() {
+    for (const el of Array.from(hostOverlayRoots)) {
+      tryCall(() => el.removeAttribute?.(OVERLAY_GUARD_ATTR));
+      const s = shadowEffectStyles.get(el);
+      if (s) {
+        shadowEffectStyles.delete(el);
+        tryCall(() => s.remove?.());
+      }
+    }
+  }
+
+  function installHostWaapiHook() {
+    if (!prefs.freezeCardAnimations) {
+      uninstallHostWaapiHook();
+      return;
+    }
+    const proto = win.Element?.prototype;
+    if (!proto || origHostAnimateDesc) return;
+    const desc = Object.getOwnPropertyDescriptor(proto, "animate");
+    if (!desc || typeof desc.value !== "function" || desc.configurable === false) return;
+    const origFn = desc.value;
+    origHostAnimateDesc = desc;
+    patchedHostAnimateProto = proto;
+    Object.defineProperty(proto, "animate", {
+      configurable: true,
+      writable: desc.writable !== false,
+      enumerable: desc.enumerable,
+      value: function guardedHostAnimate(keyframes, options) {
+        const anim = origFn.call(this, keyframes, options);
+        if (prefs.freezeCardAnimations && anim && isInsideCardHostScope(this)) {
+          const iters = typeof options === "number" ? options : options?.iterations;
+          if (iters === Infinity || isInfiniteAnimation(anim)) {
+            tryCall(() => anim.pause?.());
+            if (anim.playState === "paused") pausedAnimations.add(anim);
+          }
+        }
+        return anim;
+      },
+    });
+  }
+
+  function uninstallHostWaapiHook() {
+    if (!patchedHostAnimateProto || !origHostAnimateDesc) return;
+    try {
+      Object.defineProperty(patchedHostAnimateProto, "animate", origHostAnimateDesc);
+    } catch {}
+    patchedHostAnimateProto = null;
+    origHostAnimateDesc = null;
+  }
+
   function pauseAnimationIfMatching(anim, scopeRoot, requireMesText) {
-    if (!prefs.freezeCardAnimations || !isInfiniteCssAnimation(anim)) return false;
+    if (!prefs.freezeCardAnimations || !isInfiniteAnimation(anim)) return false;
     const target = anim.effect?.target;
     if (requireMesText) {
       if (!target || !scopeRoot?.contains?.(target)) return false;
@@ -618,12 +881,27 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   }
 
   function scanAnimationsInHost() {
-    if (!prefs.freezeCardAnimations || !chatEl) return;
-    const bodies = tryCall(() => chatEl.querySelectorAll(".mes_text") || [], []);
-    for (const body of bodies) {
-      const list = tryCall(() => body.getAnimations?.({ subtree: true }) || [], []);
+    if (!prefs.freezeCardAnimations) return;
+    if (chatEl) {
+      const bodies = tryCall(() => chatEl.querySelectorAll(".mes_text") || [], []);
+      for (const body of bodies) {
+        const list = tryCall(() => body.getAnimations?.({ subtree: true }) || [], []);
+        for (const anim of list) {
+          pauseAnimationIfMatching(anim, body, false);
+        }
+      }
+    }
+    scanHostEscapedOverlays();
+    for (const overlay of hostOverlayRoots) {
+      const list = tryCall(() => overlay.getAnimations?.({ subtree: true }) || [], []);
       for (const anim of list) {
-        pauseAnimationIfMatching(anim, body, false);
+        pauseAnimationIfMatching(anim, overlay, false);
+      }
+      if (overlay.shadowRoot?.getAnimations) {
+        const sList = tryCall(() => overlay.shadowRoot.getAnimations({ subtree: true }) || [], []);
+        for (const anim of sList) {
+          pauseAnimationIfMatching(anim, null, false);
+        }
       }
     }
   }
@@ -1088,6 +1366,70 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     st.cleanupFns?.push(st.unpatchRaf);
   }
 
+  function patchFrameWaapi(iwin, st) {
+    if (!prefs.freezeCardAnimations) {
+      if (st.unpatchWaapi) {
+        st.unpatchWaapi();
+        st.unpatchWaapi = null;
+      }
+      return;
+    }
+    const proto = iwin?.Element?.prototype;
+    if (st.waapiPatched || !proto) return;
+    const origAnimateDesc = Object.getOwnPropertyDescriptor(proto, "animate");
+    if (!origAnimateDesc || typeof origAnimateDesc.value !== "function" || origAnimateDesc.configurable === false) return;
+    const origFn = origAnimateDesc.value;
+
+    try {
+      Object.defineProperty(proto, "animate", {
+        configurable: true,
+        writable: origAnimateDesc.writable !== false,
+        enumerable: origAnimateDesc.enumerable,
+        value: function guardedFrameAnimate(keyframes, options) {
+          const anim = origFn.call(this, keyframes, options);
+          if (prefs.freezeCardAnimations && anim) {
+            const iters = typeof options === "number" ? options : options?.iterations;
+            if (iters === Infinity || isInfiniteAnimation(anim)) {
+              tryCall(() => anim.pause?.());
+              if (anim.playState === "paused") pausedAnimations.add(anim);
+            }
+          }
+          return anim;
+        },
+      });
+    } catch {
+      return;
+    }
+
+    st.waapiPatched = true;
+    st.unpatchWaapi = () => {
+      st.waapiPatched = false;
+      try {
+        Object.defineProperty(proto, "animate", origAnimateDesc);
+      } catch {}
+    };
+    st.cleanupFns?.push(st.unpatchWaapi);
+  }
+
+  function reduceFrameEffects(idoc, st) {
+    if (!prefs.reduceCardEffects || !idoc) return;
+    const styleTarget = idoc.head || idoc.documentElement;
+    if (styleTarget && !idoc.querySelector?.(`[${FRAME_STYLE_ATTR}="effects"]`)) {
+      const styleEl = idoc.createElement("style");
+      styleEl.setAttribute(FRAME_STYLE_ATTR, "effects");
+      styleEl.textContent = "*,*::before,*::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}";
+      styleTarget.appendChild(styleEl);
+    }
+    st.effectsPatched = true;
+    if (!st.unpatchEffects) {
+      st.unpatchEffects = () => {
+        st.effectsPatched = false;
+        tryCall(() => idoc.querySelectorAll?.(`[${FRAME_STYLE_ATTR}="effects"]`)?.forEach((el) => el.remove()));
+      };
+      st.cleanupFns?.push(st.unpatchEffects);
+    }
+  }
+
   function cleanupFrameState(frame) {
     const st = frameStates.get(frame);
     if (!st) return;
@@ -1258,10 +1600,17 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
 
     if (prefs.freezeCardAnimations) {
       patchFrameRaf(frame, iwin, idoc, st);
+      patchFrameWaapi(iwin, st);
       scanAnimationsInFrameDoc(idoc);
-    } else if (st.unpatchRaf) {
-      st.unpatchRaf();
-      st.unpatchRaf = null;
+    } else {
+      if (st.unpatchRaf) {
+        st.unpatchRaf();
+        st.unpatchRaf = null;
+      }
+      if (st.unpatchWaapi) {
+        st.unpatchWaapi();
+        st.unpatchWaapi = null;
+      }
     }
 
     if (prefs.stabilizeCardLayout) {
@@ -1269,6 +1618,13 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     } else if (st.unpatchLayout) {
       st.unpatchLayout();
       st.unpatchLayout = null;
+    }
+
+    if (prefs.reduceCardEffects) {
+      reduceFrameEffects(idoc, st);
+    } else if (st.unpatchEffects) {
+      st.unpatchEffects();
+      st.unpatchEffects = null;
     }
   }
 
@@ -1288,12 +1644,16 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         win: null,
         audioPatched: false,
         rafPatched: false,
+        waapiPatched: false,
+        effectsPatched: false,
         heldRafCount: 0,
         layoutFixCount: 0,
         layoutBreakerTripped: false,
         unpatchAudio: null,
         unpatchRaf: null,
+        unpatchWaapi: null,
         unpatchLayout: null,
+        unpatchEffects: null,
         unpatchFrameResize: null,
         unpatchDoc: null,
         cleanupFns: [],
@@ -1330,25 +1690,48 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   function detachBodyObserver() {
     bodyObserver?.disconnect();
     bodyObserver = null;
+    rootObserver?.disconnect();
+    rootObserver = null;
   }
 
   function syncBodyObserver() {
-    if (disposed || !prefs.blockCardAudio || !doc?.body) {
+    const needHostObs = Boolean(!disposed && (prefs.blockCardAudio || prefs.freezeCardAnimations || prefs.reduceCardEffects));
+    if (!needHostObs || !doc?.body) {
       detachBodyObserver();
       return;
     }
-    scanHostEscapedAudios();
+    if (prefs.blockCardAudio) scanHostEscapedAudios();
+    if (prefs.freezeCardAnimations || prefs.reduceCardEffects) scanHostEscapedOverlays();
     if (!bodyObserver && win.MutationObserver) {
       bodyObserver = new win.MutationObserver((records) => {
-        if (!prefs.blockCardAudio) return;
         for (const m of records) {
           for (const add of m.addedNodes) {
             if (add?.nodeType !== 1) continue;
-            if (add.nodeName === "AUDIO") guardEscapedHostAudio(add);
+            if (prefs.blockCardAudio && add.nodeName === "AUDIO") guardEscapedHostAudio(add);
+            if ((prefs.freezeCardAnimations || prefs.reduceCardEffects) && isHostEscapedOverlayRoot(add)) {
+              hostOverlayRoots.add(add);
+              syncOverlayEffects(add);
+              if (prefs.freezeCardAnimations) scheduleAnimationScan();
+            }
           }
         }
       });
       bodyObserver.observe(doc.body, { childList: true });
+    }
+    if (!rootObserver && win.MutationObserver && doc.documentElement) {
+      rootObserver = new win.MutationObserver((records) => {
+        for (const m of records) {
+          for (const add of m.addedNodes) {
+            if (add?.nodeType !== 1) continue;
+            if ((prefs.freezeCardAnimations || prefs.reduceCardEffects) && isHostEscapedOverlayRoot(add)) {
+              hostOverlayRoots.add(add);
+              syncOverlayEffects(add);
+              if (prefs.freezeCardAnimations) scheduleAnimationScan();
+            }
+          }
+        }
+      });
+      rootObserver.observe(doc.documentElement, { childList: true });
     }
   }
 
@@ -1373,12 +1756,22 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       detachChat();
       ensureHostStyle();
       uninstallHostAudioPlayHook();
+      uninstallTavernHelperAudioHook();
+      uninstallHostWaapiHook();
       return;
     }
 
     ensureHostStyle();
-    if (prefs.blockCardAudio) installHostAudioPlayHook();
-    else uninstallHostAudioPlayHook();
+    if (prefs.blockCardAudio) {
+      installHostAudioPlayHook();
+      installTavernHelperAudioHook();
+    } else {
+      uninstallHostAudioPlayHook();
+      uninstallTavernHelperAudioHook();
+    }
+    if (prefs.freezeCardAnimations) installHostWaapiHook();
+    else uninstallHostWaapiHook();
+
     syncBodyObserver();
 
     const nextChat = doc?.getElementById?.("chat") || null;
@@ -1453,8 +1846,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
 
   function applyCurrentPrefs() {
     if (!prefs.blockCardAudio) {
-      detachBodyObserver();
       uninstallHostAudioPlayHook();
+      uninstallTavernHelperAudioHook();
       for (const [, st] of frameStates) {
         if (st.unpatchAudio) {
           st.unpatchAudio();
@@ -1462,14 +1855,18 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         }
       }
       restoreAllBlockedAudio();
-      ensureHostStyle();
     }
     if (!prefs.freezeCardAnimations) {
+      uninstallHostWaapiHook();
       resumeAllPausedAnimations();
       for (const [, st] of frameStates) {
         if (st.unpatchRaf) {
           st.unpatchRaf();
           st.unpatchRaf = null;
+        }
+        if (st.unpatchWaapi) {
+          st.unpatchWaapi();
+          st.unpatchWaapi = null;
         }
       }
     }
@@ -1485,6 +1882,16 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         }
       }
     }
+    if (!prefs.reduceCardEffects) {
+      clearHostOverlayMarkers();
+      for (const [, st] of frameStates) {
+        if (st.unpatchEffects) {
+          st.unpatchEffects();
+          st.unpatchEffects = null;
+        }
+      }
+    }
+    ensureHostStyle();
     if (!anyEnabled()) {
       detachChat();
       return;
@@ -1514,13 +1921,19 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     prefs.blockCardAudio = settingsStore?.get?.(PREF_AUDIO, false) === true;
     prefs.freezeCardAnimations = settingsStore?.get?.(PREF_ANIM, false) === true;
     prefs.stabilizeCardLayout = settingsStore?.get?.(PREF_LAYOUT, false) === true;
+    prefs.reduceCardEffects = settingsStore?.get?.(PREF_EFFECTS, false) === true;
     ensureEventSubscription();
     applyCurrentPrefs();
     emitChange();
   }
 
   function setPref(key, value) {
-    if (disposed || (key !== PREF_AUDIO && key !== PREF_ANIM && key !== PREF_LAYOUT)) return;
+    if (
+      disposed ||
+      (key !== PREF_AUDIO && key !== PREF_ANIM && key !== PREF_LAYOUT && key !== PREF_EFFECTS)
+    ) {
+      return;
+    }
     const next = Boolean(value);
     if (prefs[key] === next) return;
     prefs[key] = next;
@@ -1537,6 +1950,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         blockedAudioCount: countActiveAudios(),
         frozenAnimationCount: countFrozenAnimations(),
         stabilizedLayoutCount: countStabilizedLayouts(),
+        reducedEffectCount: countReducedEffects(),
         guardedFrameCount: countGuardedFrames(),
       },
     };
@@ -1554,6 +1968,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     prefs.blockCardAudio = false;
     prefs.freezeCardAnimations = false;
     prefs.stabilizeCardLayout = false;
+    prefs.reduceCardEffects = false;
     offChatChanged?.();
     offChatChanged = null;
     eventBus = null;

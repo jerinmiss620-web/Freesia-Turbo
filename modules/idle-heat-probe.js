@@ -1,0 +1,923 @@
+// Freesia Turbo · modules/idle-heat-probe.js
+// 静置热负载探针（5s / 10s / 20s 可选）：
+//   在用户静置不操作时，只读采样宿主页与同源消息 iframe 的掉帧、LongTask、
+//   CSS/WAAPI 无限动画、backdrop-filter 合成面积、静置 DOM 狂改、气泡增高与在播媒体，
+//   为手机空转发热提供可复制的实测证据与针对性降温建议。
+
+import { extractCharacterTavernHelperScripts, inspectRegexEntriesList } from "./character-card-preflight.js";
+
+export const ALLOWED_PROBE_DURATIONS_SEC = [5, 10, 20];
+export const DEFAULT_PROBE_DURATION_SEC = 10;
+
+const SELF_UI_SELECTORS = [
+  "#freesia-turbo-panel",
+  "#freesia_turbo_drawer",
+  "#ft-update-modal-backdrop",
+  "#ft-charpf-modal-backdrop",
+];
+
+function tryCall(fn, fallback = null) {
+  try {
+    return fn();
+  } catch {
+    return fallback;
+  }
+}
+
+export function normalizeProbeDurationSec(rawSec) {
+  const n = Number(rawSec);
+  if (ALLOWED_PROBE_DURATIONS_SEC.includes(n)) return n;
+  return DEFAULT_PROBE_DURATION_SEC;
+}
+
+function defaultShouldIgnoreNode(node) {
+  if (!node || node.nodeType !== 1) {
+    const parent = node?.parentElement || node?.parentNode;
+    if (!parent || parent.nodeType !== 1) return false;
+    node = parent;
+  }
+  const id = String(node.id || "");
+  if (
+    id === "freesia-turbo-panel" ||
+    id === "freesia_turbo_drawer" ||
+    id === "ft-update-modal-backdrop" ||
+    id === "ft-charpf-modal-backdrop"
+  ) {
+    return true;
+  }
+  if (typeof node.closest === "function") {
+    for (const sel of SELF_UI_SELECTORS) {
+      if (tryCall(() => node.closest(sel), null)) return true;
+    }
+  }
+  return false;
+}
+
+function describeNodeShort(node) {
+  if (!node || node.nodeType !== 1) return String(node?.nodeName || "#text");
+  const tag = String(node.tagName || node.nodeName || "div").toLowerCase();
+  const id = node.id ? `#${String(node.id).slice(0, 28)}` : "";
+  const clsRaw = typeof node.className === "string" ? node.className.trim() : "";
+  const cls = clsRaw
+    ? "." + clsRaw.split(/\s+/).filter(Boolean).slice(0, 2).join(".").slice(0, 32)
+    : "";
+  return `${tag}${id}${cls}`;
+}
+
+function classifyHostAnimationScope(target, chatEl) {
+  if (!target) return "host";
+  if (chatEl && tryCall(() => chatEl.contains(target), false)) {
+    return "chat";
+  }
+  return "host";
+}
+
+function readAnimationSummary(doc, scopeKind, chatEl, shouldIgnore) {
+  const anims = tryCall(() => doc?.getAnimations?.() || [], []);
+  let cssInfinite = 0;
+  let waapiInfinite = 0;
+  let finiteRunning = 0;
+  const samples = [];
+
+  for (const anim of anims) {
+    if (!anim || anim.playState !== "running") continue;
+    const target = anim.effect?.target || null;
+    if (scopeKind === "host" && target && shouldIgnore(target)) continue;
+
+    const timing = tryCall(() => anim.effect?.getTiming?.(), null);
+    const iterations = timing?.iterations;
+    const isInf = iterations === Infinity;
+    const isCss = Boolean(anim.animationName);
+
+    if (isInf) {
+      if (isCss) cssInfinite++;
+      else waapiInfinite++;
+      if (samples.length < 10) {
+        const where = scopeKind === "iframe" ? "iframe" : classifyHostAnimationScope(target, chatEl);
+        samples.push({
+          kind: isCss ? "css-infinite" : "waapi-infinite",
+          name: isCss ? String(anim.animationName) : "WAAPI(.animate)",
+          where,
+          target: describeNodeShort(target),
+        });
+      }
+    } else {
+      finiteRunning++;
+    }
+  }
+
+  return { cssInfinite, waapiInfinite, finiteRunning, samples };
+}
+
+function readComputedSafe(winObj, el) {
+  if (!winObj || typeof winObj.getComputedStyle !== "function" || !el) return null;
+  return tryCall(() => winObj.getComputedStyle(el), null);
+}
+
+function scanVisualCompositorCost(winObj, doc, scopeKind, viewportArea, shouldIgnore) {
+  if (!doc) return { backdropCount: 0, backdropAreaPx: 0, filterBlurCount: 0, heavyShadowCount: 0, canvasCount: 0, samples: [] };
+
+  let backdropCount = 0;
+  let backdropAreaPx = 0;
+  let filterBlurCount = 0;
+  let heavyShadowCount = 0;
+  const samples = [];
+
+  const candidates = [];
+  if (scopeKind === "iframe") {
+    const all = tryCall(() => Array.from(doc.querySelectorAll?.("*") || []), []);
+    const limit = Math.min(all.length, 320);
+    for (let i = 0; i < limit; i++) candidates.push(all[i]);
+  } else {
+    // 宿主页按热点区域限定扫描范围，避免千楼全遍历带来探针自身开销
+    const rootChildren = tryCall(() => Array.from(doc.documentElement?.children || []), []);
+    for (const el of rootChildren) {
+      if (el !== doc.head && el !== doc.body && el !== doc.documentElement) {
+        candidates.push(el);
+      }
+    }
+    const bodyChildren = tryCall(() => Array.from(doc.body?.children || []), []);
+    for (const el of bodyChildren) {
+      if (el.id === "chat" || el.id === "sheld") continue;
+      candidates.push(el);
+      const nested = tryCall(() => Array.from(el.querySelectorAll?.("*") || []), []);
+      for (let i = 0; i < Math.min(nested.length, 48); i++) candidates.push(nested[i]);
+    }
+    const chatEls = tryCall(() => Array.from(doc.querySelectorAll?.("#chat .mes_text *") || []), []);
+    for (let i = Math.max(0, chatEls.length - 180); i < chatEls.length; i++) {
+      candidates.push(chatEls[i]);
+    }
+  }
+
+  const visited = new Set();
+  for (const el of candidates) {
+    if (!el || el.nodeType !== 1 || visited.has(el)) continue;
+    visited.add(el);
+    if (scopeKind === "host" && shouldIgnore(el)) continue;
+
+    const cs = readComputedSafe(winObj, el);
+    if (!cs) continue;
+    if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0) continue;
+
+    const bf = String(cs.backdropFilter || cs.webkitBackdropFilter || "none").trim();
+    const flt = String(cs.filter || "none").trim();
+    const bs = String(cs.boxShadow || "none").trim();
+
+    const hasBf = Boolean(bf && bf !== "none");
+    const hasHeavyFilter = Boolean(flt && flt !== "none" && /(?:blur|drop-shadow)\(/i.test(flt));
+    const hasHeavyShadow = Boolean(bs && bs !== "none" && bs.length > 60);
+
+    if (!hasBf && !hasHeavyFilter && !hasHeavyShadow) continue;
+
+    const rect = tryCall(() => el.getBoundingClientRect?.(), null);
+    const w = Number(rect?.width) || 0;
+    const h = Number(rect?.height) || 0;
+    const area = Math.round(Math.max(0, w * h));
+
+    if (hasBf && (w > 0 || h > 0)) {
+      backdropCount++;
+      backdropAreaPx += area;
+      if (samples.length < 8) {
+        samples.push({
+          type: "backdrop-filter",
+          where: scopeKind,
+          target: describeNodeShort(el),
+          areaPx: area,
+          value: bf.slice(0, 48),
+        });
+      }
+    }
+    if (hasHeavyFilter) filterBlurCount++;
+    if (hasHeavyShadow) heavyShadowCount++;
+  }
+
+  const canvases = tryCall(() => Array.from(doc.querySelectorAll?.(scopeKind === "iframe" ? "canvas" : "#chat canvas, body > * canvas, html > div canvas") || []), []);
+  let canvasCount = 0;
+  for (const cv of canvases) {
+    if (scopeKind === "host" && shouldIgnore(cv)) continue;
+    canvasCount++;
+  }
+
+  return {
+    backdropCount,
+    backdropAreaPx,
+    backdropViewportRatio: viewportArea > 0 ? Number((backdropAreaPx / viewportArea).toFixed(3)) : 0,
+    filterBlurCount,
+    heavyShadowCount,
+    canvasCount,
+    samples,
+  };
+}
+
+function countPlayingMedia(doc, scopeKind, shouldIgnore) {
+  if (!doc) return { playingAudioCount: 0, playingVideoCount: 0, items: [] };
+  const els = tryCall(() => Array.from(doc.querySelectorAll?.("audio, video") || []), []);
+  let playingAudioCount = 0;
+  let playingVideoCount = 0;
+  const items = [];
+  for (const el of els) {
+    if (scopeKind === "host" && shouldIgnore(el)) continue;
+    if (el.paused === false && el.ended !== true) {
+      if (el.nodeName === "AUDIO") playingAudioCount++;
+      else playingVideoCount++;
+      if (items.length < 6) {
+        items.push({
+          tag: el.nodeName.toLowerCase(),
+          where: scopeKind,
+          src: String(el.currentSrc || el.getAttribute?.("src") || "").slice(0, 80),
+        });
+      }
+    }
+  }
+  return { playingAudioCount, playingVideoCount, items };
+}
+
+function readFrameHeightPx(frame) {
+  const rectH = Number(tryCall(() => frame?.getBoundingClientRect?.()?.height, 0));
+  if (Number.isFinite(rectH) && rectH > 0) return Math.round(rectH);
+  const styleH = parseFloat(frame?.style?.height || "");
+  return Number.isFinite(styleH) && styleH > 0 ? Math.round(styleH) : 0;
+}
+
+function getFloorLabelForFrame(frame, idx) {
+  const mes = tryCall(() => frame?.closest?.(".mes"), null);
+  const mesId = mes?.getAttribute?.("mesid");
+  const title = frame?.getAttribute?.("title") || frame?.id || "";
+  if (mesId != null && mesId !== "") {
+    return `#${mesId}楼 iframe${title ? `(${title.slice(0, 18)})` : ""}`;
+  }
+  return `iframe#${idx + 1}${title ? `(${title.slice(0, 18)})` : ""}`;
+}
+
+function summarizeCharacterContext(ctx) {
+  if (!ctx) return { hasCharacter: false, charName: "", floorCount: 0, enabledScriptCount: 0, heavyRegexCount: 0, scripts: [], heavyRegexes: [] };
+  const chid = ctx.characterId;
+  const charObj = chid !== undefined && chid !== null ? ctx.characters?.[chid] : null;
+  const charName = String(charObj?.name || ctx.name2 || "");
+  const floorCount = Array.isArray(ctx.chat) ? ctx.chat.length : 0;
+  const rawScripts = charObj ? extractCharacterTavernHelperScripts(charObj) : [];
+  const enabledScripts = rawScripts
+    .filter((s) => s && typeof s.content === "string" && s.enabled !== false)
+    .map((s) => ({
+      name: String(s.name || "未命名脚本"),
+      chars: s.content.length,
+      hasSetInterval: /\bsetInterval\s*\(/.test(s.content),
+      hasMutationObserver: /\bMutationObserver\b/.test(s.content),
+      hasBackdrop: /backdrop-filter/i.test(s.content),
+      hasWaapiAnimate: /\.animate\s*\(/.test(s.content),
+    }));
+  const rawRx = charObj?.data?.extensions?.regex_scripts || charObj?.extensions?.regex_scripts || [];
+  const rxRisks = Array.isArray(rawRx) ? inspectRegexEntriesList(rawRx, "当前角色卡自带正则") : [];
+  return {
+    hasCharacter: Boolean(charObj || charName),
+    charName,
+    floorCount,
+    enabledScriptCount: enabledScripts.length,
+    heavyRegexCount: rxRisks.filter((r) => r.riskLevel === "high" || r.riskLevel === "medium").length,
+    scripts: enabledScripts,
+    heavyRegexes: rxRisks.slice(0, 8).map((r) => ({
+      name: r.name,
+      riskLevel: r.riskLevel,
+      kb: Number(((r.replaceLength || 0) / 1024).toFixed(1)),
+      tags: r.tags || [],
+    })),
+  };
+}
+
+function gradeVerdict(report) {
+  const findings = [];
+  const recKeys = new Set();
+  const durationSec = Math.max(1, report.durationMs / 1000);
+  const domRate = report.domMutations.totalRecords / durationSec;
+  const longTaskCount = report.longTasks.count;
+  const tbtMs = report.longTasks.tbtMs;
+  const jankFrames = report.frames.jankFrames;
+  const slowFrames = report.frames.slowFrames;
+  const peakInfinite = report.animations.peakCssInfinite + report.animations.peakWaapiInfinite;
+  const maxGrowth = report.framesGrowth.maxDeltaPx;
+  const playingCount = report.media.peakPlayingAudio + report.media.peakPlayingVideo;
+  const bfRatio = report.compositor.peakBackdropViewportRatio;
+
+  let severityScore = 0;
+
+  if (report.animations.peakCssInfinite > 0 || report.animations.peakWaapiInfinite > 0) {
+    severityScore += 3;
+    findings.push(
+      `静置期间仍有 ${peakInfinite} 个无限循环动画在后台运行（CSS @keyframes ${report.animations.peakCssInfinite} 个 · WAAPI .animate ${report.animations.peakWaapiInfinite} 个），会持续唤醒 GPU 合成帧。`
+    );
+    recKeys.add("freezeCardAnimations");
+  }
+  if (report.compositor.peakBackdropCount > 0 && (bfRatio >= 0.2 || report.compositor.peakBackdropCount >= 3)) {
+    severityScore += bfRatio >= 0.5 ? 3 : 2;
+    findings.push(
+      `发现 ${report.compositor.peakBackdropCount} 处高开销毛玻璃（backdrop-filter）合成层，累计遮罩约 ${Math.round(bfRatio * 100)}% 视口面积，手机 GPU 实时模糊功耗极高。`
+    );
+    recKeys.add("reduceCardEffects");
+  } else if (report.compositor.peakFilterBlurCount >= 3 || report.compositor.peakCanvasCount >= 1) {
+    severityScore += 1;
+    findings.push(
+      `存在 ${report.compositor.peakFilterBlurCount} 处 blur/drop-shadow 滤镜层与 ${report.compositor.peakCanvasCount} 个 <canvas> 画布。`
+    );
+    if (report.compositor.peakFilterBlurCount >= 3) recKeys.add("reduceCardEffects");
+    if (report.compositor.peakCanvasCount >= 1) recKeys.add("freezeCardAnimations");
+  }
+
+  if (domRate >= 1.5 || report.domMutations.totalRecords >= 20) {
+    severityScore += domRate >= 4 ? 3 : 2;
+    findings.push(
+      `未操作情况下，${durationSec.toFixed(0)} 秒内发生 ${report.domMutations.totalRecords} 次 DOM 改动（约 ${domRate.toFixed(1)} 次/秒，宿主页 #chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · iframe ${report.domMutations.frameRecords}），说明后台定时器或循环在反复重绘。`
+    );
+    if (report.domMutations.frameRecords > 0) recKeys.add("freezeCardAnimations");
+  } else if (report.domMutations.totalRecords >= 5) {
+    severityScore += 1;
+    findings.push(
+      `静置 ${durationSec.toFixed(0)} 秒检测到 ${report.domMutations.totalRecords} 次后台 DOM 变动（约 ${domRate.toFixed(1)} 次/秒），多由间隔定时器引起。`
+    );
+  }
+
+  if (maxGrowth >= 80) {
+    severityScore += 3;
+    findings.push(
+      `静置期间消息 iframe 高度自己继续拉长了 +${maxGrowth}px，实锤存在 100vh 撑高重排死循环。`
+    );
+    recKeys.add("stabilizeCardLayout");
+  }
+
+  if (playingCount > 0) {
+    severityScore += 2;
+    findings.push(`静置期间仍有 ${playingCount} 个音视频实例正在后台播放，持续占用音频解码线程。`);
+    recKeys.add("blockCardAudio");
+  }
+
+  if (longTaskCount >= 3 || tbtMs >= 250 || jankFrames >= 4) {
+    severityScore += 3;
+    findings.push(
+      `主线程明显卡顿：检测到 ${longTaskCount} 次 >50ms 长任务（阻塞 ${Math.round(tbtMs)}ms，最长 ${Math.round(report.longTasks.maxDurationMs)}ms）、掉帧 ${jankFrames} 次 / 慢帧 ${slowFrames} 次（最高帧间隔 ${Math.round(report.frames.maxGapMs)}ms）。`
+    );
+  } else if (longTaskCount > 0 || slowFrames >= 6) {
+    severityScore += 1;
+    findings.push(
+      `存在轻度卡顿波动：长任务 ${longTaskCount} 次、慢帧 ${slowFrames} 次（最高帧间隔 ${Math.round(report.frames.maxGapMs)}ms）。`
+    );
+  }
+
+  if (report.characterContext.enabledScriptCount > 0 && severityScore >= 2) {
+    const busyScripts = report.characterContext.scripts.filter(
+      (s) => s.hasSetInterval || s.hasMutationObserver || s.hasBackdrop || s.hasWaapiAnimate
+    );
+    if (busyScripts.length > 0) {
+      findings.push(
+        `当前角色卡「${report.characterContext.charName || "当前角色"}」启用着 ${busyScripts.length} 个带定时器/监听/特效的助手脚本：${busyScripts.map((s) => `${s.name}(${(s.chars / 1024).toFixed(0)}KB)`).join("、")}。`
+      );
+    }
+  }
+
+  if (findings.length === 0) {
+    findings.push("静置采样期间未检测到后台动画空转、DOM 狂改、长任务或拉高循环，当前页面静置功耗极低。");
+  }
+
+  let level = "cool";
+  let label = "🟢 凉爽极低（静置无空转）";
+  if (severityScore >= 6) {
+    level = "critical";
+    label = "🔴 实锤高热空转（静置也在烧 GPU/CPU）";
+  } else if (severityScore >= 3) {
+    level = "hot";
+    label = "🟠 持续耗电温热（存在后台重绘/合成负担）";
+  } else if (severityScore >= 1) {
+    level = "warm";
+    label = "🟡 轻度后台活动（长时间静置仍可能微温）";
+  }
+
+  const RECOMMENDATION_MAP = {
+    blockCardAudio: "开启「🔇 禁止角色卡音乐加载与发声」切断背景音乐/解码线程",
+    freezeCardAnimations: "开启「🧊 冻结无限动画与帧循环」停掉 CSS/WAAPI 无限动画与 rAF 循环",
+    stabilizeCardLayout: "开启「📐 阻止卡片无限撑高」锁住 100vh 高度防止继续延申重排",
+    reduceCardEffects: "开启「🫥 降级卡片毛玻璃与重阴影」撤掉手机端高耗电 backdrop-filter 模糊层",
+  };
+  const recommendations = Array.from(recKeys).map((k) => ({ key: k, text: RECOMMENDATION_MAP[k] }));
+  if (report.characterContext.enabledScriptCount > 0 && severityScore >= 3) {
+    recommendations.push({
+      key: "scriptInspect",
+      text: "宿主页自带助手脚本若仍频繁唤醒，可在酒馆助手中按需暂时停用非必要脚本，或复制取证报告核对",
+    });
+  }
+
+  return { level, label, score: severityScore, findings, recommendations };
+}
+
+export function formatIdleHeatMarkdown(report, { version = "" } = {}) {
+  if (!report) return "# Freesia Turbo 静置热负载取证报告\n\n暂无采样记录。";
+  const dur = (report.durationMs / 1000).toFixed(1);
+  const lines = [
+    `# Freesia Turbo 静置热负载实时取证报告${version ? ` (v${version})` : ""}`,
+    `采样时长：${dur} 秒（${report.startedAt || "-"} → ${report.finishedAt || "-"}）| 综合判定：**${report.verdict?.label || "-"}**`,
+    report.characterContext?.hasCharacter
+      ? `当前角色：**${report.characterContext.charName || "未知"}**（${report.characterContext.floorCount} 楼 · 角色配套启用脚本 ${report.characterContext.enabledScriptCount} 个 · 重型/高危正则 ${report.characterContext.heavyRegexCount} 条）`
+      : "当前未进入具体角色聊天。",
+    "",
+    "## 📊 实测硬指标（用户静置未操作期间）",
+    `- 帧率与掉帧：平均 **${report.frames.avgFps} FPS**（总帧数 ${report.frames.totalFrames} · 慢帧 >20ms: ${report.frames.slowFrames} · 掉帧 >50ms: ${report.frames.jankFrames} · 冻帧 >100ms: ${report.frames.freezeFrames} · 最大帧间隔 ${Math.round(report.frames.maxGapMs)}ms）`,
+    `- 主线程长任务（LongTask）：**${report.longTasks.count} 次**（阻塞累计 TBT ${Math.round(report.longTasks.tbtMs)}ms · 最长单次 ${Math.round(report.longTasks.maxDurationMs)}ms${report.longTasks.supported ? "" : " · 当前浏览器不支持 PerformanceObserver longtask"}）`,
+    `- 后台无限循环动画峰值：CSS @keyframes **${report.animations.peakCssInfinite}** 个 · WAAPI \`.animate()\` **${report.animations.peakWaapiInfinite}** 个（另有有限动画 ${report.animations.peakFiniteRunning} 个）`,
+    `- GPU 合成模糊/特效峰值：\`backdrop-filter\` **${report.compositor.peakBackdropCount}** 处（累计模糊面积约 **${Math.round(report.compositor.peakBackdropViewportRatio * 100)}% 视口** / ${report.compositor.peakBackdropAreaPx} px²）· \`blur/drop-shadow\` **${report.compositor.peakFilterBlurCount}** 处 · 重阴影 **${report.compositor.peakHeavyShadowCount}** 处 · \`<canvas>\` **${report.compositor.peakCanvasCount}** 个`,
+    `- 静置 DOM 变动：**${report.domMutations.totalRecords} 次**（变动节点 ${report.domMutations.totalMutatedNodes} 个 · 宿主页 #chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · 同源 iframe ${report.domMutations.frameRecords}）`,
+    `- 气泡增高与在播媒体：iframe 最大自增高 **+${report.framesGrowth.maxDeltaPx}px** · 正在播放媒体（音频 ${report.media.peakPlayingAudio} / 视频 ${report.media.peakPlayingVideo}）`,
+    "",
+  ];
+
+  if (report.animations.samples?.length) {
+    lines.push("## 🎞️ 抓到的运行中无限动画样本");
+    for (const s of report.animations.samples) {
+      lines.push(`- [${s.where}] \`${s.target}\` → **${s.name}** (${s.kind})`);
+    }
+    lines.push("");
+  }
+
+  if (report.compositor.samples?.length) {
+    lines.push("## 🌫️ 抓到的高开销毛玻璃合成层样本");
+    for (const s of report.compositor.samples) {
+      lines.push(`- [${s.where}] \`${s.target}\` → \`${s.value}\` (面积 ${s.areaPx} px²)`);
+    }
+    lines.push("");
+  }
+
+  if (report.domMutations.hotTargets?.length) {
+    lines.push("## 🔁 静置期间仍在狂改 DOM 的位置排行");
+    for (const t of report.domMutations.hotTargets) {
+      lines.push(`- **${t.bucket}** \`${t.label}\`：${t.count} 次变更`);
+    }
+    lines.push("");
+  }
+
+  if (report.characterContext?.scripts?.length) {
+    lines.push(`## 🧩 当前角色卡启用助手脚本 (${report.characterContext.scripts.length} 个)`);
+    for (const s of report.characterContext.scripts) {
+      const flags = [
+        s.hasSetInterval ? "setInterval" : "",
+        s.hasMutationObserver ? "MutationObserver" : "",
+        s.hasBackdrop ? "backdrop-filter" : "",
+        s.hasWaapiAnimate ? ".animate()" : "",
+      ].filter(Boolean);
+      lines.push(`- **${s.name}** (${(s.chars / 1024).toFixed(1)}KB)${flags.length ? ` · 含 ${flags.join(" / ")}` : ""}`);
+    }
+    lines.push("");
+  }
+
+  lines.push("## 🩺 诊断结论与整治建议");
+  for (const f of report.verdict?.findings || []) lines.push(`- ${f}`);
+  for (const r of report.verdict?.recommendations || []) lines.push(`- 建议：${r.text}`);
+
+  return lines.join("\n");
+}
+
+/**
+ * 创建「静置热负载探针」控制器：按 5/10/20 秒窗口采样静置功耗与 GPU/CPU 热源。
+ */
+export function createIdleHeatProbe({
+  win = typeof window !== "undefined" ? window : globalThis,
+  context,
+  shouldIgnoreNode = defaultShouldIgnoreNode,
+} = {}) {
+  const doc = win?.document || null;
+  let running = false;
+  let runToken = 0;
+  let activeCleanup = null;
+  let activePromise = null;
+  let lastReport = null;
+  let lastDurationSec = DEFAULT_PROBE_DURATION_SEC;
+  const progressListeners = new Set();
+
+  function emitProgress(payload) {
+    for (const fn of progressListeners) {
+      tryCall(() => fn(payload));
+    }
+  }
+
+  function snapshotNow() {
+    const innerW = Number(tryCall(() => win.innerWidth, 0)) || 390;
+    const innerH = Number(tryCall(() => win.innerHeight, 0)) || 844;
+    const viewportArea = Math.max(1, innerW * innerH);
+    const chatEl = tryCall(() => doc?.getElementById?.("chat"), null);
+
+    const hostAnim = readAnimationSummary(doc, "host", chatEl, shouldIgnoreNode);
+    const hostComp = scanVisualCompositorCost(win, doc, "host", viewportArea, shouldIgnoreNode);
+    const hostMedia = countPlayingMedia(doc, "host", shouldIgnoreNode);
+
+    let cssInfinite = hostAnim.cssInfinite;
+    let waapiInfinite = hostAnim.waapiInfinite;
+    let finiteRunning = hostAnim.finiteRunning;
+    const animSamples = [...hostAnim.samples];
+
+    let backdropCount = hostComp.backdropCount;
+    let backdropAreaPx = hostComp.backdropAreaPx;
+    let filterBlurCount = hostComp.filterBlurCount;
+    let heavyShadowCount = hostComp.heavyShadowCount;
+    let canvasCount = hostComp.canvasCount;
+    const compSamples = [...hostComp.samples];
+
+    let playingAudio = hostMedia.playingAudioCount;
+    let playingVideo = hostMedia.playingVideoCount;
+    const mediaItems = [...hostMedia.items];
+
+    const frameHeights = new Map();
+    const frames = tryCall(() => Array.from(doc?.querySelectorAll?.("#chat iframe") || []), []);
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i];
+      frameHeights.set(f, { label: getFloorLabelForFrame(f, i), height: readFrameHeightPx(f) });
+      const idoc = tryCall(() => f.contentDocument, null);
+      const iwin = tryCall(() => f.contentWindow, null) || win;
+      if (!idoc) continue;
+
+      const fAnim = readAnimationSummary(idoc, "iframe", null, shouldIgnoreNode);
+      cssInfinite += fAnim.cssInfinite;
+      waapiInfinite += fAnim.waapiInfinite;
+      finiteRunning += fAnim.finiteRunning;
+      for (const s of fAnim.samples) {
+        if (animSamples.length < 12) animSamples.push({ ...s, where: getFloorLabelForFrame(f, i) });
+      }
+
+      const fComp = scanVisualCompositorCost(iwin, idoc, "iframe", viewportArea, shouldIgnoreNode);
+      backdropCount += fComp.backdropCount;
+      backdropAreaPx += fComp.backdropAreaPx;
+      filterBlurCount += fComp.filterBlurCount;
+      heavyShadowCount += fComp.heavyShadowCount;
+      canvasCount += fComp.canvasCount;
+      for (const s of fComp.samples) {
+        if (compSamples.length < 10) compSamples.push({ ...s, where: getFloorLabelForFrame(f, i) });
+      }
+
+      const fMedia = countPlayingMedia(idoc, "iframe", shouldIgnoreNode);
+      playingAudio += fMedia.playingAudioCount;
+      playingVideo += fMedia.playingVideoCount;
+      mediaItems.push(...fMedia.items);
+    }
+
+    return {
+      cssInfinite,
+      waapiInfinite,
+      finiteRunning,
+      animSamples,
+      backdropCount,
+      backdropAreaPx,
+      backdropViewportRatio: Number((backdropAreaPx / viewportArea).toFixed(3)),
+      filterBlurCount,
+      heavyShadowCount,
+      canvasCount,
+      compSamples,
+      playingAudio,
+      playingVideo,
+      mediaItems,
+      frameHeights,
+      frameCount: frames.length,
+    };
+  }
+
+  function start(options = {}) {
+    if (running && activePromise) return activePromise;
+    if (running) return Promise.resolve(lastReport);
+    const durationSec = normalizeProbeDurationSec(options.durationSec ?? lastDurationSec);
+    lastDurationSec = durationSec;
+    const durationMs = durationSec * 1000;
+    const token = ++runToken;
+    running = true;
+
+    const nowFn = () => (typeof win?.performance?.now === "function" ? win.performance.now() : Date.now());
+    const startWall = new Date().toISOString();
+    const startTs = nowFn();
+
+    const frameMetrics = { totalFrames: 0, slowFrames: 0, jankFrames: 0, freezeFrames: 0, maxGapMs: 0 };
+    const longTaskMetrics = { supported: false, count: 0, totalDurationMs: 0, tbtMs: 0, maxDurationMs: 0 };
+    const domStats = {
+      totalRecords: 0,
+      totalMutatedNodes: 0,
+      chatRecords: 0,
+      hostOverlayRecords: 0,
+      frameRecords: 0,
+      targetCounts: new Map(),
+    };
+
+    const initialSnap = snapshotNow();
+    const peaks = {
+      cssInfinite: initialSnap.cssInfinite,
+      waapiInfinite: initialSnap.waapiInfinite,
+      finiteRunning: initialSnap.finiteRunning,
+      animSamples: new Map(initialSnap.animSamples.map((s) => [`${s.where}|${s.target}|${s.name}`, s])),
+      backdropCount: initialSnap.backdropCount,
+      backdropAreaPx: initialSnap.backdropAreaPx,
+      backdropViewportRatio: initialSnap.backdropViewportRatio,
+      filterBlurCount: initialSnap.filterBlurCount,
+      heavyShadowCount: initialSnap.heavyShadowCount,
+      canvasCount: initialSnap.canvasCount,
+      compSamples: new Map(initialSnap.compSamples.map((s) => [`${s.where}|${s.target}|${s.value}`, s])),
+      playingAudio: initialSnap.playingAudio,
+      playingVideo: initialSnap.playingVideo,
+      frameCount: initialSnap.frameCount,
+    };
+
+    const mergeSnapshot = (snap) => {
+      peaks.cssInfinite = Math.max(peaks.cssInfinite, snap.cssInfinite);
+      peaks.waapiInfinite = Math.max(peaks.waapiInfinite, snap.waapiInfinite);
+      peaks.finiteRunning = Math.max(peaks.finiteRunning, snap.finiteRunning);
+      for (const s of snap.animSamples) {
+        const k = `${s.where}|${s.target}|${s.name}`;
+        if (!peaks.animSamples.has(k) && peaks.animSamples.size < 16) peaks.animSamples.set(k, s);
+      }
+      peaks.backdropCount = Math.max(peaks.backdropCount, snap.backdropCount);
+      peaks.backdropAreaPx = Math.max(peaks.backdropAreaPx, snap.backdropAreaPx);
+      peaks.backdropViewportRatio = Math.max(peaks.backdropViewportRatio, snap.backdropViewportRatio);
+      peaks.filterBlurCount = Math.max(peaks.filterBlurCount, snap.filterBlurCount);
+      peaks.heavyShadowCount = Math.max(peaks.heavyShadowCount, snap.heavyShadowCount);
+      peaks.canvasCount = Math.max(peaks.canvasCount, snap.canvasCount);
+      for (const s of snap.compSamples) {
+        const k = `${s.where}|${s.target}|${s.value}`;
+        if (!peaks.compSamples.has(k) && peaks.compSamples.size < 12) peaks.compSamples.set(k, s);
+      }
+      peaks.playingAudio = Math.max(peaks.playingAudio, snap.playingAudio);
+      peaks.playingVideo = Math.max(peaks.playingVideo, snap.playingVideo);
+      peaks.frameCount = Math.max(peaks.frameCount, snap.frameCount);
+    };
+
+    const observers = [];
+    const recordMutationBatch = (bucket, records, labelPrefix = "") => {
+      for (const m of records) {
+        if (bucket !== "iframe" && shouldIgnoreNode(m.target)) continue;
+        domStats.totalRecords++;
+        const nodeCount = (m.addedNodes?.length || 0) + (m.removedNodes?.length || 0);
+        domStats.totalMutatedNodes += nodeCount || 1;
+        if (bucket === "chat") domStats.chatRecords++;
+        else if (bucket === "hostOverlay") domStats.hostOverlayRecords++;
+        else domStats.frameRecords++;
+        const label = `${labelPrefix}${describeNodeShort(m.target)}`;
+        const key = `${bucket}::${label}`;
+        const prev = domStats.targetCounts.get(key) || { bucket, label, count: 0 };
+        prev.count++;
+        domStats.targetCounts.set(key, prev);
+      }
+    };
+
+    if (typeof win?.MutationObserver === "function" && doc) {
+      const chatEl = tryCall(() => doc.getElementById?.("chat"), null);
+      if (chatEl) {
+        const moChat = new win.MutationObserver((recs) => recordMutationBatch("chat", recs));
+        tryCall(() => moChat.observe(chatEl, { childList: true, subtree: true, characterData: true }));
+        observers.push(moChat);
+      }
+      if (doc.body) {
+        const moBody = new win.MutationObserver((recs) => {
+          const nonChat = recs.filter((r) => !chatEl || !tryCall(() => chatEl.contains(r.target), false));
+          if (nonChat.length) recordMutationBatch("hostOverlay", nonChat);
+        });
+        tryCall(() => moBody.observe(doc.body, { childList: true, subtree: true, attributes: true }));
+        observers.push(moBody);
+      }
+      if (doc.documentElement) {
+        const moRoot = new win.MutationObserver((recs) => {
+          const filtered = recs.filter((r) => r.target !== doc.body && (!chatEl || !tryCall(() => chatEl.contains(r.target), false)));
+          if (filtered.length) recordMutationBatch("hostOverlay", filtered);
+        });
+        tryCall(() => moRoot.observe(doc.documentElement, { childList: true }));
+        observers.push(moRoot);
+      }
+      if (doc.head) {
+        const moHead = new win.MutationObserver((recs) => recordMutationBatch("hostOverlay", recs, "head:"));
+        tryCall(() => moHead.observe(doc.head, { childList: true }));
+        observers.push(moHead);
+      }
+      const frames = tryCall(() => Array.from(doc.querySelectorAll?.("#chat iframe") || []), []);
+      frames.forEach((f, idx) => {
+        const idoc = tryCall(() => f.contentDocument, null);
+        const rootTarget = idoc?.documentElement || idoc?.body;
+        if (!rootTarget) return;
+        const prefix = getFloorLabelForFrame(f, idx) + " ";
+        const moFrame = new win.MutationObserver((recs) => recordMutationBatch("iframe", recs, prefix));
+        tryCall(() => moFrame.observe(rootTarget, { childList: true, subtree: true, attributes: true, characterData: true }));
+        observers.push(moFrame);
+      });
+    }
+
+    let perfObs = null;
+    if (typeof win?.PerformanceObserver === "function") {
+      try {
+        perfObs = new win.PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            const d = Number(entry?.duration) || 0;
+            if (d <= 0) continue;
+            longTaskMetrics.count++;
+            longTaskMetrics.totalDurationMs += d;
+            longTaskMetrics.tbtMs += Math.max(0, d - 50);
+            if (d > longTaskMetrics.maxDurationMs) longTaskMetrics.maxDurationMs = d;
+          }
+        });
+        perfObs.observe({ entryTypes: ["longtask"] });
+        longTaskMetrics.supported = true;
+      } catch {
+        longTaskMetrics.supported = false;
+        tryCall(() => perfObs?.disconnect?.());
+        perfObs = null;
+      }
+    }
+
+    let rafId = 0;
+    let lastRafTs = 0;
+    const rafStep = (ts) => {
+      if (!running || token !== runToken) return;
+      const curTs = typeof ts === "number" && ts > 0 ? ts : nowFn();
+      if (lastRafTs > 0) {
+        const gap = Math.max(0, curTs - lastRafTs);
+        frameMetrics.totalFrames++;
+        if (gap > frameMetrics.maxGapMs) frameMetrics.maxGapMs = gap;
+        if (gap > 20) frameMetrics.slowFrames++;
+        if (gap > 50) frameMetrics.jankFrames++;
+        if (gap > 100) frameMetrics.freezeFrames++;
+      }
+      lastRafTs = curTs;
+      if (typeof win?.requestAnimationFrame === "function") {
+        rafId = win.requestAnimationFrame(rafStep);
+      }
+    };
+    if (typeof win?.requestAnimationFrame === "function") {
+      rafId = win.requestAnimationFrame(rafStep);
+    }
+
+    const p = new Promise((resolve) => {
+      let tickTimer = null;
+      let finishTimer = null;
+      let settled = false;
+
+      const teardownAndResolve = (cancelled = false) => {
+        if (settled) return;
+        settled = true;
+        running = false;
+        if (tickTimer != null) tryCall(() => win.clearInterval(tickTimer));
+        if (finishTimer != null) tryCall(() => win.clearTimeout(finishTimer));
+        if (rafId && typeof win?.cancelAnimationFrame === "function") tryCall(() => win.cancelAnimationFrame(rafId));
+        for (const mo of observers) tryCall(() => mo.disconnect());
+        tryCall(() => perfObs?.disconnect?.());
+        activeCleanup = null;
+        activePromise = null;
+
+        const endSnap = snapshotNow();
+        mergeSnapshot(endSnap);
+
+        let maxDeltaPx = 0;
+        const heightChanges = [];
+        for (const [frame, startInfo] of initialSnap.frameHeights) {
+          const endInfo = endSnap.frameHeights.get(frame);
+          if (!endInfo) continue;
+          const deltaPx = endInfo.height - startInfo.height;
+          if (deltaPx > maxDeltaPx) maxDeltaPx = deltaPx;
+          if (Math.abs(deltaPx) >= 8) {
+            heightChanges.push({
+              label: endInfo.label,
+              fromPx: startInfo.height,
+              toPx: endInfo.height,
+              deltaPx,
+            });
+          }
+        }
+
+        const elapsedMs = Math.max(100, Math.round(nowFn() - startTs));
+        const avgFps = frameMetrics.totalFrames > 0
+          ? Number(((frameMetrics.totalFrames * 1000) / elapsedMs).toFixed(1))
+          : 0;
+
+        const hotTargets = Array.from(domStats.targetCounts.values())
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 6);
+
+        const ctx = tryCall(() => (typeof context === "function" ? context() : null), null);
+        const characterContext = summarizeCharacterContext(ctx);
+
+        const report = {
+          durationSec,
+          durationMs: elapsedMs,
+          cancelled,
+          startedAt: startWall,
+          finishedAt: new Date().toISOString(),
+          frames: { ...frameMetrics, avgFps },
+          longTasks: { ...longTaskMetrics },
+          animations: {
+            peakCssInfinite: peaks.cssInfinite,
+            peakWaapiInfinite: peaks.waapiInfinite,
+            peakFiniteRunning: peaks.finiteRunning,
+            samples: Array.from(peaks.animSamples.values()),
+          },
+          compositor: {
+            peakBackdropCount: peaks.backdropCount,
+            peakBackdropAreaPx: peaks.backdropAreaPx,
+            peakBackdropViewportRatio: peaks.backdropViewportRatio,
+            peakFilterBlurCount: peaks.filterBlurCount,
+            peakHeavyShadowCount: peaks.heavyShadowCount,
+            peakCanvasCount: peaks.canvasCount,
+            samples: Array.from(peaks.compSamples.values()),
+          },
+          domMutations: {
+            totalRecords: domStats.totalRecords,
+            totalMutatedNodes: domStats.totalMutatedNodes,
+            chatRecords: domStats.chatRecords,
+            hostOverlayRecords: domStats.hostOverlayRecords,
+            frameRecords: domStats.frameRecords,
+            hotTargets,
+          },
+          framesGrowth: {
+            maxDeltaPx,
+            frameCount: peaks.frameCount,
+            changes: heightChanges,
+          },
+          media: {
+            peakPlayingAudio: peaks.playingAudio,
+            peakPlayingVideo: peaks.playingVideo,
+          },
+          characterContext,
+        };
+        report.verdict = gradeVerdict(report);
+        lastReport = report;
+        emitProgress({
+          running: false,
+          cancelled,
+          elapsedSec: Number((elapsedMs / 1000).toFixed(1)),
+          durationSec,
+          report,
+        });
+        resolve(report);
+      };
+
+      activeCleanup = teardownAndResolve;
+
+      emitProgress({
+        running: true,
+        elapsedSec: 0,
+        durationSec,
+        stats: {
+          infiniteAnims: peaks.cssInfinite + peaks.waapiInfinite,
+          backdropCount: peaks.backdropCount,
+          longTasks: 0,
+          domMutations: 0,
+        },
+      });
+
+      const sampleIntervalMs = 1000;
+      tickTimer = win.setInterval(() => {
+        if (!running || token !== runToken) return;
+        const snap = snapshotNow();
+        mergeSnapshot(snap);
+        const elapsedSec = Math.min(durationSec, Math.max(1, Math.round((nowFn() - startTs) / 1000)));
+        emitProgress({
+          running: true,
+          elapsedSec,
+          durationSec,
+          stats: {
+            infiniteAnims: peaks.cssInfinite + peaks.waapiInfinite,
+            backdropCount: peaks.backdropCount,
+            longTasks: longTaskMetrics.count,
+            domMutations: domStats.totalRecords,
+          },
+        });
+      }, sampleIntervalMs);
+
+      finishTimer = win.setTimeout(() => teardownAndResolve(false), durationMs);
+    });
+    activePromise = p;
+    return p;
+  }
+
+  function stop() {
+    if (!running || !activeCleanup) return false;
+    activeCleanup(true);
+    return true;
+  }
+
+  function setDurationSec(sec) {
+    lastDurationSec = normalizeProbeDurationSec(sec);
+    return lastDurationSec;
+  }
+
+  function onProgress(fn) {
+    if (typeof fn !== "function") return () => {};
+    progressListeners.add(fn);
+    return () => progressListeners.delete(fn);
+  }
+
+  function getState() {
+    return {
+      running,
+      durationSec: lastDurationSec,
+      lastReport,
+    };
+  }
+
+  function destroy() {
+    if (running && activeCleanup) activeCleanup(true);
+    progressListeners.clear();
+  }
+
+  return {
+    start,
+    stop,
+    setDurationSec,
+    onProgress,
+    getState,
+    destroy,
+  };
+}

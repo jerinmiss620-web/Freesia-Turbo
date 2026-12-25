@@ -1,5 +1,5 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.54)
-// 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + TLE 识别
+// Freesia Turbo · modules/turbo-suite.js (v1.4.55)
+// 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
 import { createMobileGuard, mobileMarkup, mobileBoostMarkup, mobileBoostCoreMarkup, mobileFoldMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
@@ -12,7 +12,8 @@ import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar, RADAR_VERSION } from "./blackhole-radar.js";
 import { createScriptButler, buildButlerMarkdown } from "./script-butler.js";
-import { inspectRegexEntryRisk } from "./character-card-preflight.js";
+import { extractCharacterTavernHelperScripts, inspectRegexEntryRisk, inspectRegexEntriesList } from "./character-card-preflight.js";
+import { createIdleHeatProbe, formatIdleHeatMarkdown } from "./idle-heat-probe.js";
 
 export function selectLiveTleLoader(win) {
   const candidates=[win?.__TLE_REMOTE_LOADER_TEST_V1__,win?.__TLE_REMOTE_LOADER_STABLE_V1__]
@@ -230,7 +231,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.54";
+  const VERSION = "1.4.55";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -1462,6 +1463,9 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
 
   const blackholeRadar = createBlackholeRadar({ regexShield });
   const scriptButler = createScriptButler({ win: WIN, blackholeRadar });
+  const idleHeatProbe = createIdleHeatProbe({ win: WIN, context: getSTContext });
+  let idleHeatDurationSec = 10;
+  let idleHeatLiveProgress = null;
 
   const analyzers = createInternalAnalyzers({
     win: WIN,
@@ -5501,10 +5505,52 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
     return { active: true, applyReport, status: getShieldRuleStatus(verifiedFp.id).status };
   }
 
+  function summarizeActiveCharacterAssets() {
+    const ctx = getSTContext();
+    if (!ctx) return { hasCharacter: false, charName: "", floorCount: 0, scripts: [], heavyRegexes: [], totalRegexCount: 0 };
+    const chid = ctx.characterId;
+    const charObj = chid !== undefined && chid !== null ? ctx.characters?.[chid] : null;
+    const charName = String(charObj?.name || ctx.name2 || "");
+    const floorCount = Array.isArray(ctx.chat) ? ctx.chat.length : 0;
+    const rawScripts = charObj ? extractCharacterTavernHelperScripts(charObj) : [];
+    const scripts = rawScripts
+      .filter((s) => s && s.enabled !== false && typeof s.content === "string")
+      .map((s) => {
+        const c = s.content;
+        const moMatches = c.match(/\bnew\s+(?:[A-Za-z_$][\w$]*\.)?MutationObserver\b/g) || [];
+        const intMatches = c.match(/\bsetInterval\s*\(/g) || [];
+        const bfMatches = c.match(/backdrop-filter/gi) || [];
+        const waapiMatches = c.match(/\.animate\s*\(/g) || [];
+        return {
+          name: String(s.name || "未命名角色脚本"),
+          chars: c.length,
+          kb: Number((c.length / 1024).toFixed(1)),
+          moCount: moMatches.length,
+          intervalCount: intMatches.length,
+          backdropCount: bfMatches.length,
+          waapiCount: waapiMatches.length,
+        };
+      })
+      .sort((a, b) => b.chars - a.chars);
+    const rawRx = charObj?.data?.extensions?.regex_scripts || charObj?.extensions?.regex_scripts || [];
+    const heavyRegexes = Array.isArray(rawRx)
+      ? inspectRegexEntriesList(rawRx, "当前角色卡自带正则").sort((a, b) => (b.score || 0) - (a.score || 0))
+      : [];
+    return {
+      hasCharacter: Boolean(charObj || charName),
+      charName,
+      floorCount,
+      scripts,
+      heavyRegexes,
+      totalRegexCount: Array.isArray(rawRx) ? rawRx.length : 0,
+    };
+  }
+
   function scanLiveChatChangedListeners() {
+    const characterCardSummary = summarizeActiveCharacterAssets();
     const { ccKey, bucket } = findChatChangedBucket();
     if (!Array.isArray(bucket)) {
-      state.shieldLiveScan = { eventName: ccKey, scannedAt: nowTimeStr(), total: 0, items: [] };
+      state.shieldLiveScan = { eventName: ccKey, scannedAt: nowTimeStr(), total: 0, items: [], characterCardSummary };
       return state.shieldLiveScan;
     }
 
@@ -5583,6 +5629,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
       protectedCount: enriched.filter((x) => x.isCoreScript || x.isHostBridge).length,
       flaggedCount: enriched.filter((x) => !x.isCoreScript && !x.isHostBridge && x.riskTags.length > 0).length,
       items: enriched,
+      characterCardSummary,
     };
     return state.shieldLiveScan;
   }
@@ -14013,22 +14060,25 @@ button.lt-btn.danger {
     const audioChk = root.querySelector(".lt-cmg-audio-chk");
     const animChk = root.querySelector(".lt-cmg-anim-chk");
     const layoutChk = root.querySelector(".lt-cmg-layout-chk");
+    const effectsChk = root.querySelector(".lt-cmg-effects-chk");
     const badge = root.querySelector(".lt-cmg-badge");
     const status = root.querySelector(".lt-cmg-status");
     if (audioChk) audioChk.checked = Boolean(snap.prefs.blockCardAudio);
     if (animChk) animChk.checked = Boolean(snap.prefs.freezeCardAnimations);
     if (layoutChk) layoutChk.checked = Boolean(snap.prefs.stabilizeCardLayout);
+    if (effectsChk) effectsChk.checked = Boolean(snap.prefs.reduceCardEffects);
     const onCount =
       (snap.prefs.blockCardAudio ? 1 : 0) +
       (snap.prefs.freezeCardAnimations ? 1 : 0) +
-      (snap.prefs.stabilizeCardLayout ? 1 : 0);
+      (snap.prefs.stabilizeCardLayout ? 1 : 0) +
+      (snap.prefs.reduceCardEffects ? 1 : 0);
     if (badge) {
-      badge.textContent = onCount > 0 ? `已开启 ${onCount}/3` : "未开启";
+      badge.textContent = onCount > 0 ? `已开启 ${onCount}/4` : "未开启";
       badge.classList.toggle("on", onCount > 0);
     }
     if (status) {
       if (onCount === 0) {
-        status.textContent = "关闭状态（原卡音频、动效与自适应高度全部正常加载运行）";
+        status.textContent = "关闭状态（原卡音频、动效、自适应高度与毛玻璃特效全部正常加载运行）";
       } else {
         const parts = [];
         if (snap.prefs.blockCardAudio) {
@@ -14039,6 +14089,9 @@ button.lt-btn.danger {
         }
         if (snap.prefs.stabilizeCardLayout) {
           parts.push(`防无限撑高中（已稳定 ${snap.stats.stabilizedLayoutCount ?? 0} 个卡片）`);
+        }
+        if (snap.prefs.reduceCardEffects) {
+          parts.push(`毛玻璃已降级（作用 ${snap.stats.reducedEffectCount ?? 0} 处）`);
         }
         if (snap.stats.guardedFrameCount > 0) {
           parts.push(`覆盖同源卡片框架 ${snap.stats.guardedFrameCount} 个`);
@@ -14141,6 +14194,36 @@ button.lt-btn.danger {
       lines.push(
         `- #${it.index} [${kind}] ${it.guess} | 来源：${it.sourcePath || "(原生闭包)"} | 源码特征：\`${String(it.snippet || "").slice(0, 80)}\``
       );
+    }
+
+    const cs = live?.characterCardSummary;
+    if (cs?.hasCharacter) {
+      lines.push("", `## 🃏 当前角色卡自带助手脚本与正则（「${cs.charName || "未知"}」 · ${cs.floorCount} 楼)`);
+      lines.push(
+        "> 说明：角色卡内置脚本通过酒馆助手桥接（上面受保护项之一）统一托管，正则通过渲染管线生效，不会另起独立的 CHAT_CHANGED 原生监听。"
+      );
+      if (cs.scripts.length === 0) {
+        lines.push("- 启用中的角色自带助手脚本：0 个");
+      } else {
+        for (const s of cs.scripts) {
+          const hints = [
+            s.moCount ? `MutationObserver×${s.moCount}` : "",
+            s.intervalCount ? `setInterval×${s.intervalCount}` : "",
+            s.backdropCount ? `backdrop-filter×${s.backdropCount}` : "",
+            s.waapiCount ? `.animate()×${s.waapiCount}` : "",
+          ].filter(Boolean);
+          lines.push(`- [脚本] **${s.name}** (${s.kb}KB)${hints.length ? ` · ${hints.join(" / ")}` : ""}`);
+        }
+      }
+      if (cs.heavyRegexes.length === 0) {
+        lines.push(`- 重型/风险角色卡正则：0 条（卡内共 ${cs.totalRegexCount} 条）`);
+      } else {
+        for (const r of cs.heavyRegexes) {
+          lines.push(
+            `- [正则 · ${String(r.riskLevel || "medium").toUpperCase()}] **${r.name}** (${(Number(r.replaceLength || 0) / 1024).toFixed(1)}KB) · ${(r.tags || []).join("、")}`
+          );
+        }
+      }
     }
 
     const latestRec = state.records[state.records.length - 1];
@@ -14432,6 +14515,92 @@ button.lt-btn.danger {
     return panel && !state.minimized && panel.style?.display !== "none" && state.activeTab === tab;
   }
 
+  function renderIdleHeatProbeUi() {
+    const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "bench")) return;
+    const root = panel?.__tiRoot;
+    if (!root) return;
+    const box = root.querySelector(".lt-heat-box");
+    if (!box) return;
+    const st = idleHeatProbe.getState();
+    const startBtn = box.querySelector(".lt-heat-start-btn");
+    const statusEl = box.querySelector(".lt-heat-status");
+    const resultEl = box.querySelector(".lt-heat-result");
+    const durBtns = box.querySelectorAll(".lt-heat-dur");
+    for (const b of durBtns) {
+      const sec = Number(b.getAttribute("data-sec"));
+      b.classList.toggle("active", sec === idleHeatDurationSec);
+      b.disabled = Boolean(st.running);
+    }
+    if (startBtn) {
+      startBtn.textContent = st.running ? "⏹ 提前结束" : `▶ 静置测温 (${idleHeatDurationSec}s)`;
+    }
+    if (statusEl) {
+      if (st.running) {
+        const p = idleHeatLiveProgress;
+        const stats = p?.stats || {};
+        statusEl.textContent = `⏳ 正在静置采样 ${p?.elapsedSec ?? 0}/${idleHeatDurationSec} 秒（请勿触碰屏幕）· 无限动画 ${stats.infiniteAnims ?? 0} · 毛玻璃 ${stats.backdropCount ?? 0} · 长任务 ${stats.longTasks ?? 0} · 静置DOM改动 ${stats.domMutations ?? 0}`;
+      } else if (st.lastReport) {
+        statusEl.textContent = `最近采样完成（${(st.lastReport.durationMs / 1000).toFixed(1)} 秒）· 判定：${st.lastReport.verdict?.label || "-"}`;
+      } else {
+        statusEl.textContent = "打开问题角色卡后保持页面不动，点右侧开始按钮连续抓拍 5 / 10 / 20 秒，实证“静置也在烧 GPU/CPU”。";
+      }
+    }
+    if (resultEl) {
+      const rep = st.lastReport;
+      if (!rep) {
+        resultEl.innerHTML = "";
+        return;
+      }
+      const levelBg =
+        rep.verdict.level === "critical"
+          ? "rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.45)"
+          : rep.verdict.level === "hot"
+            ? "rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.42)"
+            : rep.verdict.level === "warm"
+              ? "rgba(234,179,8,.11);border:1px solid rgba(234,179,8,.35)"
+              : "rgba(16,185,129,.11);border:1px solid rgba(16,185,129,.35)";
+      const rescueBtns = (rep.verdict.recommendations || [])
+        .filter((r) => r.key && r.key !== "scriptInspect" && chatMediaGuard)
+        .map((r) => {
+          const alreadyOn = Boolean(chatMediaGuard.prefs?.[r.key]);
+          const labelMap = {
+            blockCardAudio: alreadyOn ? "✔ 禁音乐已开启" : "🔇 一键禁止角色卡音乐",
+            freezeCardAnimations: alreadyOn ? "✔ 冻动画已开启" : "🧊 一键冻结无限动画/帧循环",
+            stabilizeCardLayout: alreadyOn ? "✔ 防撑高已开启" : "📐 一键阻止卡片无限撑高",
+            reduceCardEffects: alreadyOn ? "✔ 降毛玻璃已开启" : "🫥 一键降级毛玻璃特效",
+          };
+          return `<button type="button" class="lt-btn lt-heat-rescue-btn" data-cmg-key="${esc(r.key)}" ${alreadyOn ? "disabled" : ""} style="padding:2px 8px;font-size:11px;">${esc(labelMap[r.key] || r.text)}</button>`;
+        })
+        .join("");
+
+      const samplesHtml = [
+        ...(rep.animations.samples || []).slice(0, 4).map((s) => `<li>[动画] <b>${esc(s.where)}</b> <code>${esc(s.target)}</code> → ${esc(s.name)}</li>`),
+        ...(rep.compositor.samples || []).slice(0, 3).map((s) => `<li>[毛玻璃] <b>${esc(s.where)}</b> <code>${esc(s.target)}</code> → 面积 ${s.areaPx}px²</li>`),
+        ...(rep.domMutations.hotTargets || []).slice(0, 3).map((t) => `<li>[DOM狂改] <b>${esc(t.bucket)}</b> <code>${esc(t.label)}</code> → ${t.count} 次</li>`),
+      ].join("");
+
+      resultEl.innerHTML = `
+        <div style="margin-top:6px;padding:7px 9px;border-radius:6px;background:${levelBg};font-size:12px;line-height:1.5;">
+          <div><b>${esc(rep.verdict.label)}</b>${rep.characterContext?.hasCharacter ? ` · 角色「${esc(rep.characterContext.charName || "未知")}」(${rep.characterContext.floorCount}楼)` : ""}</div>
+          <div style="margin-top:3px;opacity:.9;">
+            帧率 <b>${rep.frames.avgFps} FPS</b>（掉帧 ${rep.frames.jankFrames} · 冻帧 ${rep.frames.freezeFrames} · 最高间隔 ${Math.round(rep.frames.maxGapMs)}ms）｜
+            长任务 <b>${rep.longTasks.count}</b>（${Math.round(rep.longTasks.tbtMs)}ms）｜
+            无限动画 <b>CSS ${rep.animations.peakCssInfinite} + WAAPI ${rep.animations.peakWaapiInfinite}</b>｜
+            毛玻璃 <b>${rep.compositor.peakBackdropCount} 处(${Math.round(rep.compositor.peakBackdropViewportRatio * 100)}% 视口)</b>｜
+            静置DOM改动 <b>${rep.domMutations.totalRecords} 次</b>（#chat ${rep.domMutations.chatRecords} · 浮窗/head ${rep.domMutations.hostOverlayRecords} · iframe ${rep.domMutations.frameRecords}）｜
+            气泡自增高 <b>+${rep.framesGrowth.maxDeltaPx}px</b>
+          </div>
+          <ul style="margin:4px 0 0 16px;padding:0;">
+            ${(rep.verdict.findings || []).map((f) => `<li>${esc(f)}</li>`).join("")}
+            ${samplesHtml}
+          </ul>
+          ${rescueBtns ? `<div class="lt-row" style="margin-top:6px;gap:6px;flex-wrap:wrap;">${rescueBtns}</div>` : ""}
+        </div>
+      `;
+    }
+  }
+
   function renderPanelData() {
     WIN.__stPerfRecords = state.records;
     updateMinPill();
@@ -14467,6 +14636,7 @@ button.lt-btn.danger {
     }
     updateCharPreflightUi();
     updateBlackBoxUi();
+    renderIdleHeatProbeUi();
     const shieldBar = root.querySelector(".lt-shield-bar");
     if (shieldBar) {
       shieldBar.style.display = "flex";
@@ -14498,6 +14668,23 @@ button.lt-btn.danger {
             ? live.items
             : live.items.filter((x) => !x.isCoreScript && !x.isHostBridge))
         : [];
+      const cs = live?.characterCardSummary;
+      const cardAssetsHtml = cs?.hasCharacter
+        ? `<div style="margin-top:5px;padding:6px 8px;border-radius:6px;background:rgba(59,130,246,.10);border:1px solid rgba(59,130,246,.32);font-size:12px;">
+            <b>🃏 当前角色卡配套脚本与正则（${esc(cs.charName || "当前角色")} · 启用脚本 ${cs.scripts.length} 个 · 风险正则 ${cs.heavyRegexes.length}/${cs.totalRegexCount} 条）</b>
+            <div style="opacity:.82;margin-top:2px;">角色卡内置脚本通过上方「助手桥接」挂载，不另注册原生 CHAT_CHANGED 监听；如开卡就发热请同时看此处与下方「静置热负载探针」。</div>
+            ${cs.scripts.map((s) => {
+              const hints = [
+                s.moCount ? `Observer×${s.moCount}` : "",
+                s.intervalCount ? `Interval×${s.intervalCount}` : "",
+                s.backdropCount ? `毛玻璃×${s.backdropCount}` : "",
+                s.waapiCount ? `.animate()×${s.waapiCount}` : "",
+              ].filter(Boolean);
+              return `<div style="margin-top:2px;">• [助手脚本] <b>${esc(s.name)}</b>（${s.kb}KB${hints.length ? ` · ${esc(hints.join(" / "))}` : ""}）</div>`;
+            }).join("")}
+            ${cs.heavyRegexes.slice(0, 6).map((r) => `<div style="margin-top:2px;">• [卡内正则 · ${esc(String(r.riskLevel || "medium").toUpperCase())}] <b>${esc(r.name)}</b>（${(Number(r.replaceLength || 0) / 1024).toFixed(1)}KB · ${esc((r.tags || []).slice(0, 3).join(" / "))}）</div>`).join("")}
+          </div>`
+        : "";
       const liveHtml = live
         ? `<div class="lt-row" style="margin-top:2px;justify-content:space-between;">
             <span class="lt-sub-status">最近扫描 (${esc(live.scannedAt)})：第三方/助手脚本 ${live.thirdPartyCount ?? visibleItems.length} 个${live.flaggedCount ? `（🔴 风险线索 ${live.flaggedCount} 个）` : ""} · 已自动保护酒馆核心/内置/桥接 ${live.protectedCount ?? 0} 个</span>
@@ -14506,6 +14693,7 @@ button.lt-btn.danger {
               <span>显示核心(只读)</span>
             </label>
           </div>
+          ${cardAssetsHtml}
           ${visibleItems.length === 0 ? `<div class="lt-sub-status">未发现可静默的第三方/助手脚本 CHAT_CHANGED 监听器。</div>` : ""}
           ${visibleItems
             .slice(0, 15)
@@ -14528,7 +14716,7 @@ button.lt-btn.danger {
               </div>`;
             })
             .join("")}`
-        : `<div class="lt-sub-status">点击右侧「扫描当前切聊监听」可直接定位第三方与酒馆助手子脚本的 CHAT_CHANGED 回调并单点静默（酒馆核心、内置扩展与助手桥接自动受保护）。</div>`;
+        : `<div class="lt-sub-status">点击右侧「扫描当前切聊监听」可直接定位第三方与酒馆助手子脚本的 CHAT_CHANGED 回调，同时列出当前角色卡自带脚本与重型正则。</div>`;
 
       shieldBar.innerHTML = `
         <div class="lt-row">
@@ -15363,9 +15551,10 @@ button.lt-btn.danger {
     if (chatMediaGuard?.prefs?.blockCardAudio) enabledNames.push("禁角色卡音乐");
     if (chatMediaGuard?.prefs?.freezeCardAnimations) enabledNames.push("冻结消息无限动画与帧循环");
     if (chatMediaGuard?.prefs?.stabilizeCardLayout) enabledNames.push("阻止卡片无限撑高");
+    if (chatMediaGuard?.prefs?.reduceCardEffects) enabledNames.push("降级卡片毛玻璃与重阴影");
     const extra = renderBudget.summary();
     enabledNames.push(...extra.names);
-    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 3 : 0);
+    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 4 : 0);
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
@@ -15390,6 +15579,7 @@ button.lt-btn.danger {
       blockCardAudio: Boolean(chatMediaGuard?.prefs?.blockCardAudio),
       freezeCardAnimations: Boolean(chatMediaGuard?.prefs?.freezeCardAnimations),
       stabilizeCardLayout: Boolean(chatMediaGuard?.prefs?.stabilizeCardLayout),
+      reduceCardEffects: Boolean(chatMediaGuard?.prefs?.reduceCardEffects),
       autoCleanDisabledExtensions: Boolean(extCleaner?.prefs?.autoCleanOnBoot),
       charPreflightAutoWarn: Boolean(charPreflight?.prefs?.autoWarnOnSwitch),
       records: state.records.length,
@@ -15903,17 +16093,22 @@ button.lt-btn.danger {
                 <span>🔇 禁止角色卡音乐加载与发声（含宿主页逃逸播放器）</span>
               </label>
               <div class="lt-sub-status">受限说明：开启后将彻底阻止角色卡正文、同源内嵌卡片以及逃逸到外层主页面的卡内播放器加载与出声（点播放也无声；酒馆自带消息提示音不受影响，纯跨域外链网页弹窗受浏览器隔离限制）。若需要听卡内音乐或音效，请勿开启此项。</div>
-              <label class="lt-switch-label" title="暂停当前屏幕及历史消息（含同源内嵌卡片）里正在无限循环的 CSS @keyframes 动画，并冻结持续空转的 requestAnimationFrame 帧循环，不影响一次性淡入和点击交互">
+              <label class="lt-switch-label" title="暂停当前屏幕及历史消息（含同源内嵌卡片与逃逸浮层）里正在无限循环的 CSS 与 WAAPI(.animate) 动画，并冻结持续空转的 requestAnimationFrame 帧循环，不影响一次性淡入和点击交互">
                 <input type="checkbox" class="lt-cmg-anim-chk">
-                <span>🧊 冻结消息内无限循环动画与帧循环（防空转发热）</span>
+                <span>🧊 冻结消息内无限循环动画与帧循环（含 CSS / WAAPI / rAF）</span>
               </label>
-              <div class="lt-sub-status">受限说明：开启后当前楼与历史楼中的飘雪、霓虹发光、闪烁边框等无限循环 CSS 动画会静止，持续空转的 JS requestAnimationFrame 进度条/粒子循环也会在首屏过渡后冻结省电（点击卡片会短暂放行交互）；一次性淡入动效不受影响。</div>
+              <div class="lt-sub-status">受限说明：开启后当前楼、历史楼与逃逸浮层中的飘雪、转圈、WAAPI .animate() 无限循环及 JS requestAnimationFrame 都会在首屏过渡后冻结省电（点击卡片会短暂放行交互）；一次性淡入动效不受影响。</div>
               <label class="lt-switch-label" title="固化同源内嵌卡片中的 100vh 高度并熔断无休止撑高循环，防止手机端开场白卡片无限拉长与持续重排发烫">
                 <input type="checkbox" class="lt-cmg-layout-chk">
                 <span>📐 阻止卡片无限撑高（防 100vh 死循环）</span>
               </label>
               <div class="lt-sub-status">受限说明：开启后会将同源内嵌卡片里的 100vh 高度折算为固定像素并对连续暴走增高的消息 iframe 自动限高滚动，彻底止住无限延伸重排；正常卡片内容可内部滚动查看，关闭后立即恢复原样式。</div>
-              <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频、动效与自适应高度全部正常加载运行）</div>
+              <label class="lt-switch-label" title="去除角色卡正文、同源内嵌卡片及逃逸浮层（含 ShadowDOM）里的 backdrop-filter 毛玻璃模糊合成，显著降低手机端 GPU 功耗与发热">
+                <input type="checkbox" class="lt-cmg-effects-chk">
+                <span>🫥 降级卡片毛玻璃与重阴影（大幅省 GPU 退烧）</span>
+              </label>
+              <div class="lt-sub-status">受限说明：开启后将关闭角色卡卡片、气泡与卡内逃逸浮层的 backdrop-filter 实时毛玻璃模糊（内容排版与功能照常，仅变为普通半透明背景），不改动酒馆外层主题皮肤，关闭即恢复。</div>
+              <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频、动效、自适应高度与毛玻璃特效全部正常加载运行）</div>
             </div>` : ""}
 
             <div class="lt-box lt-boost-box">
@@ -16045,6 +16240,21 @@ button.lt-btn.danger {
               </div>
               <div class="lt-bb-crash-area"></div>
               <div class="lt-bb-risk-area"></div>
+            </div>
+
+            <div class="lt-box lt-heat-box">
+              <div class="lt-row">
+                <span class="lt-section-label">🔥 静置热负载探针（GPU/空转实时抓现行）</span>
+                <button type="button" class="lt-btn primary lt-heat-start-btn" style="padding:2px 8px;font-size:12px;">▶ 静置测温 (10s)</button>
+                <button type="button" class="lt-btn lt-heat-copy-btn" style="padding:2px 8px;font-size:12px;">复制取证报告</button>
+              </div>
+              <div class="lt-seg" style="margin-top:4px;">
+                <button type="button" class="lt-seg-btn lt-heat-dur" data-sec="5">5 秒快测</button>
+                <button type="button" class="lt-seg-btn lt-heat-dur active" data-sec="10">10 秒标准</button>
+                <button type="button" class="lt-seg-btn lt-heat-dur" data-sec="20">20 秒深抓</button>
+              </div>
+              <div class="lt-sub-status lt-heat-status">打开问题角色卡后保持页面不动，点右侧开始按钮连续抓拍 5 / 10 / 20 秒，实证“静置也在烧 GPU/CPU”。</div>
+              <div class="lt-heat-result"></div>
             </div>
 
             <div class="lt-shield-bar lt-box"></div>
@@ -16912,6 +17122,10 @@ button.lt-btn.danger {
       });
     }
 
+    idleHeatProbe.onProgress((p) => {
+      idleHeatLiveProgress = p;
+      renderIdleHeatProbeUi();
+    });
     if (chatMediaGuard) {
       root.querySelector(".lt-cmg-audio-chk")?.addEventListener("change", (e) => {
         chatMediaGuard.setPref("blockCardAudio", e.target.checked);
@@ -16925,7 +17139,62 @@ button.lt-btn.danger {
         chatMediaGuard.setPref("stabilizeCardLayout", e.target.checked);
         updateChatMediaGuardUi();
       });
+      root.querySelector(".lt-cmg-effects-chk")?.addEventListener("change", (e) => {
+        chatMediaGuard.setPref("reduceCardEffects", e.target.checked);
+        updateChatMediaGuardUi();
+      });
     }
+
+    root.querySelector(".lt-heat-box")?.addEventListener("click", (e) => {
+      const durBtn = e.target.closest?.(".lt-heat-dur");
+      if (durBtn) {
+        idleHeatDurationSec = idleHeatProbe.setDurationSec(Number(durBtn.getAttribute("data-sec")));
+        renderIdleHeatProbeUi();
+        return;
+      }
+      if (e.target.closest?.(".lt-heat-start-btn")) {
+        const st = idleHeatProbe.getState();
+        if (st.running) {
+          idleHeatProbe.stop();
+          setStatus("已提前结束静置热负载采样并生成阶段报告", "done");
+          renderIdleHeatProbeUi();
+          return;
+        }
+        setStatus(`⏳ 正在静置抓拍 ${idleHeatDurationSec} 秒（请勿操作手机/页面）…`, "measuring");
+        idleHeatProbe.start({ durationSec: idleHeatDurationSec }).then((rep) => {
+          if (state.cleaned || !rep) return;
+          setStatus(`静置采样完成：${rep.verdict?.label || "-"}`, "done");
+          renderIdleHeatProbeUi();
+        });
+        renderIdleHeatProbeUi();
+        return;
+      }
+      if (e.target.closest?.(".lt-heat-copy-btn")) {
+        const rep = idleHeatProbe.getState().lastReport;
+        if (!rep) {
+          setStatus("请先点「▶ 静置测温」完成一次采样再复制取证报告", "err");
+          return;
+        }
+        const btn = e.target.closest(".lt-heat-copy-btn");
+        copyTextSafe(formatIdleHeatMarkdown(rep, { version: VERSION })).then(() => {
+          const old = btn.textContent;
+          btn.textContent = "已复制 ✔";
+          setStatus("已复制静置热负载实时取证报告（Markdown）", "done");
+          WIN.setTimeout(() => { if (btn.isConnected) btn.textContent = old; }, 1400);
+        });
+        return;
+      }
+      const rescueBtn = e.target.closest?.(".lt-heat-rescue-btn");
+      if (rescueBtn && chatMediaGuard) {
+        const key = rescueBtn.getAttribute("data-cmg-key");
+        if (key) {
+          chatMediaGuard.setPref(key, true);
+          updateChatMediaGuardUi();
+          renderIdleHeatProbeUi();
+          setStatus("已一键开启对应降温保护，可再跑一次 5s 静置测温复核效果", "done");
+        }
+      }
+    });
 
     if (extCleaner) {
       root.querySelector(".lt-extclean-auto-chk")?.addEventListener("change", (e) => {
@@ -17238,6 +17507,7 @@ button.lt-btn.danger {
     if (state.cleaned) return;
     state.cleaned = true;
     tleLab?.destroy();
+    idleHeatProbe?.destroy();
     labNode = null;
     state.running = false;
     state.avatarCacheEnabled = false;
@@ -17346,6 +17616,10 @@ button.lt-btn.danger {
         try { onStateChange?.(); } catch (_) {}
       });
     }
+    idleHeatProbe.onProgress((p) => {
+      idleHeatLiveProgress = p;
+      renderIdleHeatProbeUi();
+    });
     if (chatMediaGuard) {
       chatMediaGuard.onChange(() => {
         updateChatMediaGuardUi();
@@ -17464,6 +17738,10 @@ button.lt-btn.danger {
       buildButlerMarkdown,
       analyzeScriptsWithButler: (opts) => scriptButler.analyze(opts),
       buildShieldLiveScanMarkdown,
+      startIdleHeatProbe: (opts) => idleHeatProbe.start(opts),
+      stopIdleHeatProbe: () => idleHeatProbe.stop(),
+      getIdleHeatState: () => idleHeatProbe.getState(),
+      formatIdleHeatMarkdown: (rep) => formatIdleHeatMarkdown(rep, { version: VERSION }),
       getRegexTrippedAlerts: () => blackholeRadar.getRegexTrippedAlerts(),
       setBlackholeReportForTest: (rep) => { state.blackholeReport = rep; state.blackholeRadarVisible = Boolean(rep); },
       getRecoveredCrash: () => state.recoveredCrash,

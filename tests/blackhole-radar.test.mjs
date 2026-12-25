@@ -419,3 +419,59 @@ test("single script and single regex Blackhole Radar Markdown formatters export 
   assert.match(tripMd, /必开-状态栏/);
   assert.match(tripMd, /拦截 3 次/);
 });
+
+test("scanBlackholes resolves async character script trees and falls back to character card tavern_helper scripts when API unavailable", async () => {
+  const previousContext = Object.getOwnPropertyDescriptor(globalThis, "SillyTavern");
+  const previousTrees = Object.getOwnPropertyDescriptor(globalThis, "getScriptTrees");
+  try {
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        characterId: 0,
+        characters: {
+          0: {
+            name: "测试重卡",
+            data: {
+              extensions: {
+                tavern_helper: {
+                  scripts: [
+                    {
+                      id: "char-front",
+                      name: "家族-前端",
+                      enabled: true,
+                      content: "setInterval(() => { document.getElementById('chat'); }, 800);",
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+        extensionSettings: { tavern_helper: { scripts: [] } },
+        chatCompletionSettings: { extensions: { tavern_helper: { scripts: [] } } },
+      }),
+    };
+
+    // 1) API unavailable -> falls back to direct character tavern_helper scripts read
+    delete globalThis.getScriptTrees;
+    const radar = createBlackholeRadar();
+    const fallbackRep = await radar.scanBlackholes({ verifiedAssessmentsOverride: [] });
+    assert.ok(fallbackRep.allScriptReports.some((s) => s.name === "家族-前端"));
+    assert.ok(fallbackRep.sourceDiagnostics.some((x) => x.source === "当前角色脚本树" && x.status === "read"));
+
+    // 2) Async getScriptTrees -> awaits Promise properly
+    globalThis.getScriptTrees = ({ type }) => {
+      if (type === "character") {
+        return Promise.resolve([{ id: "async-char", name: "异步角色脚本", enabled: true, content: "function x(){}" }]);
+      }
+      return Promise.resolve([]);
+    };
+    const asyncRep = await radar.scanBlackholes({ verifiedAssessmentsOverride: [] });
+    assert.ok(asyncRep.allScriptReports.some((s) => s.name === "异步角色脚本"));
+    assert.equal(asyncRep.sourceCoverageComplete, true);
+  } finally {
+    if (previousContext) Object.defineProperty(globalThis, "SillyTavern", previousContext);
+    else delete globalThis.SillyTavern;
+    if (previousTrees) Object.defineProperty(globalThis, "getScriptTrees", previousTrees);
+    else delete globalThis.getScriptTrees;
+  }
+});

@@ -1,0 +1,219 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  normalizeProbeDurationSec,
+  createIdleHeatProbe,
+  formatIdleHeatMarkdown,
+} from "../modules/idle-heat-probe.js";
+
+test("normalizeProbeDurationSec constrains durations to 5, 10, or 20 seconds", () => {
+  assert.equal(normalizeProbeDurationSec(5), 5);
+  assert.equal(normalizeProbeDurationSec(10), 10);
+  assert.equal(normalizeProbeDurationSec(20), 20);
+  assert.equal(normalizeProbeDurationSec(15), 10);
+  assert.equal(normalizeProbeDurationSec("invalid"), 10);
+});
+
+test("idleHeatProbe captures WAAPI infinite loops, backdrop-filter area, idle DOM churn, and excludes Freesia UI", async () => {
+  const callbacks = new Map();
+  let nextId = 1;
+  let clockMs = 100;
+  let perfObsCb = null;
+  const mutObservers = [];
+
+  const selfPanel = {
+    nodeType: 1,
+    nodeName: "DIV",
+    tagName: "DIV",
+    id: "freesia-turbo-panel",
+    className: "",
+    closest: (sel) => (sel === "#freesia-turbo-panel" ? selfPanel : null),
+  };
+  const cardOverlay = {
+    nodeType: 1,
+    nodeName: "DIV",
+    tagName: "DIV",
+    id: "ns-drawer",
+    className: "",
+    children: [],
+    closest: () => null,
+    getBoundingClientRect: () => ({ width: 390, height: 844 }),
+    querySelectorAll: () => [],
+  };
+  const iframeTarget = {
+    nodeType: 1,
+    nodeName: "I",
+    tagName: "I",
+    id: "",
+    className: "bob-icon",
+    closest: () => null,
+  };
+  const cardFrame = {
+    nodeType: 1,
+    nodeName: "IFRAME",
+    tagName: "IFRAME",
+    id: "",
+    getAttribute: (k) => (k === "title" ? "状态栏" : null),
+    closest: () => ({ getAttribute: () => "2" }),
+    getBoundingClientRect: () => ({ width: 360, height: 500 }),
+    style: { height: "500px" },
+    contentWindow: {
+      getComputedStyle: () => ({
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+        backdropFilter: "none",
+        filter: "none",
+        boxShadow: "none",
+      }),
+    },
+    contentDocument: {
+      documentElement: { nodeType: 1, nodeName: "HTML" },
+      body: { nodeType: 1, nodeName: "BODY" },
+      getAnimations: () => [
+        {
+          animationName: "bob",
+          playState: "running",
+          effect: { target: iframeTarget, getTiming: () => ({ iterations: Infinity }) },
+        },
+      ],
+      querySelectorAll: (sel) => (sel === "*" ? [iframeTarget] : []),
+    },
+  };
+  const chatEl = {
+    nodeType: 1,
+    nodeName: "DIV",
+    tagName: "DIV",
+    id: "chat",
+    contains: (n) => n === cardFrame,
+  };
+  const hostBody = {
+    nodeType: 1,
+    nodeName: "BODY",
+    children: [selfPanel, cardOverlay, chatEl],
+  };
+
+  const selfIgnoredAnim = {
+    animationName: "",
+    playState: "running",
+    effect: { target: selfPanel, getTiming: () => ({ iterations: Infinity }) },
+  };
+  const cardWaapiAnim = {
+    animationName: "",
+    playState: "running",
+    effect: { target: cardOverlay, getTiming: () => ({ iterations: Infinity }) },
+  };
+
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    performance: { now: () => (clockMs += 16) },
+    requestAnimationFrame: (cb) => {
+      const id = nextId++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => callbacks.delete(id),
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+    PerformanceObserver: class {
+      constructor(cb) { perfObsCb = cb; }
+      observe() {}
+      disconnect() {}
+    },
+    MutationObserver: class {
+      constructor(cb) {
+        this.cb = cb;
+        mutObservers.push(this);
+      }
+      observe(target) { this.target = target; }
+      disconnect() {}
+    },
+    getComputedStyle: (el) => {
+      if (el === cardOverlay) {
+        return {
+          display: "block",
+          visibility: "visible",
+          opacity: "1",
+          backdropFilter: "blur(20px)",
+          filter: "none",
+          boxShadow: "none",
+        };
+      }
+      return { display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" };
+    },
+    document: {
+      documentElement: { nodeType: 1, nodeName: "HTML", children: [hostBody] },
+      head: { nodeType: 1, nodeName: "HEAD" },
+      body: hostBody,
+      getElementById: (id) => (id === "chat" ? chatEl : null),
+      getAnimations: () => [selfIgnoredAnim, cardWaapiAnim],
+      querySelectorAll: (sel) => (sel === "#chat iframe" ? [cardFrame] : []),
+    },
+  };
+
+  const ctx = {
+    characterId: 0,
+    chat: [{}, {}, {}],
+    characters: {
+      0: {
+        name: "幸福的家",
+        data: {
+          extensions: {
+            tavern_helper: {
+              scripts: [{ name: "家族-前端", enabled: true, content: "setInterval(() => {}, 800); new MutationObserver(() => {});" }],
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const probe = createIdleHeatProbe({ win, context: () => ctx });
+  const promise = probe.start({ durationSec: 5 });
+
+  // Simulate rAF ticks, 2 long tasks, and idle DOM churn (plus an ignored Freesia-Turbo UI mutation)
+  for (let i = 0; i < 4; i++) {
+    for (const [id, fn] of Array.from(callbacks.entries())) {
+      callbacks.delete(id);
+      fn(100 + i * 60);
+    }
+  }
+  perfObsCb?.({ getEntries: () => [{ duration: 92 }, { duration: 118 }] });
+
+  const bodyObs = mutObservers.find((o) => o.target === hostBody);
+  bodyObs?.cb([
+    { target: selfPanel, addedNodes: [{}], removedNodes: [] }, // must be ignored
+    { target: cardOverlay, addedNodes: [{}, {}], removedNodes: [] },
+    { target: cardOverlay, addedNodes: [{}], removedNodes: [] },
+  ]);
+
+  // Simulate iframe 100vh stretch growth while idling
+  cardFrame.getBoundingClientRect = () => ({ width: 360, height: 640 });
+  cardFrame.style.height = "640px";
+
+  assert.equal(probe.stop(), true);
+  const report = await promise;
+
+  assert.equal(report.cancelled, true);
+  assert.equal(report.animations.peakCssInfinite, 1);
+  assert.equal(report.animations.peakWaapiInfinite, 1);
+  assert.equal(report.compositor.peakBackdropCount, 1);
+  assert.equal(report.compositor.peakBackdropViewportRatio, 1);
+  assert.equal(report.domMutations.totalRecords, 2);
+  assert.equal(report.domMutations.hostOverlayRecords, 2);
+  assert.equal(report.longTasks.count, 2);
+  assert.equal(report.framesGrowth.maxDeltaPx, 140);
+  assert.equal(report.verdict.level, "critical");
+  assert.ok(report.verdict.recommendations.some((r) => r.key === "freezeCardAnimations"));
+  assert.ok(report.verdict.recommendations.some((r) => r.key === "reduceCardEffects"));
+  assert.ok(report.verdict.recommendations.some((r) => r.key === "stabilizeCardLayout"));
+
+  const md = formatIdleHeatMarkdown(report, { version: "1.4.55" });
+  assert.match(md, /Freesia Turbo 静置热负载实时取证报告/);
+  assert.match(md, /WAAPI `.animate\(\)` \*\*1\*\* 个/);
+  assert.match(md, /家族-前端/);
+  probe.destroy();
+});
