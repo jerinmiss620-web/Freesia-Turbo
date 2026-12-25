@@ -11,6 +11,10 @@ export const DEFAULT_PROBE_DURATION_SEC = 10;
 
 const SELF_UI_SELECTORS = [
   "#freesia-turbo-panel",
+  "#freesia-turbo-01-panel",
+  "#freesia-turbo-01-min-pill",
+  "#freesia-turbo-fab",
+  "#freesia-turbo-01-style",
   "#freesia_turbo_drawer",
   "#ft-update-modal-backdrop",
   "#ft-charpf-modal-backdrop",
@@ -39,6 +43,10 @@ function defaultShouldIgnoreNode(node) {
   const id = String(node.id || "");
   if (
     id === "freesia-turbo-panel" ||
+    id === "freesia-turbo-01-panel" ||
+    id === "freesia-turbo-01-min-pill" ||
+    id === "freesia-turbo-fab" ||
+    id === "freesia-turbo-01-style" ||
     id === "freesia_turbo_drawer" ||
     id === "ft-update-modal-backdrop" ||
     id === "ft-charpf-modal-backdrop"

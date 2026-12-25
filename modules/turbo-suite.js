@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.55)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.56)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -231,7 +231,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.55";
+  const VERSION = "1.4.56";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -14515,6 +14515,23 @@ button.lt-btn.danger {
     return panel && !state.minimized && panel.style?.display !== "none" && state.activeTab === tab;
   }
 
+  function restorePanelToIdleHeatResults() {
+    ensurePanel();
+    state.activeTab = "bench";
+    setMinimized(false);
+    renderIdleHeatProbeUi();
+    WIN.requestAnimationFrame(() => {
+      const panel = DOC.getElementById(PANEL_ID);
+      const root = panel?.__tiRoot;
+      const bodyEl = root?.querySelector(".lt-body");
+      const targetEl = root?.querySelector(".lt-heat-box");
+      if (bodyEl && targetEl) {
+        const top = Math.max(0, targetEl.offsetTop - bodyEl.offsetTop - 8);
+        bodyEl.scrollTop = top;
+      }
+    });
+  }
+
   function renderIdleHeatProbeUi() {
     const panel = DOC.getElementById(PANEL_ID);
     if (!paneVisible(panel, "bench")) return;
@@ -14524,6 +14541,7 @@ button.lt-btn.danger {
     if (!box) return;
     const st = idleHeatProbe.getState();
     const startBtn = box.querySelector(".lt-heat-start-btn");
+    const copyBtn = box.querySelector(".lt-heat-copy-btn");
     const statusEl = box.querySelector(".lt-heat-status");
     const resultEl = box.querySelector(".lt-heat-result");
     const durBtns = box.querySelectorAll(".lt-heat-dur");
@@ -14535,15 +14553,18 @@ button.lt-btn.danger {
     if (startBtn) {
       startBtn.textContent = st.running ? "⏹ 提前结束" : `▶ 静置测温 (${idleHeatDurationSec}s)`;
     }
+    if (copyBtn) {
+      copyBtn.disabled = Boolean(st.running || !st.lastReport);
+    }
     if (statusEl) {
       if (st.running) {
         const p = idleHeatLiveProgress;
         const stats = p?.stats || {};
-        statusEl.textContent = `⏳ 正在静置采样 ${p?.elapsedSec ?? 0}/${idleHeatDurationSec} 秒（请勿触碰屏幕）· 无限动画 ${stats.infiniteAnims ?? 0} · 毛玻璃 ${stats.backdropCount ?? 0} · 长任务 ${stats.longTasks ?? 0} · 静置DOM改动 ${stats.domMutations ?? 0}`;
+        statusEl.textContent = `⏳ 正在静置采样 ${p?.elapsedSec ?? 0}/${idleHeatDurationSec} 秒（已最小化面板让出聊天画面，请勿触碰屏幕）· 无限动画 ${stats.infiniteAnims ?? 0} · 毛玻璃 ${stats.backdropCount ?? 0} · 长任务 ${stats.longTasks ?? 0} · 静置DOM改动 ${stats.domMutations ?? 0}`;
       } else if (st.lastReport) {
-        statusEl.textContent = `最近采样完成（${(st.lastReport.durationMs / 1000).toFixed(1)} 秒）· 判定：${st.lastReport.verdict?.label || "-"}`;
+        statusEl.textContent = `测温完成（${(st.lastReport.durationMs / 1000).toFixed(1)} 秒）· 判定：${st.lastReport.verdict?.label || "-"} · 可点右侧「复制取证报告」`;
       } else {
-        statusEl.textContent = "打开问题角色卡后保持页面不动，点右侧开始按钮连续抓拍 5 / 10 / 20 秒，实证“静置也在烧 GPU/CPU”。";
+        statusEl.textContent = "点击「静置测温」后将自动最小化面板让出聊天画面，倒计时结束后自动弹回并提示复制报告。";
       }
     }
     if (resultEl) {
@@ -15651,9 +15672,10 @@ button.lt-btn.danger {
       if (text && text.textContent !== label) text.textContent = label;
       return;
     }
+    const heatRunning = !state.running && !tleLab?.label() && idleHeatProbe.getState().running;
     if (dot) {
       dot.className = "lt-pill-dot";
-      if (state.measuring) dot.classList.add("measuring");
+      if (state.measuring || heatRunning) dot.classList.add("measuring");
       else if (state.running) dot.classList.add("waiting");
     }
 
@@ -15678,7 +15700,10 @@ button.lt-btn.danger {
 
     if (toggle) {
       toggle.classList.remove("primary", "danger");
-      if (state.running) {
+      if (heatRunning) {
+        toggle.textContent = "停止";
+        toggle.classList.add("danger");
+      } else if (state.running) {
         toggle.textContent = state.mode === "continuous" ? "停止" : "取消";
         toggle.classList.add("danger");
       } else {
@@ -15696,7 +15721,12 @@ button.lt-btn.danger {
 
     if (text) {
       const last = state.records[state.records.length - 1];
-      if (state.measuring) {
+      if (heatRunning) {
+        const p = idleHeatLiveProgress;
+        const sec = p?.elapsedSec ?? 0;
+        const dur = p?.durationSec ?? idleHeatDurationSec;
+        text.textContent = `静置测温 ${sec}/${dur}s · 勿触屏幕`;
+      } else if (state.measuring) {
         if (state.mode === "preset" && state.presetBench) {
           const b = state.presetBench;
           text.textContent = b.domSynced
@@ -15771,6 +15801,11 @@ button.lt-btn.danger {
       e.stopPropagation();
       if (tleLab?.confirming?.()) { tleLab.confirmStep(); return; }
       if (tleLab?.active()) { tleLab.stop(); showLab(); return; }
+      if (!state.running && idleHeatProbe.getState().running) {
+        idleHeatProbe.stop();
+        restorePanelToIdleHeatResults();
+        return;
+      }
       if (!state.running && tleLab?.pending()) { tleLab.advance(); if(tleLab.behaviorPending?.()&&!tleLab.active())showLab(); return; }
       if (!state.running && tleLab?.label()) { showLab(); return; }
       setRunning(!state.running);
@@ -15778,6 +15813,11 @@ button.lt-btn.danger {
 
     pill.querySelector(".lt-pill-expand")?.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (!state.running && idleHeatProbe.getState().running) {
+        state.activeTab = "bench";
+        setMinimized(false);
+        return;
+      }
       if (!state.running && tleLab?.label()) showLab();
       else setMinimized(false);
     });
@@ -16253,7 +16293,7 @@ button.lt-btn.danger {
                 <button type="button" class="lt-seg-btn lt-heat-dur active" data-sec="10">10 秒标准</button>
                 <button type="button" class="lt-seg-btn lt-heat-dur" data-sec="20">20 秒深抓</button>
               </div>
-              <div class="lt-sub-status lt-heat-status">打开问题角色卡后保持页面不动，点右侧开始按钮连续抓拍 5 / 10 / 20 秒，实证“静置也在烧 GPU/CPU”。</div>
+              <div class="lt-sub-status lt-heat-status">点击「静置测温」后将自动最小化面板让出聊天画面，倒计时结束后自动弹回并提示复制报告。</div>
               <div class="lt-heat-result"></div>
             </div>
 
@@ -17122,10 +17162,6 @@ button.lt-btn.danger {
       });
     }
 
-    idleHeatProbe.onProgress((p) => {
-      idleHeatLiveProgress = p;
-      renderIdleHeatProbeUi();
-    });
     if (chatMediaGuard) {
       root.querySelector(".lt-cmg-audio-chk")?.addEventListener("change", (e) => {
         chatMediaGuard.setPref("blockCardAudio", e.target.checked);
@@ -17156,16 +17192,32 @@ button.lt-btn.danger {
         const st = idleHeatProbe.getState();
         if (st.running) {
           idleHeatProbe.stop();
-          setStatus("已提前结束静置热负载采样并生成阶段报告", "done");
+          setStatus("已提前结束静置采样，可点击「复制取证报告」复制阶段报告", "done");
           renderIdleHeatProbeUi();
+          updateMinPill();
           return;
         }
-        setStatus(`⏳ 正在静置抓拍 ${idleHeatDurationSec} 秒（请勿操作手机/页面）…`, "measuring");
+        setStatus(`⏳ 正在静置抓拍 ${idleHeatDurationSec} 秒（已最小化面板让出聊天画面，请勿触碰屏幕）…`, "measuring");
         idleHeatProbe.start({ durationSec: idleHeatDurationSec }).then((rep) => {
           if (state.cleaned || !rep) return;
-          setStatus(`静置采样完成：${rep.verdict?.label || "-"}`, "done");
-          renderIdleHeatProbeUi();
+          const verdictText = rep.verdict?.label || "-";
+          const msg = rep.cancelled
+            ? `已提前结束静置采样（${verdictText}），可点击「复制取证报告」`
+            : `静置测温完成（${verdictText}），可点击「复制取证报告」复制报告！`;
+          setStatus(msg, "done");
+          if (state.minimized) {
+            restorePanelToIdleHeatResults();
+          } else {
+            renderIdleHeatProbeUi();
+          }
+          updateMinPill();
+          if (rep.cancelled) {
+            WIN.toastr?.info?.(msg, "Freesia 加速侠");
+          } else {
+            WIN.toastr?.success?.(msg, "Freesia 加速侠");
+          }
         });
+        setMinimized(true);
         renderIdleHeatProbeUi();
         return;
       }
@@ -17619,6 +17671,7 @@ button.lt-btn.danger {
     idleHeatProbe.onProgress((p) => {
       idleHeatLiveProgress = p;
       renderIdleHeatProbeUi();
+      updateMinPill();
     });
     if (chatMediaGuard) {
       chatMediaGuard.onChange(() => {

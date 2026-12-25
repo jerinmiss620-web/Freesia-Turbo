@@ -25,9 +25,17 @@ test("idleHeatProbe captures WAAPI infinite loops, backdrop-filter area, idle DO
     nodeType: 1,
     nodeName: "DIV",
     tagName: "DIV",
-    id: "freesia-turbo-panel",
+    id: "freesia-turbo-01-panel",
     className: "",
-    closest: (sel) => (sel === "#freesia-turbo-panel" ? selfPanel : null),
+    closest: (sel) => (sel === "#freesia-turbo-01-panel" ? selfPanel : null),
+  };
+  const selfPillChild = {
+    nodeType: 1,
+    nodeName: "SPAN",
+    tagName: "SPAN",
+    id: "",
+    className: "lt-pill-count",
+    closest: (sel) => (sel === "#freesia-turbo-01-min-pill" ? { id: "freesia-turbo-01-min-pill" } : null),
   };
   const cardOverlay = {
     nodeType: 1,
@@ -186,6 +194,7 @@ test("idleHeatProbe captures WAAPI infinite loops, backdrop-filter area, idle DO
   const bodyObs = mutObservers.find((o) => o.target === hostBody);
   bodyObs?.cb([
     { target: selfPanel, addedNodes: [{}], removedNodes: [] }, // must be ignored
+    { target: selfPillChild, addedNodes: [{}], removedNodes: [] }, // must be ignored
     { target: cardOverlay, addedNodes: [{}, {}], removedNodes: [] },
     { target: cardOverlay, addedNodes: [{}], removedNodes: [] },
   ]);

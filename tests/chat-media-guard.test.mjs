@@ -754,3 +754,127 @@ test("reduceCardEffects neutralizes backdrop-filter in card iframes and host Sha
   assert.equal(iframeHead.children.length, 0);
   env.guard.destroy();
 });
+
+test("blockCardAudio reversibly restores cached new Audio() instances and detached createElement('audio') after UI snapshot polling", async () => {
+  const env = makeEnv();
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  env.chat.appendChild(msg);
+
+  let nativeCtorCount = 0;
+  let nativePlayCount = 0;
+  let nativeLoadCount = 0;
+  class RealIframeAudio {
+    constructor(s = "") {
+      nativeCtorCount++;
+      this._src = s;
+      this.loop = false;
+      this.volume = 1;
+      this.muted = false;
+      this.preload = "";
+      this.autoplay = false;
+      this.paused = true;
+      this.currentTime = 0;
+      this.listeners = new Map();
+    }
+    get src() { return this._src; }
+    set src(v) { this._src = String(v || ""); }
+    getAttribute(k) { return k === "src" && this._src ? this._src : null; }
+    removeAttribute(k) { if (k === "src") this._src = ""; }
+    addEventListener(ev, fn) {
+      if (!this.listeners.has(ev)) this.listeners.set(ev, new Set());
+      this.listeners.get(ev).add(fn);
+    }
+    removeEventListener(ev, fn) { this.listeners.get(ev)?.delete(fn); }
+    load() { nativeLoadCount++; }
+    pause() { this.paused = true; }
+    play() {
+      nativePlayCount++;
+      this.paused = false;
+      for (const fn of this.listeners.get("playing") || []) fn();
+      return Promise.resolve("played");
+    }
+  }
+
+  const iframeHead = makeElement("head");
+  const iframeRoot = makeElement("html");
+  iframeRoot.appendChild(iframeHead);
+  const detachedCreated = [];
+  const iframeDoc = {
+    head: iframeHead,
+    documentElement: iframeRoot,
+    createElement: (tag) => {
+      if (tag === "audio") {
+        const a = makeAudio();
+        a.isConnected = false; // detached, never appended to DOM
+        detachedCreated.push(a);
+        return a;
+      }
+      return makeElement(tag);
+    },
+    querySelector: (sel) => iframeRoot.querySelectorAll(sel)[0] || null,
+    querySelectorAll: (sel) => iframeRoot.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const iframeWin = {
+    Audio: RealIframeAudio,
+    HTMLAudioElement: class {},
+  };
+  iframeWin.HTMLAudioElement.prototype.play = function () { return Promise.resolve("proto-native"); };
+
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = iframeWin;
+  msg.appendChild(frame);
+
+  env.guard.boot();
+  env.guard.setPref("blockCardAudio", true);
+
+  // Card script caches `new Audio()` and detached `document.createElement("audio")` while muted
+  const cachedNewAudio = new iframeWin.Audio();
+  let playingEvents = 0;
+  cachedNewAudio.addEventListener("playing", () => { playingEvents++; });
+  cachedNewAudio.loop = true;
+  cachedNewAudio.volume = 0.6;
+  cachedNewAudio.src = "https://cdn.example/cached-bgm.mp3";
+  await cachedNewAudio.play();
+
+  const detachedAudio = iframeDoc.createElement("audio");
+  detachedAudio.src = "https://cdn.example/detached-bgm.mp3";
+  await detachedAudio.play();
+
+  assert.equal(nativeCtorCount, 0);
+  assert.equal(nativePlayCount, 0);
+
+  // Polling UI snapshot must NOT prune detachedAudio from blockedAudioSet
+  const snap = env.guard.getUiSnapshot();
+  assert.ok(snap.stats.blockedAudioCount >= 2);
+
+  // Turn OFF blockCardAudio without reloading the page: cached players must now work!
+  env.guard.setPref("blockCardAudio", false);
+  assert.equal(nativeCtorCount, 1);
+  assert.equal(cachedNewAudio.src, "https://cdn.example/cached-bgm.mp3");
+  assert.equal(cachedNewAudio.loop, true);
+  assert.equal(cachedNewAudio.volume, 0.6);
+  await cachedNewAudio.play();
+  assert.equal(nativePlayCount, 1);
+  assert.equal(playingEvents, 1);
+
+  assert.equal(detachedAudio.getAttribute("src"), "https://cdn.example/detached-bgm.mp3");
+  assert.equal(detachedAudio.muted, false);
+  assert.equal(detachedAudio.hasAttribute("data-ft-audio-blocked"), false);
+
+  // Re-enabling suspends the promoted real instance, and disabling again restores it
+  env.guard.setPref("blockCardAudio", true);
+  assert.equal(cachedNewAudio.paused, true);
+  await cachedNewAudio.play();
+  assert.equal(nativePlayCount, 1);
+
+  env.guard.setPref("blockCardAudio", false);
+  assert.equal(cachedNewAudio.src, "https://cdn.example/cached-bgm.mp3");
+  await cachedNewAudio.play();
+  assert.equal(nativePlayCount, 2);
+
+  env.guard.destroy();
+});

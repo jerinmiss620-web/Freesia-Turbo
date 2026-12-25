@@ -132,49 +132,187 @@ function createSilentAudioContextClass(onBlocked) {
   };
 }
 
-function createSilentHtmlAudioConstructor(onBlocked) {
+function createSilentHtmlAudioConstructor(onBlocked, { isBlocked, getOrigCtor, registerStub } = {}) {
   return function SilentHtmlAudioStub(initialSrc) {
     const state = {
       src: initialSrc ? String(initialSrc) : "",
-      paused: true,
-      muted: true,
-      volume: 0,
-      preload: "none",
-      autoplay: false,
+      userMuted: null,
+      userVolume: null,
+      userPreload: null,
+      userAutoplay: false,
       loop: false,
       currentTime: 0,
-      duration: NaN,
-      readyState: 0,
-      networkState: 0,
+      listeners: [],
+      realAudio: null,
     };
+    const blockedNow = () => (typeof isBlocked === "function" ? Boolean(isBlocked()) : true);
+    const promote = () => {
+      if (state.realAudio || blockedNow()) return state.realAudio;
+      const OrigCtor = typeof getOrigCtor === "function" ? getOrigCtor() : null;
+      if (typeof OrigCtor !== "function") return null;
+      const real = tryCall(() => (state.src ? new OrigCtor(state.src) : new OrigCtor()), null);
+      if (!real) return null;
+      state.realAudio = real;
+      tryCall(() => { real.loop = state.loop; });
+      if (state.userVolume !== null) tryCall(() => { real.volume = state.userVolume; });
+      if (state.userMuted !== null) tryCall(() => { real.muted = state.userMuted; });
+      if (state.userPreload !== null) tryCall(() => { real.preload = state.userPreload; });
+      if (state.userAutoplay) tryCall(() => { real.autoplay = true; });
+      if (state.currentTime > 0) tryCall(() => { real.currentTime = state.currentTime; });
+      for (const entry of state.listeners) {
+        tryCall(() => real.addEventListener?.(entry.type, entry.fn, entry.opts));
+      }
+      return real;
+    };
+    const suspend = () => {
+      const real = state.realAudio;
+      if (!real) return;
+      tryCall(() => real.pause?.());
+      const curSrc = tryCall(() => real.getAttribute?.("src") || real.src || "", "");
+      if (curSrc) state.src = curSrc;
+      tryCall(() => { real.muted = true; });
+      tryCall(() => { real.autoplay = false; });
+      tryCall(() => { real.preload = "none"; });
+      tryCall(() => real.removeAttribute?.("src"));
+      tryCall(() => real.load?.());
+    };
+    const resume = () => {
+      if (blockedNow()) return;
+      if (!state.realAudio) {
+        promote();
+        return;
+      }
+      const real = state.realAudio;
+      tryCall(() => { real.muted = state.userMuted !== null ? state.userMuted : false; });
+      tryCall(() => { real.autoplay = Boolean(state.userAutoplay); });
+      tryCall(() => { real.preload = state.userPreload !== null ? state.userPreload : ""; });
+      if (state.src) {
+        tryCall(() => { real.src = state.src; });
+        tryCall(() => real.load?.());
+      }
+    };
+    registerStub?.({ promote, suspend, resume });
     onBlocked?.();
     return {
-      get src() { return state.src; },
-      set src(v) { state.src = v == null ? "" : String(v); },
-      get currentSrc() { return ""; },
-      get paused() { return true; },
-      get muted() { return true; },
-      set muted(_) {},
-      get volume() { return 0; },
-      set volume(_) {},
-      get preload() { return "none"; },
-      set preload(_) {},
-      get autoplay() { return false; },
-      set autoplay(_) {},
-      get loop() { return state.loop; },
-      set loop(v) { state.loop = Boolean(v); },
-      get currentTime() { return state.currentTime; },
-      set currentTime(v) { state.currentTime = Number(v) || 0; },
-      get duration() { return NaN; },
-      get readyState() { return 0; },
-      get networkState() { return 0; },
-      play() { return Promise.resolve(); },
-      pause() {},
-      load() {},
-      canPlayType() { return ""; },
-      addEventListener() {},
-      removeEventListener() {},
-      dispatchEvent() { return false; },
+      get src() {
+        if (blockedNow()) return "";
+        return state.realAudio ? state.realAudio.src : state.src;
+      },
+      set src(v) {
+        state.src = v == null ? "" : String(v);
+        if (!blockedNow()) {
+          const real = promote();
+          if (real) real.src = state.src;
+        }
+      },
+      get currentSrc() {
+        if (blockedNow()) return "";
+        return state.realAudio ? state.realAudio.currentSrc : "";
+      },
+      get paused() {
+        if (blockedNow()) return true;
+        return state.realAudio ? state.realAudio.paused : true;
+      },
+      get ended() {
+        if (blockedNow()) return false;
+        return state.realAudio ? state.realAudio.ended : false;
+      },
+      get muted() {
+        if (blockedNow()) return true;
+        return state.realAudio ? state.realAudio.muted : (state.userMuted ?? false);
+      },
+      set muted(v) {
+        state.userMuted = Boolean(v);
+        if (!blockedNow() && state.realAudio) state.realAudio.muted = state.userMuted;
+      },
+      get volume() {
+        if (blockedNow()) return 0;
+        return state.realAudio ? state.realAudio.volume : (state.userVolume ?? 1);
+      },
+      set volume(v) {
+        const n = Number(v);
+        if (Number.isFinite(n)) {
+          state.userVolume = n;
+          if (!blockedNow() && state.realAudio) state.realAudio.volume = n;
+        }
+      },
+      get preload() {
+        if (blockedNow()) return "none";
+        return state.realAudio ? state.realAudio.preload : (state.userPreload ?? "");
+      },
+      set preload(v) {
+        state.userPreload = v == null ? "" : String(v);
+        if (!blockedNow() && state.realAudio) state.realAudio.preload = state.userPreload;
+      },
+      get autoplay() {
+        if (blockedNow()) return false;
+        return state.realAudio ? state.realAudio.autoplay : state.userAutoplay;
+      },
+      set autoplay(v) {
+        state.userAutoplay = Boolean(v);
+        if (!blockedNow() && state.realAudio) state.realAudio.autoplay = state.userAutoplay;
+      },
+      get loop() {
+        return state.realAudio ? state.realAudio.loop : state.loop;
+      },
+      set loop(v) {
+        state.loop = Boolean(v);
+        if (state.realAudio) state.realAudio.loop = state.loop;
+      },
+      get currentTime() {
+        return state.realAudio ? state.realAudio.currentTime : state.currentTime;
+      },
+      set currentTime(v) {
+        state.currentTime = Number(v) || 0;
+        if (state.realAudio) state.realAudio.currentTime = state.currentTime;
+      },
+      get duration() {
+        if (blockedNow()) return NaN;
+        return state.realAudio ? state.realAudio.duration : NaN;
+      },
+      get readyState() {
+        if (blockedNow()) return 0;
+        return state.realAudio ? state.realAudio.readyState : 0;
+      },
+      get networkState() {
+        if (blockedNow()) return 0;
+        return state.realAudio ? state.realAudio.networkState : 0;
+      },
+      play() {
+        if (blockedNow()) {
+          onBlocked?.();
+          return Promise.resolve();
+        }
+        const real = promote();
+        return real ? real.play() : Promise.resolve();
+      },
+      pause() {
+        if (state.realAudio) state.realAudio.pause();
+      },
+      load() {
+        if (blockedNow()) return;
+        const real = promote();
+        real?.load?.();
+      },
+      canPlayType(t) {
+        if (blockedNow()) return "";
+        const real = promote();
+        return real ? real.canPlayType(t) : "";
+      },
+      addEventListener(type, fn, opts) {
+        if (typeof fn !== "function") return;
+        state.listeners.push({ type, fn, opts });
+        state.realAudio?.addEventListener?.(type, fn, opts);
+      },
+      removeEventListener(type, fn, opts) {
+        state.listeners = state.listeners.filter(
+          (entry) => !(entry.type === type && entry.fn === fn && entry.opts === opts)
+        );
+        state.realAudio?.removeEventListener?.(type, fn, opts);
+      },
+      dispatchEvent(ev) {
+        return state.realAudio ? Boolean(state.realAudio.dispatchEvent?.(ev)) : false;
+      },
     };
   };
 }
@@ -213,6 +351,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   const savedSourceState = new WeakMap();
   const savedAudioHooks = new WeakMap();
   const blockedAudioSet = new Set();
+  const lazyAudioStubs = new Set();
   const guardedAudioInstances = new WeakSet();
   const countedAudioSources = new WeakSet();
   const pausedAnimations = new Set();
@@ -245,8 +384,14 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   function countActiveAudios() {
     let domCount = 0;
     for (const el of blockedAudioSet) {
-      if (el?.isConnected !== false) domCount++;
-      else blockedAudioSet.delete(el);
+      if (el?.isConnected !== false) {
+        domCount++;
+      } else if (guardedAudioInstances.has(el)) {
+        // Detached JS <audio> instances must remain tracked so unchecking restores them cleanly.
+        if (savedAudioState.get(el)?.hadSrcAttr) domCount++;
+      } else {
+        blockedAudioSet.delete(el);
+      }
     }
     return domCount + blockedJsAudioCount;
   }
@@ -417,9 +562,21 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         } else {
           try { delete audioEl.setAttribute; } catch {}
         }
+        if (hook.hasOwnPlay) {
+          try { audioEl.play = hook.origPlay; } catch {}
+        } else {
+          try { delete audioEl.play; } catch {}
+        }
+        if (hook.hasOwnLoad) {
+          try { audioEl.load = hook.origLoad; } catch {}
+        } else {
+          try { delete audioEl.load; } catch {}
+        }
       } else {
         try { delete audioEl.src; } catch {}
         try { delete audioEl.setAttribute; } catch {}
+        try { delete audioEl.play; } catch {}
+        try { delete audioEl.load; } catch {}
       }
     }
     const saved = savedAudioState.get(audioEl);
@@ -457,12 +614,32 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       origSrcDesc: Object.getOwnPropertyDescriptor(audioEl, "src") || null,
       hasOwnSetAttr: Object.prototype.hasOwnProperty.call(audioEl, "setAttribute"),
       origSetAttr: typeof origSetAttribute === "function" ? origSetAttribute : audioEl.setAttribute,
+      hasOwnPlay: Object.prototype.hasOwnProperty.call(audioEl, "play"),
+      origPlay: audioEl.play,
+      hasOwnLoad: Object.prototype.hasOwnProperty.call(audioEl, "load"),
+      origLoad: audioEl.load,
     });
     audioEl.setAttribute?.(AUDIO_BLOCKED_ATTR, "1");
     audioEl.preload = "none";
     audioEl.muted = true;
     audioEl.autoplay = false;
     blockedAudioSet.add(audioEl);
+
+    try {
+      audioEl.play = function guardedInstancePlay() {
+        if (prefs.blockCardAudio) return Promise.resolve();
+        const hook = savedAudioHooks.get(this);
+        if (typeof hook?.origPlay === "function") return hook.origPlay.apply(this, arguments);
+        return Promise.resolve();
+      };
+    } catch {}
+    try {
+      audioEl.load = function guardedInstanceLoad() {
+        if (prefs.blockCardAudio) return;
+        const hook = savedAudioHooks.get(this);
+        if (typeof hook?.origLoad === "function") return hook.origLoad.apply(this, arguments);
+      };
+    } catch {}
 
     try {
       Object.defineProperty(audioEl, "src", {
@@ -588,6 +765,9 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       restoreAudioElement(audioEl);
     }
     blockedAudioSet.clear();
+    for (const stubCtrl of Array.from(lazyAudioStubs)) {
+      tryCall(() => stubCtrl.resume?.());
+    }
     blockedJsAudioCount = 0;
   }
 
@@ -678,7 +858,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
               tryCall(() => th.pauseAudio?.(args[0]));
               return Promise.resolve();
             }
-            return origFn.apply(this, args);
+            return origFn.apply(this ?? th, args);
           },
         });
         savedThAudio = entry;
@@ -690,7 +870,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
               tryCall(() => th.pauseAudio?.(args[0]));
               return Promise.resolve();
             }
-            return origFn.apply(this, args);
+            return origFn.apply(this ?? th, args);
           };
           savedThAudio = entry;
         } catch {}
@@ -1513,12 +1693,17 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     if (prefs.blockCardAudio) {
       if (!st.audioPatched) {
         st.audioPatched = true;
+        const origAudioFn = typeof iwin.Audio === "function" ? iwin.Audio : null;
         const origAudioDesc = Object.getOwnPropertyDescriptor(iwin, "Audio");
         const origAcDesc = Object.getOwnPropertyDescriptor(iwin, "AudioContext");
         const origWacDesc = Object.getOwnPropertyDescriptor(iwin, "webkitAudioContext");
         const origCreateDesc = Object.getOwnPropertyDescriptor(idoc, "createElement");
         const origCreateFn = typeof idoc.createElement === "function" ? idoc.createElement.bind(idoc) : null;
-        const iHtmlProto = iwin.HTMLAudioElement?.prototype || iwin.HTMLMediaElement?.prototype;
+        const audioProto = iwin.HTMLAudioElement?.prototype;
+        const mediaProto = iwin.HTMLMediaElement?.prototype;
+        const iHtmlProto = audioProto && Object.prototype.hasOwnProperty.call(audioProto, "play")
+          ? audioProto
+          : (mediaProto || audioProto);
         const origFramePlayDesc = iHtmlProto ? Object.getOwnPropertyDescriptor(iHtmlProto, "play") : null;
 
         const bumpCount = () => { blockedJsAudioCount++; };
@@ -1526,7 +1711,11 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
           Object.defineProperty(iwin, "Audio", {
             configurable: true,
             writable: true,
-            value: createSilentHtmlAudioConstructor(bumpCount),
+            value: createSilentHtmlAudioConstructor(bumpCount, {
+              isBlocked: () => prefs.blockCardAudio,
+              getOrigCtor: () => origAudioFn,
+              registerStub: (ctrl) => lazyAudioStubs.add(ctrl),
+            }),
           });
         } catch {}
         try {
@@ -1574,8 +1763,11 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         const restoreAudioPatches = () => {
           st.audioPatched = false;
           if (origAudioDesc) try { Object.defineProperty(iwin, "Audio", origAudioDesc); } catch {}
+          else try { delete iwin.Audio; } catch {}
           if (origAcDesc) try { Object.defineProperty(iwin, "AudioContext", origAcDesc); } catch {}
+          else try { delete iwin.AudioContext; } catch {}
           if (origWacDesc) try { Object.defineProperty(iwin, "webkitAudioContext", origWacDesc); } catch {}
+          else try { delete iwin.webkitAudioContext; } catch {}
           if (origCreateDesc) try { Object.defineProperty(idoc, "createElement", origCreateDesc); } catch {}
           else try { delete idoc.createElement; } catch {}
           if (origFramePlayDesc && iHtmlProto) try { Object.defineProperty(iHtmlProto, "play", origFramePlayDesc); } catch {}
@@ -1855,6 +2047,10 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         }
       }
       restoreAllBlockedAudio();
+    } else {
+      for (const stubCtrl of Array.from(lazyAudioStubs)) {
+        tryCall(() => stubCtrl.suspend?.());
+      }
     }
     if (!prefs.freezeCardAnimations) {
       uninstallHostWaapiHook();
@@ -1973,6 +2169,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     offChatChanged = null;
     eventBus = null;
     applyCurrentPrefs();
+    lazyAudioStubs.clear();
     listeners.clear();
   }
 
