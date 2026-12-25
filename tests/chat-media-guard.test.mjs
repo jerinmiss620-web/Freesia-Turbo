@@ -1270,18 +1270,33 @@ test("freezeCardAnimations allows external resize/layout rAFs (ResizeObserver / 
   env.guard.boot();
   env.guard.setPref("freezeCardAnimations", true);
 
-  // 1) Resize queued while iframe was briefly hidden must flush once iframe becomes visible
+  // 1) Non-chained ResizeObserver rAF passes through immediately even if hidden; recursive loop inside hidden rAF pauses until visible
   let resizeRuns = 0;
-  iframeWin.requestAnimationFrame(() => { resizeRuns++; });
-  assert.equal(scheduled.size, 0);
-  iframeDoc.hidden = false;
-  for (const fn of iListeners.get("visibilitychange") || []) fn();
+  let hiddenLoopRuns = 0;
+  function hiddenLoop() {
+    hiddenLoopRuns++;
+    iframeWin.requestAnimationFrame(hiddenLoop);
+  }
+  iframeWin.requestAnimationFrame(() => {
+    resizeRuns++;
+    iframeWin.requestAnimationFrame(hiddenLoop);
+  });
   assert.equal(scheduled.size, 1);
   for (const [id, fn] of Array.from(scheduled.entries())) {
     scheduled.delete(id);
     fn(16);
   }
   assert.equal(resizeRuns, 1);
+  assert.equal(hiddenLoopRuns, 0);
+  assert.equal(scheduled.size, 0);
+  iframeDoc.hidden = false;
+  for (const fn of iListeners.get("visibilitychange") || []) fn();
+  assert.equal(scheduled.size, 1);
+  for (const [id, fn] of Array.from(scheduled.entries())) {
+    scheduled.delete(id);
+    fn(32);
+  }
+  assert.equal(hiddenLoopRuns, 1);
 
   // 2) Park a runaway rAF loop into heldQueue
   let loopRuns = 0;
@@ -1361,6 +1376,65 @@ test("patchFrameRaf never collides with pre-patch native requestAnimationFrame I
   assert.equal(resizeRan, true);
   env.guard.destroy();
 });
+
+test("patchFrameRaf rebinds seamlessly when about:blank transitions to srcdoc before load event fires", () => {
+  const env = makeEnv();
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  env.chat.appendChild(msg);
+
+  let nextId = 1;
+  const scheduled = new Map();
+  const doc0 = {
+    URL: "about:blank",
+    hidden: false,
+    documentElement: Object.assign(makeElement("html"), { contains: () => true }),
+    getAnimations: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const doc1 = {
+    URL: "about:srcdoc",
+    hidden: false,
+    documentElement: Object.assign(makeElement("html"), { contains: () => true }),
+    getAnimations: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const iframeWin = {
+    requestAnimationFrame(cb) {
+      const id = nextId++;
+      scheduled.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      scheduled.delete(id);
+    },
+  };
+  const frame = makeElement("iframe");
+  frame.contentDocument = doc0;
+  frame.contentWindow = iframeWin;
+  msg.appendChild(frame);
+
+  env.guard.boot();
+  env.guard.setPref("freezeCardAnimations", true);
+
+  // Navigate frame from initial about:blank (now detached hidden=true) to srcdoc (doc1) BEFORE onLoad fires
+  doc0.hidden = true;
+  frame.contentDocument = doc1;
+
+  let resizeRan = false;
+  iframeWin.requestAnimationFrame(() => { resizeRan = true; });
+  assert.equal(scheduled.size, 1);
+  for (const [id, fn] of Array.from(scheduled.entries())) {
+    scheduled.delete(id);
+    fn(16);
+  }
+  assert.equal(resizeRan, true);
+  assert.equal(env.guard.getUiSnapshot().stats.frozenAnimationCount, 0);
+  env.guard.destroy();
+});
+
 
 
 

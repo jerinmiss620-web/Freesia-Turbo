@@ -2,6 +2,12 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.4.64 (2026-12-26)
+
+- **彻底根治 Chrome 真机实测抓到的 `srcdoc` 骨架竞态导致开场白截断至 ~150px 的真因**：
+  - 经 Chrome 无头内核复现定位：当 `<iframe srcdoc="...">` 刚挂载时，`MutationObserver` 会先在空占位 `about:blank`（`doc0`）上挂载 `patchFrameRaf`；几毫秒后 Chromium 提交 `srcdoc` 文档（`doc1`）并复用同一个 `Window`，此时 `doc0` 变成游离文档（`doc0.hidden === true`）且其 `W0.requestAnimationFrame` 在导航切换后静默失效——导致 `load` 事件前抢先执行的 `ResizeObserver` 撑高回调要么被误判为隐藏、要么排进已废掉的 `W0` 队列再也不触发，最终 `onLoad` 清理旧状态使「已暂停」计数清零而开场白永远停在 ~154px。
+  - 现跳过挂有 `srcdoc` 的空 `about:blank` 占位期，并在 `guardedRequestAnimationFrame()` 内实时比对 `frame.contentDocument !== idoc`：一旦发现文档已切换，立即重绑至存活 `Document`/`Window` 执行并保持非链式排版回调无条件透传。
+
 ## v1.4.63 (2026-12-26)
 
 - **修复 `patchFrameRaf` 拦截 `requestAnimationFrame` 时的句柄 ID 冲突导致开场白自适应高度回调被误消的问题**：

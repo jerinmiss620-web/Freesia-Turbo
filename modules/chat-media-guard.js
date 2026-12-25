@@ -1997,7 +1997,10 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const activePromotedIds = new Map();
 
     const syncHeldCount = () => {
-      st.heldRafCount = heldQueue.size;
+      const prev = st.heldRafCount || 0;
+      const next = heldQueue.size;
+      st.heldRafCount = next;
+      if ((prev === 0) !== (next === 0)) emitChange();
     };
 
     const runOrigRaf = (cb, promotedFakeId = 0) => {
@@ -2035,7 +2038,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     };
 
     const onVisibilityRestore = () => {
-      if (!prefs.freezeCardAnimations || idoc.hidden) return;
+      const curDoc = tryCall(() => frame.contentDocument, null) || idoc;
+      if (!prefs.freezeCardAnimations || curDoc.hidden) return;
       grantInteractBurst({ isTrusted: true });
     };
 
@@ -2059,16 +2063,31 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
             burstRemaining = Math.max(burstRemaining, RAF_BURST_INITIAL);
           }
         }
-        if (!idoc.hidden) {
-          if (burstRemaining > 0) {
-            burstRemaining--;
+        // If the frame already navigated (e.g. about:blank -> srcdoc) before onLoad fired, re-bind onto the live Document/Window first.
+        const curDoc = tryCall(() => frame.contentDocument, null) || idoc;
+        if (curDoc !== idoc) {
+          st.unpatchDoc?.();
+          st.doc = null;
+          st.win = null;
+          patchFrameContext(frame, st);
+          if (typeof iwin.requestAnimationFrame === "function" && iwin.requestAnimationFrame !== wrapperFn) {
+            return iwin.requestAnimationFrame(cb);
+          }
+          const liveProtoRaf = tryCall(() => iwin.Window?.prototype?.requestAnimationFrame, null);
+          if (typeof liveProtoRaf === "function") return liveProtoRaf.call(iwin, cb);
+        }
+        const isHidden = Boolean(curDoc.hidden);
+        if (inRafDepth === 0) {
+          // Non-chained external callbacks (ResizeObserver, img.onload, font load, TH auto-height) must never be starved.
+          if (extBurstRemaining > 0 || curDoc !== idoc) {
+            if (extBurstRemaining > 0) extBurstRemaining--;
+            if (burstRemaining > 0) burstRemaining--;
             return runOrigRaf(cb);
           }
-          // Allow non-chained external callbacks (ResizeObserver, img.onload, font load, TH auto-height) even after an animation loop is parked.
-          if (inRafDepth === 0 && heldQueue.size > 0 && extBurstRemaining > 0) {
-            extBurstRemaining--;
-            return runOrigRaf(cb);
-          }
+        }
+        if (!isHidden && burstRemaining > 0) {
+          burstRemaining--;
+          return runOrigRaf(cb);
         }
         const fakeId = 1073741824 + (++heldSeq);
         heldQueue.set(fakeId, cb);
@@ -2455,12 +2474,17 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       st.unpatchAudio = null;
     }
 
-    if (prefs.freezeCardAnimations) {
+    const isPendingSrcdocPlaceholder = Boolean(
+      tryCall(() => frame.hasAttribute?.("srcdoc"), false) &&
+      tryCall(() => String(idoc.URL || ""), "") === "about:blank"
+    );
+
+    if (prefs.freezeCardAnimations && !isPendingSrcdocPlaceholder) {
       patchFrameRaf(frame, iwin, idoc, st);
       patchFrameWaapi(iwin, st);
       freezeFrameInfiniteCssRules(idoc, st);
       scanAnimationsInFrameDoc(idoc);
-    } else {
+    } else if (!prefs.freezeCardAnimations) {
       if (st.unpatchRaf) {
         st.unpatchRaf();
         st.unpatchRaf = null;
