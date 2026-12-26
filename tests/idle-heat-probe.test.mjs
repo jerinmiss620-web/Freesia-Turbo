@@ -471,5 +471,88 @@ test("createIdleHeatProbe stays cool when 20s idle only sees <=1.5/s hostOverlay
   probe.destroy();
 });
 
+test("createIdleHeatProbe stays cool on 5s when hostOverlay only emits a one-time burst, and distinguishes sustained multi-second churn and warmupMs", async () => {
+  const callbacks = new Map();
+  let nextId = 1;
+  const mutObservers = [];
+  let fakeNow = 1000;
+  const hostBody = { nodeType: 1, nodeName: "BODY", children: [] };
+  const extSpan = { nodeType: 1, nodeName: "SPAN", id: "", className: "" };
+
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    performance: { now: () => fakeNow },
+    requestAnimationFrame: (cb) => {
+      const id = nextId++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => callbacks.delete(id),
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+    MutationObserver: class {
+      constructor(cb) { this.cb = cb; mutObservers.push(this); }
+      observe(target) { this.target = target; }
+      disconnect() {}
+    },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" }),
+    document: {
+      documentElement: { nodeType: 1, nodeName: "HTML", children: [hostBody] },
+      head: { nodeType: 1, nodeName: "HEAD" },
+      body: hostBody,
+      getElementById: () => null,
+      getAnimations: () => [],
+      querySelectorAll: () => [],
+    },
+  };
+
+  // 1) 5s run with warmupMs=400: initial minimize burst + 55ms minimize frame ignored; single-second 21-mutation burst still stays cool
+  const probe = createIdleHeatProbe({ win, context: () => ({ characterId: 0, chat: [{}], characters: { 0: { name: "虞清晖", data: {} } } }) });
+  const p1 = probe.start({ durationSec: 5, warmupMs: 400 });
+  const bodyObs1 = mutObservers.at(-1);
+  // During warmup (0..400ms): panel minimize transition burst & slow frame should be ignored
+  fakeNow = 1150;
+  bodyObs1.cb(Array.from({ length: 12 }, () => ({ target: extSpan, addedNodes: [], removedNodes: [] })));
+  for (const [id, fn] of Array.from(callbacks.entries())) { callbacks.delete(id); fn(1050); }
+  fakeNow = 1220;
+  for (const [id, fn] of Array.from(callbacks.entries())) { callbacks.delete(id); fn(1220); } // 170ms gap inside warmup -> ignored
+
+  // Post-warmup: 21 hostOverlay mutations in one single second -> still a burst, NOT sustained
+  fakeNow = 1500;
+  for (const [id, fn] of Array.from(callbacks.entries())) { callbacks.delete(id); fn(1500); }
+  bodyObs1.cb(Array.from({ length: 21 }, () => ({ target: extSpan, addedNodes: [], removedNodes: [] })));
+  for (let i = 1; i <= 290; i++) {
+    fakeNow += 16.6;
+    for (const [id, fn] of Array.from(callbacks.entries())) { callbacks.delete(id); fn(fakeNow); }
+  }
+  assert.equal(probe.stop(), true);
+  const r1 = await p1;
+  assert.equal(r1.domMutations.totalRecords, 21);
+  assert.equal(r1.frames.jankFrames, 0);
+  assert.equal(r1.verdict.level, "cool");
+  assert.match(formatIdleHeatMarkdown(r1), /少量外层 UI 变动位置/);
+
+  // 2) 5s run with sustained multi-second hostOverlay churn (>=4/s across 4 distinct seconds) still flags hot
+  fakeNow = 10000;
+  const p2 = probe.start({ durationSec: 5, warmupMs: 0 });
+  const bodyObs2 = mutObservers.at(-1);
+  for (let sec = 0; sec < 4; sec++) {
+    fakeNow = 10200 + sec * 1000;
+    bodyObs2.cb(Array.from({ length: 6 }, () => ({ target: extSpan, addedNodes: [], removedNodes: [] })));
+  }
+  fakeNow = 15000;
+  assert.equal(probe.stop(), true);
+  const r2 = await p2;
+  assert.equal(r2.domMutations.totalRecords, 24);
+  assert.equal(r2.domMutations.activeHostSeconds, 4);
+  assert.equal(r2.verdict.level, "hot");
+  assert.match(formatIdleHeatMarkdown(r2), /仍在狂改 DOM/);
+
+  probe.destroy();
+});
+
 
 

@@ -248,6 +248,7 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
   );
   if (switchStatus === "ok") {
     const ms = Number(switchResult.durationMs) || 0;
+    const isRoundtrip = switchResult.kind === "roundtrip";
     let pts = 25;
     if (switchResult.kind === "panel") {
       if (ms > 1600) pts = 4;
@@ -256,33 +257,49 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
       else if (ms > 220) pts = 20;
       if ((switchResult.maxGapMs || 0) >= 250 || (switchResult.longTasks?.count || 0) >= 2) pts -= 4;
     } else if (switchEffectiveFloors >= 1500) {
-      // 1500+ 楼超大聊天（原生未虚拟化通常 ~8s+）：3.2s 内已属明显提速的优秀表现
-      if (ms > 6800) pts = 6;
-      else if (ms > 4800) pts = 12;
-      else if (ms > 3200) pts = 17;
-      else if (ms > 2000) pts = 22;
-      if ((switchResult.maxGapMs || 0) >= Math.max(1800, ms * 0.9) || (switchResult.longTasks?.count || 0) >= 3) pts -= 2;
+      if (ms > (isRoundtrip ? 9600 : 6800)) pts = 6;
+      else if (ms > (isRoundtrip ? 6800 : 4800)) pts = 12;
+      else if (ms > (isRoundtrip ? 4500 : 3200)) pts = 17;
+      else if (ms > (isRoundtrip ? 2800 : 2000)) pts = 22;
+      if (
+        (switchResult.maxGapMs || 0) >= Math.max(isRoundtrip ? 2000 : 1800, ms * 0.9) ||
+        (switchResult.longTasks?.count || 0) >= (isRoundtrip ? 4 : 3)
+      ) {
+        pts -= 2;
+      }
     } else if (switchEffectiveFloors >= 600) {
-      // 600~1499 楼大聊
-      if (ms > 5200) pts = 6;
-      else if (ms > 3600) pts = 12;
-      else if (ms > 2400) pts = 17;
-      else if (ms > 1400) pts = 22;
-      if ((switchResult.maxGapMs || 0) >= Math.max(1400, ms * 0.9) || (switchResult.longTasks?.count || 0) >= 3) pts -= 2;
+      if (ms > (isRoundtrip ? 7400 : 5200)) pts = 6;
+      else if (ms > (isRoundtrip ? 5100 : 3600)) pts = 12;
+      else if (ms > (isRoundtrip ? 3400 : 2400)) pts = 17;
+      else if (ms > (isRoundtrip ? 2000 : 1400)) pts = 22;
+      if (
+        (switchResult.maxGapMs || 0) >= Math.max(isRoundtrip ? 1600 : 1400, ms * 0.9) ||
+        (switchResult.longTasks?.count || 0) >= (isRoundtrip ? 4 : 3)
+      ) {
+        pts -= 2;
+      }
     } else if (switchEffectiveFloors >= 150) {
-      // 150~599 楼中长聊
-      if (ms > 3800) pts = 6;
-      else if (ms > 2500) pts = 11;
-      else if (ms > 1600) pts = 17;
-      else if (ms > 900) pts = 21;
-      if ((switchResult.maxGapMs || 0) >= 600 || (switchResult.longTasks?.count || 0) >= 2) pts -= 3;
+      if (ms > (isRoundtrip ? 5200 : 3800)) pts = 6;
+      else if (ms > (isRoundtrip ? 3500 : 2500)) pts = 11;
+      else if (ms > (isRoundtrip ? 2300 : 1600)) pts = 17;
+      else if (ms > (isRoundtrip ? 1300 : 900)) pts = 21;
+      if (
+        (switchResult.maxGapMs || 0) >= (isRoundtrip ? 900 : 600) ||
+        (switchResult.longTasks?.count || 0) >= (isRoundtrip ? 3 : 2)
+      ) {
+        pts -= 3;
+      }
     } else {
-      // <150 楼轻量聊天保持严格响应门槛
-      if (ms > 2500) pts = 6;
-      else if (ms > 1500) pts = 11;
-      else if (ms > 900) pts = 16;
-      else if (ms > 450) pts = 21;
-      if ((switchResult.maxGapMs || 0) >= 250 || (switchResult.longTasks?.count || 0) >= 2) pts -= 4;
+      if (ms > (isRoundtrip ? 3500 : 2500)) pts = 6;
+      else if (ms > (isRoundtrip ? 2200 : 1500)) pts = 11;
+      else if (ms > (isRoundtrip ? 1400 : 900)) pts = 16;
+      else if (ms > (isRoundtrip ? 750 : 450)) pts = 21;
+      if (
+        (switchResult.maxGapMs || 0) >= (isRoundtrip ? 350 : 250) ||
+        (switchResult.longTasks?.count || 0) >= (isRoundtrip ? 3 : 2)
+      ) {
+        pts -= 4;
+      }
     }
     switchScore = clamp(Math.round(pts), 0, 25);
   }
@@ -460,18 +477,20 @@ function diagnoseThreeBucketAttribution({
   }
 
   if (switchResult?.status === "ok") {
-    const kindName = switchResult.kind === "panel" ? "开面板" : "切聊";
+    const isPanel = switchResult.kind === "panel";
+    const isRoundtrip = switchResult.kind === "roundtrip";
+    const kindName = isPanel ? "开面板" : isRoundtrip ? "开关回合" : "切聊";
     const floors = Number(switchResult.targetFloors) || switchEffectiveFloors || 0;
-    const floorTag = switchResult.kind !== "panel" && floors > 0 ? `（目标 ${floors} 楼）` : "";
-    const slowThreshold = switchResult.kind === "panel"
+    const floorTag = !isPanel && floors > 0 ? `（目标 ${floors} 楼）` : "";
+    const splitTag =
+      isRoundtrip && Number.isFinite(switchResult.closeDurationMs) && Number.isFinite(switchResult.openDurationMs)
+        ? `（关 ${Math.round(switchResult.closeDurationMs)}ms + 开 ${Math.round(switchResult.openDurationMs)}ms）`
+        : "";
+    const slowThreshold = isPanel
       ? 900
-      : floors >= 1500
-        ? 3200
-        : floors >= 600
-          ? 2400
-          : floors >= 150
-            ? 1600
-            : 900;
+      : isRoundtrip
+        ? (floors >= 1500 ? 4500 : floors >= 600 ? 3400 : floors >= 150 ? 2300 : 1400)
+        : (floors >= 1500 ? 3200 : floors >= 600 ? 2400 : floors >= 150 ? 1600 : 900);
     const isActuallySlow =
       switchResult.durationMs > slowThreshold ||
       (typeof switchScore === "number" && switchScore < 18);
@@ -480,15 +499,15 @@ function diagnoseThreeBucketAttribution({
         ? ` · LoAF 嫌疑：${switchResult.loafScripts.map((s) => `${s.name}(${s.totalMs}ms)`).join("、")}`
         : "";
       scriptNotes.push(
-        `${kindName}响应偏慢${floorTag}（耗时 ${Math.round(switchResult.durationMs)}ms · 最高帧间隔 ${Math.round(switchResult.maxGapMs)}ms${loafStr}）。`
+        `${kindName}响应偏慢${floorTag}（耗时 ${Math.round(switchResult.durationMs)}ms${splitTag} · 最高帧间隔 ${Math.round(switchResult.maxGapMs)}ms${loafStr}）。`
       );
-      if (switchResult.kind === "chat") actions.push("可用「测一次」+「黑洞雷达」排查切聊慢监听器");
-    } else if (floors >= 600 && switchResult.kind !== "panel") {
+      if (!isPanel) actions.push("可用「测回合/测一次」+「黑洞雷达」排查切聊慢监听器");
+    } else if (floors >= 600 && !isPanel) {
       scriptNotes.push(
-        `${kindName}表现优秀${floorTag}（耗时 ${Math.round(switchResult.durationMs)}ms · 大楼层已控制在流畅区间）。`
+        `${kindName}表现优秀${floorTag}（耗时 ${Math.round(switchResult.durationMs)}ms${splitTag} · 大楼层已控制在流畅区间）。`
       );
     } else {
-      scriptNotes.push(`${kindName}响应迅速${floorTag}（${Math.round(switchResult.durationMs)}ms）。`);
+      scriptNotes.push(`${kindName}响应迅速${floorTag}（${Math.round(switchResult.durationMs)}ms${splitTag}）。`);
     }
   }
 
@@ -559,9 +578,14 @@ export function formatEnvBenchmarkMarkdown(report, { version = "" } = {}) {
       sw.status === "ok" && sw.kind !== "panel" && Number(sw.targetFloors) > 0
         ? ` → ${sw.targetFloors} 楼`
         : "";
+    const swKindLabel = sw.kind === "panel" ? "开面板" : sw.kind === "roundtrip" ? "开关回合" : "切聊";
+    const swSplitNote =
+      sw.kind === "roundtrip" && Number.isFinite(sw.closeDurationMs) && Number.isFinite(sw.openDurationMs)
+        ? `（关 ${Math.round(sw.closeDurationMs)}ms + 开 ${Math.round(sw.openDurationMs)}ms）`
+        : "";
     lines.push(
       sw.status === "ok"
-        ? `- **切聊/面板响应 (${sw.kind === "panel" ? "开面板" : "切聊"}${swFloorNote})**：耗时 **${Math.round(sw.durationMs)}ms** · 最高帧间隔 ${Math.round(sw.maxGapMs)}ms · LongTask ${sw.longTasks?.count ?? 0} 次`
+        ? `- **切聊/面板响应 (${swKindLabel}${swFloorNote})**：耗时 **${Math.round(sw.durationMs)}ms**${swSplitNote} · 最高帧间隔 ${Math.round(sw.maxGapMs)}ms · LongTask ${sw.longTasks?.count ?? 0} 次`
         : "- **切聊/面板响应**：已跳过"
     );
   }
@@ -585,7 +609,7 @@ export function createEnvBenchmark({
   getGuardPrefs = null,
   getTurboSummary = null,
   scrollDurationSec = 8,
-  switchTimeoutSec = 20,
+  switchTimeoutSec = 30,
 } = {}) {
   const doc = win?.document || null;
   let running = false;
@@ -753,6 +777,20 @@ export function createEnvBenchmark({
     });
   }
 
+  function classifyChatChangedEvent(evChatId, liveCtx) {
+    const rawId = evChatId !== undefined && evChatId !== null ? String(evChatId).trim() : "";
+    if (evChatId === "" || evChatId === null) return true;
+    const ctxId = liveCtx?.chatId !== undefined && liveCtx?.chatId !== null ? String(liveCtx.chatId).trim() : "";
+    const totalMes = Array.isArray(liveCtx?.chat) ? liveCtx.chat.length : 0;
+    const hasChar =
+      liveCtx?.characterId !== undefined && liveCtx?.characterId !== null && liveCtx?.characterId !== "";
+    const hasGroup = Boolean(liveCtx?.groupId);
+    if (!rawId && !ctxId) return true;
+    if (!rawId && !hasChar && !hasGroup && totalMes === 0) return true;
+    if (!rawId && totalMes === 0) return true;
+    return false;
+  }
+
   function measureSwitchPhase(token) {
     return new Promise((resolve) => {
       const ctx = tryCall(() => (typeof context === "function" ? context() : null), null);
@@ -761,8 +799,8 @@ export function createEnvBenchmark({
       const chatChangedEv = et.CHAT_CHANGED || "chat_id_changed";
 
       stage = "switch";
-      stageTitle = `切聊响应测试 (${switchTimeoutSec}s 内)`;
-      hintText = "请点击目标角色或聊天记录完成切换";
+      stageTitle = `开关回合响应测试 (${switchTimeoutSec}s 内)`;
+      hintText = "1/2 请点「关闭聊天」（也可直接切另一张卡）";
       elapsedSec = 0;
       stageDurationSec = switchTimeoutSec;
       emit();
@@ -770,13 +808,15 @@ export function createEnvBenchmark({
       const perfMon = createPerfMonitors(win);
       const startAt = safeNow(win);
       let actionStartAt = null;
-      let actionKind = "";
+      let measuring = false;
+      let closeRecord = null;
       let maxGapMs = 0;
       let lastTs = 0;
       let rafId = 0;
       let settled = false;
       let settleTimer = null;
-      let settleRafId = 0;
+      let settleRafId1 = 0;
+      let settleRafId2 = 0;
       let timeoutTimer = null;
       let tickTimer = null;
       let offEv = null;
@@ -785,7 +825,7 @@ export function createEnvBenchmark({
       const step = (ts) => {
         if (settled || token !== runToken) return;
         const cur = typeof ts === "number" && ts > 0 ? ts : safeNow(win);
-        if (actionStartAt !== null && lastTs > 0) {
+        if ((actionStartAt !== null || measuring) && lastTs > 0) {
           const gap = Math.max(0, cur - lastTs);
           if (gap > maxGapMs) maxGapMs = gap;
         }
@@ -794,51 +834,104 @@ export function createEnvBenchmark({
       };
       if (typeof win?.requestAnimationFrame === "function") rafId = win.requestAnimationFrame(step);
 
-      const completeAction = (kind, floorsHint = 0) => {
-        if (settled || token !== runToken) return;
-        if (actionStartAt === null) actionStartAt = safeNow(win);
-        actionKind = kind;
-        if (floorsHint > 0) landedFloors = floorsHint;
-        const finalize = () => {
-          if (settleTimer != null) { tryCall(() => win.clearTimeout(settleTimer)); settleTimer = null; }
-          if (settleRafId && typeof win?.cancelAnimationFrame === "function") {
-            tryCall(() => win.cancelAnimationFrame(settleRafId));
-            settleRafId = 0;
-          }
-          const dur = Math.max(16, safeNow(win) - actionStartAt);
-          finish("ok", dur, actionKind);
-        };
-        if (settleTimer != null) tryCall(() => win.clearTimeout(settleTimer));
-        if (settleRafId && typeof win?.cancelAnimationFrame === "function") {
-          tryCall(() => win.cancelAnimationFrame(settleRafId));
-          settleRafId = 0;
+      const clearSettleHandles = () => {
+        if (settleTimer != null) { tryCall(() => win.clearTimeout(settleTimer)); settleTimer = null; }
+        if (settleRafId1 && typeof win?.cancelAnimationFrame === "function") {
+          tryCall(() => win.cancelAnimationFrame(settleRafId1));
+          settleRafId1 = 0;
         }
-        if (typeof win?.requestAnimationFrame === "function") {
-          settleRafId = win.requestAnimationFrame(() => finalize());
+        if (settleRafId2 && typeof win?.cancelAnimationFrame === "function") {
+          tryCall(() => win.cancelAnimationFrame(settleRafId2));
+          settleRafId2 = 0;
         }
-        settleTimer = win?.setTimeout?.(() => finalize(), 48);
       };
 
-      const onHostClick = (e) => {
+      const waitTwoRafs = (onDone) => {
+        clearSettleHandles();
+        let done = false;
+        const complete = () => {
+          if (done || settled || token !== runToken) return;
+          done = true;
+          clearSettleHandles();
+          onDone();
+        };
+        if (typeof win?.requestAnimationFrame === "function") {
+          settleRafId1 = win.requestAnimationFrame(() => {
+            settleRafId1 = 0;
+            if (done || settled || token !== runToken) return;
+            settleRafId2 = win.requestAnimationFrame(() => {
+              settleRafId2 = 0;
+              complete();
+            });
+          });
+          // Safety fallback only when tab is backgrounded or rAF is throttled
+          settleTimer = win?.setTimeout?.(() => complete(), 4000);
+        } else {
+          complete();
+        }
+      };
+
+      const onTrigger = (e) => {
+        if (settled || token !== runToken || measuring) return;
+        if (e?.type === "keydown" && e.key !== "Enter") return;
         const t = e?.target;
         if (!t || tryCall(() => t.closest?.("#freesia-turbo-01-min-pill, #freesia-turbo-01-panel"), null)) return;
         actionStartAt = safeNow(win);
       };
-      doc?.addEventListener?.("pointerdown", onHostClick, true);
+      doc?.addEventListener?.("click", onTrigger, true);
+      doc?.addEventListener?.("keydown", onTrigger, true);
 
       if (es?.on) {
         const handler = (evChatId) => {
+          if (settled || token !== runToken || measuring) return;
+          const tEvent = safeNow(win);
+          const t0 =
+            actionStartAt !== null && tEvent - actionStartAt < 20000
+              ? actionStartAt
+              : tEvent;
+          actionStartAt = null;
           const liveCtx = tryCall(() => (typeof context === "function" ? context() : null), null) || ctx;
-          const isRealChat =
-            (evChatId !== undefined && evChatId !== null && String(evChatId).trim() !== "") ||
-            hasActiveChatContext(liveCtx);
-          if (!isRealChat) {
-            // Returning to welcome screen before picking the next chat: keep waiting for the target chat!
-            actionStartAt = null;
+          const isClose = classifyChatChangedEvent(evChatId, liveCtx);
+
+          if (isClose) {
+            if (closeRecord !== null) return;
+            measuring = true;
+            hintText = "正在结算关闭聊天与主页绘制…";
+            emit();
+            waitTwoRafs(() => {
+              const closeMs = Math.max(16, safeNow(win) - t0);
+              closeRecord = {
+                durationMs: Math.round(closeMs),
+                eventMs: Math.round(Math.max(0, tEvent - t0)),
+              };
+              measuring = false;
+              actionStartAt = null;
+              hintText = `2/2 已录关闭 (${closeRecord.durationMs}ms) · 请点进聊天完成回合`;
+              emit();
+            });
             return;
           }
+
+          measuring = true;
           const curFloors = Array.isArray(liveCtx?.chat) ? liveCtx.chat.length : 0;
-          completeAction("chat", curFloors);
+          if (curFloors > 0) landedFloors = curFloors;
+          hintText = closeRecord ? "正在结算开启聊天与回合绘制…" : "正在结算切聊绘制…";
+          emit();
+          waitTwoRafs(() => {
+            const openMs = Math.max(16, safeNow(win) - t0);
+            measuring = false;
+            if (closeRecord) {
+              finish("ok", closeRecord.durationMs + openMs, "roundtrip", {
+                closeDurationMs: closeRecord.durationMs,
+                openDurationMs: Math.round(openMs),
+              });
+            } else {
+              finish("ok", openMs, "chat", {
+                closeDurationMs: null,
+                openDurationMs: Math.round(openMs),
+              });
+            }
+          });
         };
         const unsub = es.on(chatChangedEv, handler);
         offEv = () => {
@@ -848,15 +941,15 @@ export function createEnvBenchmark({
         };
       }
 
-      const finish = (status, durationMs = 0, kind = "chat") => {
+      const finish = (status, durationMs = 0, kind = "roundtrip", extra = {}) => {
         if (settled) return;
         settled = true;
-        if (settleTimer != null) tryCall(() => win.clearTimeout(settleTimer));
-        if (settleRafId && typeof win?.cancelAnimationFrame === "function") tryCall(() => win.cancelAnimationFrame(settleRafId));
+        clearSettleHandles();
         if (timeoutTimer != null) tryCall(() => win.clearTimeout(timeoutTimer));
         if (tickTimer != null) tryCall(() => win.clearInterval(tickTimer));
         if (rafId && typeof win?.cancelAnimationFrame === "function") tryCall(() => win.cancelAnimationFrame(rafId));
-        doc?.removeEventListener?.("pointerdown", onHostClick, true);
+        doc?.removeEventListener?.("click", onTrigger, true);
+        doc?.removeEventListener?.("keydown", onTrigger, true);
         tryCall(() => offEv?.());
         const perf = perfMon.snapshot();
         perfMon.disconnect();
@@ -866,20 +959,22 @@ export function createEnvBenchmark({
           kind,
           targetFloors: landedFloors,
           durationMs: Math.round(durationMs),
+          closeDurationMs: extra.closeDurationMs ?? null,
+          openDurationMs: extra.openDurationMs ?? null,
           maxGapMs: Math.round(maxGapMs),
           ...perf,
         });
       };
 
-      activeSkipFn = () => finish("skipped", 0, "chat");
-      activeStopFn = () => finish("aborted", 0, "chat");
+      activeSkipFn = () => finish("skipped", 0, "roundtrip");
+      activeStopFn = () => finish("aborted", 0, "roundtrip");
 
       tickTimer = win?.setInterval?.(() => {
         if (settled || token !== runToken) return;
         elapsedSec = Math.min(switchTimeoutSec, Math.max(1, Math.round((safeNow(win) - startAt) / 1000)));
         emit();
       }, 500);
-      timeoutTimer = win?.setTimeout?.(() => finish("skipped", 0, "chat"), Math.max(3000, switchTimeoutSec * 1000));
+      timeoutTimer = win?.setTimeout?.(() => finish("skipped", 0, "roundtrip"), Math.max(3000, switchTimeoutSec * 1000));
     });
   }
 
@@ -928,7 +1023,7 @@ export function createEnvBenchmark({
           elapsedSec = p?.elapsedSec ?? elapsedSec;
           emit();
         });
-        idleReport = await idleHeatProbe.start({ durationSec: 5 });
+        idleReport = await idleHeatProbe.start({ durationSec: 5, warmupMs: 400 });
         tryCall(() => unsub?.());
         activeSkipFn = null;
       }
@@ -953,7 +1048,7 @@ export function createEnvBenchmark({
           token,
           "await_switch",
           "2/3 滚动已完成",
-          "先打开聊天管理或角色列表找到下一张卡，点前按「测切聊」"
+          "点「测开关回合」后，先点「关闭聊天」，回主页再点进聊天（也支持直切另一张卡）"
         );
         if (switchGate === "abort" || token !== runToken || !running) return null;
         if (switchGate === "go") {

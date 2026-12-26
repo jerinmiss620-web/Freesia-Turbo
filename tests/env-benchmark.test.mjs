@@ -364,28 +364,96 @@ test("createEnvBenchmark executes full 4-stage pipeline, supports skipStep, and 
   assert.equal(bench.getState().stage, "await_switch");
   assert.equal(bench.confirmStep(), true);
 
-  // In switch step: intermediate return to Welcome Screen should NOT end measurement early
+  const pumpAllRafs = (ts) => {
+    for (const [id, fn] of Array.from(callbacks.entries())) {
+      callbacks.delete(id);
+      fn(ts);
+    }
+  };
+
+  // In switch step: close chat (rAF1 -> rAF2) + open target chat (rAF1 -> rAF2) forms a roundtrip
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(bench.getState().stage, "switch");
-  ctx.characterId = undefined;
-  ctx.chat = [];
+  // Even if characterId wasn't cleared yet, empty evChatId must classify as close and NOT finish early
   eventSource.emit("chat_id_changed", "");
+  clockMs += 140;
+  pumpAllRafs(clockMs); // rAF1 for close
+  clockMs += 90;
+  pumpAllRafs(clockMs); // rAF2 for close -> total close > 200ms (proving no 48ms truncation!)
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(bench.getState().stage, "switch");
 
-  // Entering target chat finishes measurement
+  // Entering target chat finishes roundtrip measurement after two rAFs
   ctx.characterId = 0;
   ctx.chat = [{}];
   eventSource.emit("chat_id_changed", "next_chat.jsonl");
+  clockMs += 180;
+  pumpAllRafs(clockMs); // rAF1 for open
+  clockMs += 150;
+  pumpAllRafs(clockMs); // rAF2 for open
 
   const rep = await p;
   assert.ok(rep);
   assert.equal(rep.scrollResult.status, "ok");
   assert.equal(rep.switchResult.status, "ok");
-  assert.ok(rep.score.totalScore >= 90);
+  assert.equal(rep.switchResult.kind, "roundtrip");
+  assert.ok(rep.switchResult.closeDurationMs >= 200, `expected closeDurationMs >= 200, got ${rep.switchResult.closeDurationMs}`);
+  assert.ok(rep.switchResult.openDurationMs >= 300, `expected openDurationMs >= 300, got ${rep.switchResult.openDurationMs}`);
+  assert.equal(rep.switchResult.durationMs, rep.switchResult.closeDurationMs + rep.switchResult.openDurationMs);
+  assert.ok(rep.score.totalScore >= 85);
   const md = formatEnvBenchmarkMarkdown(rep, { version: "1.4.70" });
   assert.match(md, /Freesia Turbo 运行环境流畅度跑分报告/);
+  assert.match(md, /开关回合/);
   assert.match(md, /三桶视觉负载对照/);
+
+  // 181-floor roundtrip (~1985ms = 604ms close + 1381ms open) scores cleanly in 150~599 tier
+  const rt181 = computeEnvBenchmarkScore({
+    staticAudit: {
+      floorCount: 181,
+      buckets: {
+        card: { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0 },
+        theme: { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0, styleAudit: { disabledOrNeutralDecls: 0 } },
+      },
+      regexStats: { redosCount: 0 },
+      renderSettings: { helper: true, streaming: false, managed: true },
+    },
+    idleReport: {
+      durationMs: 5000,
+      frames: { avgFps: 59.8, totalFrames: 299, slowFrames: 0, jankFrames: 0, freezeFrames: 0, maxGapMs: 20 },
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      animations: { peakCssInfinite: 0, peakWaapiInfinite: 0 },
+      domMutations: { totalRecords: 0, chatRecords: 0, frameRecords: 0, hostOverlayRecords: 0 },
+      framesGrowth: { maxDeltaPx: 0 },
+      media: { peakPlayingAudio: 0, peakPlayingVideo: 0 },
+    },
+    scrollResult: {
+      status: "ok",
+      durationMs: 8000,
+      avgFps: 59.5,
+      totalFrames: 476,
+      slowFrames: 0,
+      jankFrames: 0,
+      freezeFrames: 0,
+      maxGapMs: 22,
+      scrollEvents: 50,
+      scrollDomMutations: 0,
+      scrollIframeLoads: 0,
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      loafScripts: [],
+    },
+    switchResult: {
+      status: "ok",
+      kind: "roundtrip",
+      targetFloors: 181,
+      closeDurationMs: 604,
+      openDurationMs: 1381,
+      durationMs: 1985,
+      maxGapMs: 248,
+      longTasks: { count: 0 },
+    },
+  });
+  assert.equal(rt181.dimensions.find((d) => d.key === "switch").score, 21);
+  assert.ok(rt181.totalScore >= 90);
 
   // Second run without switch records previousScore delta
   const p2 = bench.start({ includeSwitch: false });

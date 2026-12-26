@@ -610,9 +610,27 @@ function gradeVerdict(report, guardPrefs = null) {
   const freezeFrames = report.frames.freezeFrames || 0;
   const cardDomRecords = report.domMutations.chatRecords + report.domMutations.frameRecords;
   const cardDomRate = cardDomRecords / durationSec;
+  const hostDomRecords = report.domMutations.hostOverlayRecords || 0;
+  const hostDomRate = hostDomRecords / durationSec;
+  const activeHostSec = report.domMutations.activeHostSeconds;
+  const activeCardSec = report.domMutations.activeCardSeconds;
+  const sustainedThresholdSec = Math.min(3, Math.max(2, Math.ceil(durationSec * 0.4)));
+  const hostDomIsSustained =
+    typeof activeHostSec === "number"
+      ? activeHostSec >= sustainedThresholdSec || hostDomRecords >= 60
+      : hostDomRecords >= 30 || hostDomRate >= 5;
+  const isHostBurstOnly =
+    cardDomRecords === 0 &&
+    hostDomRecords > 0 &&
+    !hostDomIsSustained &&
+    hostDomRecords < 45;
 
-  if (domRate >= 4 || cardDomRate >= 1.5 || (domRate >= 2.0 && report.domMutations.totalRecords >= 20)) {
-    severityScore += domRate >= 4 ? 3 : 2;
+  if (
+    cardDomRate >= 1.5 ||
+    (cardDomRecords >= 15 && (typeof activeCardSec !== "number" || activeCardSec >= 1)) ||
+    (!isHostBurstOnly && (domRate >= 4 || (domRate >= 2.0 && report.domMutations.totalRecords >= 20)))
+  ) {
+    severityScore += cardDomRate >= 4 || (!isHostBurstOnly && domRate >= 4) ? 3 : 2;
     const animAlreadyClearedNote =
       animGuardOn && peakInfinite === 0 && report.domMutations.frameRecords > 0
         ? "（「🧊 冻结无限动画与帧循环」已开启且无限动画为 0，此处多来自状态栏等内置 setInterval 定时刷新）"
@@ -623,14 +641,15 @@ function gradeVerdict(report, guardPrefs = null) {
     if (report.domMutations.frameRecords > 0 && (!animGuardOn || peakInfinite > 0)) {
       recKeys.add("freezeCardAnimations");
     }
-  } else if (cardDomRecords >= 5 || domRate > 1.5) {
+  } else if (cardDomRecords >= 5 || (!isHostBurstOnly && domRate > 1.5)) {
     severityScore += 1;
     findings.push(
       `静置 ${durationSec.toFixed(0)} 秒检测到 ${report.domMutations.totalRecords} 次后台 DOM 变动（约 ${domRate.toFixed(1)} 次/秒，#chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · iframe ${report.domMutations.frameRecords}），多由低频定时器引起。`
     );
   } else if (report.domMutations.totalRecords >= 5) {
+    const burstNote = isHostBurstOnly ? "集中于单次 UI 状态同步脉冲" : `约 ${domRate.toFixed(1)} 次/秒`;
     findings.push(
-      `静置 ${durationSec.toFixed(0)} 秒仅检测到 ${report.domMutations.totalRecords} 次宿主外层浮窗/扩展主题微调（约 ${domRate.toFixed(1)} 次/秒，角色卡正文 #chat 与 iframe 均为 0），属正常轻量 UI 联动，不会造成持续耗电温热。`
+      `静置 ${durationSec.toFixed(0)} 秒仅检测到 ${report.domMutations.totalRecords} 次宿主外层浮窗/扩展主题微调（${burstNote}，角色卡正文 #chat 与 iframe 均为 0），属正常轻量 UI 联动，不会造成持续耗电温热。`
     );
   }
 
@@ -751,10 +770,16 @@ export function formatIdleHeatMarkdown(report, { version = "" } = {}) {
     const durSec = Math.max(1, (report.durationMs || 1000) / 1000);
     const rate = (report.domMutations.totalRecords || 0) / durSec;
     const cardN = (report.domMutations.chatRecords || 0) + (report.domMutations.frameRecords || 0);
-    const heading =
-      rate >= 2.0 || cardN >= 10
-        ? "## 🔁 静置期间仍在狂改 DOM 的位置排行"
-        : "## 🔁 静置期间少量外层 UI 变动位置（非异常空转）";
+    const activeHostSec = report.domMutations.activeHostSeconds;
+    const sustained =
+      cardN >= 10 ||
+      (rate >= 2.0 &&
+        (typeof activeHostSec !== "number"
+          ? report.domMutations.totalRecords >= 30 || rate >= 5
+          : activeHostSec >= Math.min(3, Math.max(2, Math.ceil(durSec * 0.4))) || report.domMutations.hostOverlayRecords >= 60));
+    const heading = sustained
+      ? "## 🔁 静置期间仍在狂改 DOM 的位置排行"
+      : "## 🔁 静置期间少量外层 UI 变动位置（非异常空转）";
     lines.push(heading);
     for (const t of report.domMutations.hotTargets) {
       lines.push(`- **${t.bucket}** \`${t.label}\`：${t.count} 次变更`);
@@ -892,6 +917,7 @@ export function createIdleHeatProbe({
     if (running) return Promise.resolve(lastReport);
     const durationSec = normalizeProbeDurationSec(options.durationSec ?? lastDurationSec);
     lastDurationSec = durationSec;
+    const warmupMs = Math.max(0, Math.min(1500, Number(options.warmupMs) || 0));
     const durationMs = durationSec * 1000;
     const token = ++runToken;
     running = true;
@@ -899,6 +925,8 @@ export function createIdleHeatProbe({
     const nowFn = () => (typeof win?.performance?.now === "function" ? win.performance.now() : Date.now());
     const startWall = new Date().toISOString();
     const startTs = nowFn();
+    const warmupEndTs = startTs + warmupMs;
+    const isInWarmup = () => warmupMs > 0 && nowFn() < warmupEndTs;
 
     const frameMetrics = { totalFrames: 0, slowFrames: 0, jankFrames: 0, freezeFrames: 0, maxGapMs: 0 };
     const longTaskMetrics = { supported: false, count: 0, totalDurationMs: 0, tbtMs: 0, maxDurationMs: 0 };
@@ -908,6 +936,8 @@ export function createIdleHeatProbe({
       chatRecords: 0,
       hostOverlayRecords: 0,
       frameRecords: 0,
+      activeHostSeconds: new Set(),
+      activeCardSeconds: new Set(),
       targetCounts: new Map(),
     };
 
@@ -954,14 +984,24 @@ export function createIdleHeatProbe({
 
     const observers = [];
     const recordMutationBatch = (bucket, records, labelPrefix = "") => {
+      const warmupNow = isInWarmup();
+      const secBucket = Math.floor(Math.max(0, nowFn() - (warmupMs > 0 ? warmupEndTs : startTs)) / 1000);
       for (const m of records) {
         if (bucket !== "iframe" && shouldIgnoreNode(m.target)) continue;
+        if (bucket === "hostOverlay" && warmupNow) continue;
         domStats.totalRecords++;
         const nodeCount = (m.addedNodes?.length || 0) + (m.removedNodes?.length || 0);
         domStats.totalMutatedNodes += nodeCount || 1;
-        if (bucket === "chat") domStats.chatRecords++;
-        else if (bucket === "hostOverlay") domStats.hostOverlayRecords++;
-        else domStats.frameRecords++;
+        if (bucket === "chat") {
+          domStats.chatRecords++;
+          domStats.activeCardSeconds.add(secBucket);
+        } else if (bucket === "hostOverlay") {
+          domStats.hostOverlayRecords++;
+          domStats.activeHostSeconds.add(secBucket);
+        } else {
+          domStats.frameRecords++;
+          domStats.activeCardSeconds.add(secBucket);
+        }
         const label = `${labelPrefix}${describeNodeShort(m.target)}`;
         const key = `${bucket}::${label}`;
         const prev = domStats.targetCounts.get(key) || { bucket, label, count: 0 };
@@ -1042,10 +1082,16 @@ export function createIdleHeatProbe({
 
     let rafId = 0;
     let lastRafTs = 0;
+    let warmupFramesCleared = warmupMs <= 0;
     const rafStep = (ts) => {
       if (!running || token !== runToken) return;
       const curTs = typeof ts === "number" && ts > 0 ? ts : nowFn();
-      if (lastRafTs > 0) {
+      if (isInWarmup()) {
+        lastRafTs = curTs;
+      } else if (!warmupFramesCleared) {
+        warmupFramesCleared = true;
+        lastRafTs = curTs;
+      } else if (lastRafTs > 0) {
         const gap = Math.max(0, curTs - lastRafTs);
         frameMetrics.totalFrames++;
         if (gap > frameMetrics.maxGapMs) frameMetrics.maxGapMs = gap;
@@ -1099,7 +1145,9 @@ export function createIdleHeatProbe({
           }
         }
 
-        const elapsedMs = Math.max(100, Math.round(nowFn() - startTs));
+        const nowEnd = nowFn();
+        const measureBaseTs = warmupMs > 0 && nowEnd >= warmupEndTs ? warmupEndTs : startTs;
+        const elapsedMs = Math.max(100, Math.round(nowEnd - measureBaseTs));
         const avgFps = frameMetrics.totalFrames > 0
           ? Number(((frameMetrics.totalFrames * 1000) / elapsedMs).toFixed(1))
           : 0;
@@ -1140,6 +1188,8 @@ export function createIdleHeatProbe({
             chatRecords: domStats.chatRecords,
             hostOverlayRecords: domStats.hostOverlayRecords,
             frameRecords: domStats.frameRecords,
+            activeHostSeconds: domStats.activeHostSeconds.size,
+            activeCardSeconds: domStats.activeCardSeconds.size,
             hotTargets,
           },
           framesGrowth: {
@@ -1183,9 +1233,13 @@ export function createIdleHeatProbe({
       const sampleIntervalMs = 1000;
       tickTimer = win.setInterval(() => {
         if (!running || token !== runToken) return;
-        const snap = snapshotNow();
-        mergeSnapshot(snap);
-        const elapsedSec = Math.min(durationSec, Math.max(1, Math.round((nowFn() - startTs) / 1000)));
+        if (!isInWarmup()) {
+          const snap = snapshotNow();
+          mergeSnapshot(snap);
+        }
+        const elapsedSec = isInWarmup()
+          ? 0
+          : Math.min(durationSec, Math.max(1, Math.round((nowFn() - warmupEndTs) / 1000)));
         emitProgress({
           running: true,
           elapsedSec,
@@ -1199,7 +1253,7 @@ export function createIdleHeatProbe({
         });
       }, sampleIntervalMs);
 
-      finishTimer = win.setTimeout(() => teardownAndResolve(false), durationMs);
+      finishTimer = win.setTimeout(() => teardownAndResolve(false), durationMs + warmupMs);
     });
     activePromise = p;
     return p;
