@@ -381,3 +381,88 @@ test("inspectRegexEntryRisk detects 100vh iframe stretch loops and host.parent e
   assert.equal(escapedPlayer.heavyHtml?.hasHostEscape, true);
   assert.ok(escapedPlayer.tags.includes("宿主页逃逸注入线索"));
 });
+
+test("preflight modal clamps cleanly to visualViewport bounds and uses safe flex-start + margin:auto centering", () => {
+  const vvListeners = new Map();
+  const bodyChildren = [];
+  const doc = {
+    body: {
+      appendChild(el) { bodyChildren.push(el); },
+    },
+    getElementById(id) { return bodyChildren.find((x) => x.id === id) || null; },
+    createElement() {
+      const cardStub = { style: {} };
+      const el = {
+        id: "",
+        style: {},
+        innerHTML: "",
+        remove() {
+          const i = bodyChildren.indexOf(el);
+          if (i >= 0) bodyChildren.splice(i, 1);
+        },
+        addEventListener() {},
+        querySelector(sel) {
+          return sel === "#freesia-turbo-preflight-card" ? cardStub : null;
+        },
+      };
+      return el;
+    },
+  };
+  const win = {
+    visualViewport: {
+      height: 500,
+      width: 390,
+      offsetTop: 40,
+      offsetLeft: 0,
+      addEventListener(ev, fn) { vvListeners.set(ev, fn); },
+      removeEventListener(ev, fn) { if (vvListeners.get(ev) === fn) vvListeners.delete(ev); },
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    SillyTavern: {
+      getContext: () => ({
+        characterId: 0,
+        characters: [{
+          name: "安全居中测试卡",
+          avatar: "safe_center.png",
+          data: {
+            name: "安全居中测试卡",
+            extensions: {
+              regex_scripts: [{
+                scriptName: "高危正则",
+                disabled: false,
+                promptOnly: false,
+                runOnEdit: true,
+                findRegex: "<bgm>.*?(.+?)\\s*-\\s*(.+?)<\\/bgm>",
+                replaceString: "<style>.a{backdrop-filter:blur(20px)}.b{backdrop-filter:blur(10px)}.c{backdrop-filter:blur(8px)}</style><canvas></canvas><script>function loop(){requestAnimationFrame(loop);ctx.clearRect(0,0,10,10);}loop();</script>".padEnd(16000, " "),
+              }],
+            },
+          },
+        }],
+      }),
+    },
+  };
+
+  const ctrl = createCharacterPreflightController({ win, doc });
+  ctrl.scanCurrentCharacter({ showPopup: true });
+  const modal = doc.getElementById("freesia-turbo-preflight-modal");
+  assert.ok(modal);
+  assert.match(modal.style.cssText, /align-items:flex-start !important/);
+  assert.match(modal.style.cssText, /overflow-y:auto !important/);
+  assert.match(modal.style.cssText, /top:40px !important/);
+  assert.match(modal.style.cssText, /height:500px !important/);
+  assert.match(modal.innerHTML, /max-height:464px/);
+  assert.match(modal.innerHTML, /margin:auto !important/);
+  assert.match(modal.innerHTML, /flex:1 1 auto;min-height:0/);
+
+  win.visualViewport.height = 760;
+  win.visualViewport.offsetTop = 0;
+  vvListeners.get("resize")?.();
+  assert.match(modal.style.cssText, /top:0px !important/);
+  assert.match(modal.style.cssText, /height:760px !important/);
+  assert.equal(modal.querySelector("#freesia-turbo-preflight-card").style.maxHeight, "724px");
+
+  ctrl.destroy();
+  assert.equal(vvListeners.size, 0);
+});
+

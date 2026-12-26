@@ -18,6 +18,7 @@ const SELF_UI_SELECTORS = [
   "#freesia_turbo_drawer",
   "#ft-update-modal-backdrop",
   "#ft-charpf-modal-backdrop",
+  "#freesia-turbo-preflight-modal",
 ];
 
 function tryCall(fn, fallback = null) {
@@ -49,7 +50,8 @@ function defaultShouldIgnoreNode(node) {
     id === "freesia-turbo-01-style" ||
     id === "freesia_turbo_drawer" ||
     id === "ft-update-modal-backdrop" ||
-    id === "ft-charpf-modal-backdrop"
+    id === "ft-charpf-modal-backdrop" ||
+    id === "freesia-turbo-preflight-modal"
   ) {
     return true;
   }
@@ -363,7 +365,7 @@ function summarizeCharacterContext(ctx) {
   };
 }
 
-function gradeVerdict(report) {
+function gradeVerdict(report, guardPrefs = null) {
   const findings = [];
   const recKeys = new Set();
   const durationSec = Math.max(1, report.durationMs / 1000);
@@ -376,6 +378,7 @@ function gradeVerdict(report) {
   const maxGrowth = report.framesGrowth.maxDeltaPx;
   const playingCount = report.media.peakPlayingAudio + report.media.peakPlayingVideo;
   const bfRatio = report.compositor.peakBackdropViewportRatio;
+  const animGuardOn = Boolean(guardPrefs?.freezeCardAnimations);
 
   let severityScore = 0;
 
@@ -403,10 +406,16 @@ function gradeVerdict(report) {
 
   if (domRate >= 1.5 || report.domMutations.totalRecords >= 20) {
     severityScore += domRate >= 4 ? 3 : 2;
+    const animAlreadyClearedNote =
+      animGuardOn && peakInfinite === 0 && report.domMutations.frameRecords > 0
+        ? "（「🧊 冻结无限动画与帧循环」已开启且无限动画为 0，此处多来自状态栏等内置 setInterval 定时刷新）"
+        : "";
     findings.push(
-      `未操作情况下，${durationSec.toFixed(0)} 秒内发生 ${report.domMutations.totalRecords} 次 DOM 改动（约 ${domRate.toFixed(1)} 次/秒，宿主页 #chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · iframe ${report.domMutations.frameRecords}），说明后台定时器或循环在反复重绘。`
+      `未操作情况下，${durationSec.toFixed(0)} 秒内发生 ${report.domMutations.totalRecords} 次 DOM 改动（约 ${domRate.toFixed(1)} 次/秒，宿主页 #chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · iframe ${report.domMutations.frameRecords}），说明后台定时器或循环在反复重绘。${animAlreadyClearedNote}`
     );
-    if (report.domMutations.frameRecords > 0) recKeys.add("freezeCardAnimations");
+    if (report.domMutations.frameRecords > 0 && (!animGuardOn || peakInfinite > 0)) {
+      recKeys.add("freezeCardAnimations");
+    }
   } else if (report.domMutations.totalRecords >= 5) {
     severityScore += 1;
     findings.push(
@@ -557,6 +566,7 @@ export function createIdleHeatProbe({
   win = typeof window !== "undefined" ? window : globalThis,
   context,
   shouldIgnoreNode = defaultShouldIgnoreNode,
+  getGuardPrefs = null,
 } = {}) {
   const doc = win?.document || null;
   let running = false;
@@ -919,7 +929,8 @@ export function createIdleHeatProbe({
           },
           characterContext,
         };
-        report.verdict = gradeVerdict(report);
+        const activeGuardPrefs = tryCall(() => (typeof getGuardPrefs === "function" ? getGuardPrefs() : null), null);
+        report.verdict = gradeVerdict(report, activeGuardPrefs);
         lastReport = report;
         emitProgress({
           running: false,

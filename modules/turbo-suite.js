@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.65)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.66)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -232,7 +232,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.65";
+  const VERSION = "1.4.66";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -1464,7 +1464,11 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
 
   const blackholeRadar = createBlackholeRadar({ regexShield });
   const scriptButler = createScriptButler({ win: WIN, blackholeRadar });
-  const idleHeatProbe = createIdleHeatProbe({ win: WIN, context: getSTContext });
+  const idleHeatProbe = createIdleHeatProbe({
+    win: WIN,
+    context: getSTContext,
+    getGuardPrefs: () => chatMediaGuard?.prefs || null,
+  });
   let idleHeatDurationSec = 10;
   let idleHeatLiveProgress = null;
 

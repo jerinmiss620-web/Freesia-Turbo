@@ -35,6 +35,7 @@ const ST_NATIVE_ROOT_IDS = new Set([
   "freesia_turbo_drawer",
   "ft-update-modal-backdrop",
   "ft-charpf-modal-backdrop",
+  "freesia-turbo-preflight-modal",
 ]);
 
 function tryCall(fn, fallback = null) {
@@ -474,7 +475,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
     if (prefs.reduceCardEffects) {
       rules.push(
-        `#chat .mes_text,#chat .mes_text *,#chat .mes_text *::before,#chat .mes_text *::after,[${OVERLAY_GUARD_ATTR}],[${OVERLAY_GUARD_ATTR}] *,[${OVERLAY_GUARD_ATTR}] *::before,[${OVERLAY_GUARD_ATTR}] *::after,html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel):not(#freesia_turbo_drawer):not(#ft-update-modal-backdrop):not(#ft-charpf-modal-backdrop),html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel):not(#freesia_turbo_drawer):not(#ft-update-modal-backdrop):not(#ft-charpf-modal-backdrop) *{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}`
+        `#chat .mes_text,#chat .mes_text *,#chat .mes_text *::before,#chat .mes_text *::after,[${OVERLAY_GUARD_ATTR}],[${OVERLAY_GUARD_ATTR}] *,[${OVERLAY_GUARD_ATTR}] *::before,[${OVERLAY_GUARD_ATTR}] *::after,html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel):not(#freesia_turbo_drawer):not(#ft-update-modal-backdrop):not(#ft-charpf-modal-backdrop):not(#freesia-turbo-preflight-modal),html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel):not(#freesia_turbo_drawer):not(#ft-update-modal-backdrop):not(#ft-charpf-modal-backdrop):not(#freesia-turbo-preflight-modal) *{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}`
       );
     }
     if (rules.length === 0) {

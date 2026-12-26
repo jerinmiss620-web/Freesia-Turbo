@@ -2,6 +2,13 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.4.66 (2026-12-26)
+
+- **修复手机端/TT 打开角色卡时「角色卡静态体检」弹窗（及原地更新弹窗）在屏幕上方被截断、看不全的问题**：
+  - 根因是居中弹层使用 `align-items: center` 且缺少动态视口高度约束与外层滚动兜底，当手机浏览器 `100vh` 与实际 `visualViewport` 不一致或内容较高时，居中计算会把弹窗顶部标题栏挤出屏幕外。
+  - 现为 `#freesia-turbo-preflight-modal` 动态绑定 `visualViewport` 尺寸与安全区外边距，改用 `align-items: flex-start + overflow-y: auto` 配合卡片 `margin: auto` 安全居中与头部/底部固定 (`flex: 0 0 auto`)、正文独立滚动 (`flex: 1 1 auto; min-height: 0`)；并同步修复更新弹窗 `#ft-update-modal-backdrop`、`#ft-update-modal-card` 及旧版 WebView 实色背景兼容。
+- **优化静置热负载报告提示**：当「🧊 冻结无限动画与帧循环」已开启且无限动画为 `0`、仅剩卡片内置 `setInterval` 定时刷新造成 `iframe` DOM 改动时，不再重复建议“开启冻结动画”，而是明确指出是卡片内状态栏等 `setInterval` 定时器引起。
+
 ## v1.4.65 (2026-12-26)
 
 - **彻底封堵「🫥 降级卡片毛玻璃与重阴影」在同源卡片 `iframe` / 大阴影 / 滤镜中的漏网问题**：

@@ -559,7 +559,13 @@ export function createCharacterPreflightController({
     }
   }
 
+  let modalViewportCleanup = null;
+
   function closePopup() {
+    if (modalViewportCleanup) {
+      try { modalViewportCleanup(); } catch (_) {}
+      modalViewportCleanup = null;
+    }
     try { DOC.getElementById?.(MODAL_ID)?.remove(); } catch (_) {}
   }
 
@@ -569,25 +575,54 @@ export function createCharacterPreflightController({
 
     const overlay = DOC.createElement("div");
     overlay.id = MODAL_ID;
-    overlay.style.cssText = [
-      "position:fixed", "inset:0", "z-index:10080",
-      "background:rgba(0,0,0,0.52)",
-      "display:flex", "align-items:center", "justify-content:center",
-      "padding:14px", "box-sizing:border-box",
-    ].join(";");
+    const readViewportBox = () => {
+      const vv = WIN.visualViewport;
+      const h = Number(vv?.height) || Number(WIN.innerHeight) || Number(DOC.documentElement?.clientHeight) || 0;
+      const w = Number(vv?.width) || Number(WIN.innerWidth) || Number(DOC.documentElement?.clientWidth) || 0;
+      const top = Number(vv?.offsetTop) || 0;
+      const left = Number(vv?.offsetLeft) || 0;
+      return { h, w, top, left };
+    };
+    const applyOverlayBounds = (cardEl) => {
+      const vp = readViewportBox();
+      const topCss = vp.h > 0 ? `${Math.round(vp.top)}px` : "0";
+      const leftCss = vp.w > 0 ? `${Math.round(vp.left)}px` : "0";
+      const heightCss = vp.h > 0 ? `${Math.round(vp.h)}px` : "100dvh";
+      const widthCss = vp.w > 0 ? `${Math.round(vp.w)}px` : "100%";
+      overlay.style.cssText = [
+        "position:fixed !important",
+        `top:${topCss} !important`, `left:${leftCss} !important`, `width:${widthCss} !important`, `height:${heightCss} !important`,
+        "max-height:100dvh !important", "margin:0 !important", "z-index:10080 !important",
+        "background:rgba(0,0,0,0.52) !important",
+        "display:flex !important", "align-items:flex-start !important", "justify-content:center !important",
+        "overflow-y:auto !important",
+        "padding:max(14px, env(safe-area-inset-top, 14px)) 14px max(14px, env(safe-area-inset-bottom, 14px)) !important",
+        "box-sizing:border-box !important",
+      ].join(";");
+      if (cardEl) {
+        cardEl.style.maxHeight = vp.h > 0
+          ? `${Math.max(240, Math.round(vp.h) - 36)}px`
+          : "min(82dvh,82vh,640px)";
+      }
+    };
+    applyOverlayBounds(null);
 
     const nativeTT = isTT(WIN) || managedChat(WIN);
     const needVList = !nativeTT && !getVListEnabled() && report.regexRisks.some((r) => r.heavyHtml);
     const needRegexShield = !nativeTT && !getRegexShieldEnabled() && report.regexRisks.some((r) => r.redos);
     const highBadge = "角色卡静态体检";
+    const initVp = readViewportBox();
+    const initCardMaxH = initVp.h > 0
+      ? `${Math.max(240, Math.round(initVp.h) - 36)}px`
+      : "min(82dvh,82vh,640px)";
 
     overlay.innerHTML = `
-      <div style="width:min(520px,100%);max-height:85vh;display:flex;flex-direction:column;border-radius:14px;border:1px solid var(--SmartThemeQuoteColor,#4a76a8);background:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);color:var(--SmartThemeBodyColor,#f4f4f5);box-shadow:0 12px 36px rgba(0,0,0,.48);font-family:var(--mainFontFamily,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);font-size:13px;line-height:1.5;overflow:hidden;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 14px;border-bottom:1px solid rgba(127,127,127,.22);font-weight:700;">
+      <div id="freesia-turbo-preflight-card" style="width:min(520px,100%) !important;max-height:${initCardMaxH};min-height:0 !important;margin:auto !important;flex:0 1 auto !important;display:flex !important;flex-direction:column !important;border-radius:14px;border:1px solid var(--SmartThemeQuoteColor,#4a76a8);background:var(--SmartThemeBlurTintColor,#25252b);background:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);color:var(--SmartThemeBodyColor,#f4f4f5);box-shadow:0 12px 36px rgba(0,0,0,.48);font-family:var(--mainFontFamily,-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif);font-size:13px;line-height:1.5;overflow:hidden !important;box-sizing:border-box !important;">
+        <div style="flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 14px;border-bottom:1px solid rgba(127,127,127,.22);font-weight:700;">
           <span>🔎 ${escHtml(highBadge)} · 「${escHtml(report.charName)}」</span>
           <button type="button" class="ft-pf-close" style="background:none;border:0;color:inherit;cursor:pointer;font-size:16px;line-height:1;padding:2px 6px;" title="关闭">✕</button>
         </div>
-        <div style="padding:12px 14px;overflow-y:auto;display:flex;flex-direction:column;gap:9px;">
+        <div style="flex:1 1 auto;min-height:0;padding:12px 14px;overflow-y:auto;-webkit-overflow-scrolling:touch;display:flex;flex-direction:column;gap:9px;">
           <div style="font-size:12.5px;opacity:.92;">
             <b>本次体检未熔断或停用任何正则。</b> 加速侠正则盾${getRegexShieldEnabled() ? "已开启" : "已关闭"}。<br>卡内有 ${report.stats.regexTotal} 条正则、${report.stats.scriptTotal} 个脚本。下方颜色表示代码排查优先级，实际运行情况请用「测下一次生成」查看。
           </div>
@@ -607,15 +642,28 @@ export function createCharacterPreflightController({
             </div>
           ` : ""}
         </div>
-        <div style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px;border-top:1px solid rgba(127,127,127,.22);">
-          ${needVList && typeof setVListEnabled === "function" ? `<button type="button" class="ft-pf-vlist" style="flex:1;min-width:140px;padding:7px 10px;border-radius:9px;border:0;cursor:pointer;font-weight:600;background:var(--SmartThemeQuoteColor,#4a76a8);color:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);">🧬 一键开启 DOM 虚拟化</button>` : ""}
-          ${needRegexShield && typeof setRegexShieldEnabled === "function" ? `<button type="button" class="ft-pf-regex" style="flex:1;min-width:140px;padding:7px 10px;border-radius:9px;border:0;cursor:pointer;font-weight:600;background:var(--SmartThemeQuoteColor,#4a76a8);color:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);">🛡️ 开启正则防卡死盾</button>` : ""}
+        <div style="flex:0 0 auto;display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px;border-top:1px solid rgba(127,127,127,.22);">
+          ${needVList && typeof setVListEnabled === "function" ? `<button type="button" class="ft-pf-vlist" style="flex:1;min-width:140px;padding:7px 10px;border-radius:9px;border:0;cursor:pointer;font-weight:600;background:var(--SmartThemeQuoteColor,#4a76a8);color:var(--SmartThemeBlurTintColor,#25252b);color:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);">🧬 一键开启 DOM 虚拟化</button>` : ""}
+          ${needRegexShield && typeof setRegexShieldEnabled === "function" ? `<button type="button" class="ft-pf-regex" style="flex:1;min-width:140px;padding:7px 10px;border-radius:9px;border:0;cursor:pointer;font-weight:600;background:var(--SmartThemeQuoteColor,#4a76a8);color:var(--SmartThemeBlurTintColor,#25252b);color:rgb(from var(--SmartThemeBlurTintColor,#25252b) r g b / 1);">🛡️ 开启正则防卡死盾</button>` : ""}
           ${typeof onOpenRadar === "function" ? `<button type="button" class="ft-pf-radar" style="padding:7px 10px;border-radius:9px;border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;cursor:pointer;font-size:12px;">🔍 打开黑洞雷达</button>` : ""}
           <button type="button" class="ft-pf-dismiss" style="padding:7px 10px;border-radius:9px;border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;cursor:pointer;font-size:12px;">本卡本次不再提醒</button>
           <button type="button" class="ft-pf-ok" style="padding:7px 12px;border-radius:9px;border:1px solid rgba(127,127,127,.35);background:rgba(127,127,127,.22);color:inherit;cursor:pointer;font-weight:600;font-size:12px;">知道了</button>
         </div>
       </div>
     `;
+
+    const cardEl = overlay.querySelector?.("#freesia-turbo-preflight-card") || null;
+    const onVpSync = () => applyOverlayBounds(cardEl);
+    if (typeof WIN.addEventListener === "function") {
+      WIN.addEventListener("resize", onVpSync);
+      WIN.visualViewport?.addEventListener?.("resize", onVpSync);
+      WIN.visualViewport?.addEventListener?.("scroll", onVpSync);
+      modalViewportCleanup = () => {
+        WIN.removeEventListener("resize", onVpSync);
+        WIN.visualViewport?.removeEventListener?.("resize", onVpSync);
+        WIN.visualViewport?.removeEventListener?.("scroll", onVpSync);
+      };
+    }
 
     overlay.addEventListener("click", (e) => {
       if (e.target === overlay) closePopup();

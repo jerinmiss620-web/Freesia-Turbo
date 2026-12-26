@@ -343,3 +343,64 @@ test("idle-heat-probe detects open ShadowDOM audio, infinite animations, blur, a
   probe.destroy();
 });
 
+test("createIdleHeatProbe omits freezeCardAnimations recommendation when guard is already active and infinite anims are zero", async () => {
+  const mutObservers = [];
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    performance: { now: () => 100 },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 2,
+    clearTimeout: () => {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    MutationObserver: class {
+      constructor(cb) { this.cb = cb; mutObservers.push(this); }
+      observe(target) { this.target = target; }
+      disconnect() {}
+    },
+  };
+  const iframeSpan = { nodeType: 1, nodeName: "SPAN", id: "world-desc-text", className: "" };
+  const iframeDoc = {
+    URL: "about:srcdoc",
+    documentElement: {},
+    getAnimations: () => [],
+    querySelectorAll: () => [],
+  };
+  const iframeEl = {
+    nodeType: 1,
+    nodeName: "IFRAME",
+    contentDocument: iframeDoc,
+    contentWindow: win,
+    getBoundingClientRect: () => ({ height: 300 }),
+  };
+  win.document = {
+    getElementById: (id) => (id === "chat" ? { nodeType: 1, id: "chat" } : null),
+    documentElement: { children: [] },
+    body: { children: [] },
+    getAnimations: () => [],
+    querySelectorAll: (sel) => (sel === "#chat iframe" ? [iframeEl] : []),
+  };
+
+  const probe = createIdleHeatProbe({
+    win,
+    context: () => ({ characterId: 0, chat: [{}], characters: { 0: { name: "世事一场大梦", data: {} } } }),
+    getGuardPrefs: () => ({ freezeCardAnimations: true, reduceCardEffects: true }),
+  });
+  const promise = probe.start({ durationSec: 5 });
+
+  const iframeObs = mutObservers.find((o) => o.target === iframeDoc.documentElement);
+  assert.ok(iframeObs);
+  const muts = Array.from({ length: 30 }, () => ({ target: iframeSpan, addedNodes: [], removedNodes: [] }));
+  iframeObs.cb(muts);
+
+  assert.equal(probe.stop(), true);
+  const report = await promise;
+  assert.equal(report.domMutations.frameRecords, 30);
+  assert.equal(report.verdict.recommendations.some((r) => r.key === "freezeCardAnimations"), false);
+  assert.ok(report.verdict.findings.some((f) => f.includes("setInterval")));
+  probe.destroy();
+});
+
+
