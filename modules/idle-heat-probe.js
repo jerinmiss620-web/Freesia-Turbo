@@ -404,7 +404,14 @@ function gradeVerdict(report, guardPrefs = null) {
     if (report.compositor.peakCanvasCount >= 1) recKeys.add("freezeCardAnimations");
   }
 
-  if (domRate >= 1.5 || report.domMutations.totalRecords >= 20) {
+  const totalFrames = report.frames.totalFrames || 0;
+  const slowFrameRatio = totalFrames > 0 ? slowFrames / totalFrames : 0;
+  const jankFrameRatio = totalFrames > 0 ? jankFrames / totalFrames : 0;
+  const freezeFrames = report.frames.freezeFrames || 0;
+  const cardDomRecords = report.domMutations.chatRecords + report.domMutations.frameRecords;
+  const cardDomRate = cardDomRecords / durationSec;
+
+  if (domRate >= 4 || cardDomRate >= 1.5 || (domRate >= 2.0 && report.domMutations.totalRecords >= 20)) {
     severityScore += domRate >= 4 ? 3 : 2;
     const animAlreadyClearedNote =
       animGuardOn && peakInfinite === 0 && report.domMutations.frameRecords > 0
@@ -416,10 +423,14 @@ function gradeVerdict(report, guardPrefs = null) {
     if (report.domMutations.frameRecords > 0 && (!animGuardOn || peakInfinite > 0)) {
       recKeys.add("freezeCardAnimations");
     }
-  } else if (report.domMutations.totalRecords >= 5) {
+  } else if (cardDomRecords >= 5 || domRate > 1.5) {
     severityScore += 1;
     findings.push(
-      `静置 ${durationSec.toFixed(0)} 秒检测到 ${report.domMutations.totalRecords} 次后台 DOM 变动（约 ${domRate.toFixed(1)} 次/秒），多由间隔定时器引起。`
+      `静置 ${durationSec.toFixed(0)} 秒检测到 ${report.domMutations.totalRecords} 次后台 DOM 变动（约 ${domRate.toFixed(1)} 次/秒，#chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · iframe ${report.domMutations.frameRecords}），多由低频定时器引起。`
+    );
+  } else if (report.domMutations.totalRecords >= 5) {
+    findings.push(
+      `静置 ${durationSec.toFixed(0)} 秒仅检测到 ${report.domMutations.totalRecords} 次宿主外层浮窗/扩展主题微调（约 ${domRate.toFixed(1)} 次/秒，角色卡正文 #chat 与 iframe 均为 0），属正常轻量 UI 联动，不会造成持续耗电温热。`
     );
   }
 
@@ -437,12 +448,18 @@ function gradeVerdict(report, guardPrefs = null) {
     recKeys.add("blockCardAudio");
   }
 
-  if (longTaskCount >= 3 || tbtMs >= 250 || jankFrames >= 4) {
+  if (longTaskCount >= 3 || tbtMs >= 250 || jankFrames >= 4 || freezeFrames >= 2) {
     severityScore += 3;
     findings.push(
       `主线程明显卡顿：检测到 ${longTaskCount} 次 >50ms 长任务（阻塞 ${Math.round(tbtMs)}ms，最长 ${Math.round(report.longTasks.maxDurationMs)}ms）、掉帧 ${jankFrames} 次 / 慢帧 ${slowFrames} 次（最高帧间隔 ${Math.round(report.frames.maxGapMs)}ms）。`
     );
-  } else if (longTaskCount > 0 || slowFrames >= 6) {
+  } else if (
+    longTaskCount > 0 ||
+    freezeFrames >= 1 ||
+    (totalFrames < 100 && (slowFrames >= 6 || jankFrames >= 1)) ||
+    (jankFrames >= 3 && jankFrameRatio >= 0.004) ||
+    (slowFrames >= 6 && slowFrameRatio >= 0.05)
+  ) {
     severityScore += 1;
     findings.push(
       `存在轻度卡顿波动：长任务 ${longTaskCount} 次、慢帧 ${slowFrames} 次（最高帧间隔 ${Math.round(report.frames.maxGapMs)}ms）。`
@@ -531,7 +548,14 @@ export function formatIdleHeatMarkdown(report, { version = "" } = {}) {
   }
 
   if (report.domMutations.hotTargets?.length) {
-    lines.push("## 🔁 静置期间仍在狂改 DOM 的位置排行");
+    const durSec = Math.max(1, (report.durationMs || 1000) / 1000);
+    const rate = (report.domMutations.totalRecords || 0) / durSec;
+    const cardN = (report.domMutations.chatRecords || 0) + (report.domMutations.frameRecords || 0);
+    const heading =
+      rate >= 2.0 || cardN >= 10
+        ? "## 🔁 静置期间仍在狂改 DOM 的位置排行"
+        : "## 🔁 静置期间少量外层 UI 变动位置（非异常空转）";
+    lines.push(heading);
     for (const t of report.domMutations.hotTargets) {
       lines.push(`- **${t.bucket}** \`${t.label}\`：${t.count} 次变更`);
     }

@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.67)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.68)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -232,7 +232,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.67";
+  const VERSION = "1.4.68";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -14804,10 +14804,16 @@ button.lt-btn.danger {
         })
         .join("");
 
+      const domDurSec = Math.max(1, (rep.durationMs || 1000) / 1000);
+      const domTag =
+        (rep.domMutations.totalRecords || 0) / domDurSec >= 2.0 ||
+        (rep.domMutations.chatRecords || 0) + (rep.domMutations.frameRecords || 0) >= 10
+          ? "[DOM狂改]"
+          : "[轻量UI变动]";
       const samplesHtml = [
         ...(rep.animations.samples || []).slice(0, 4).map((s) => `<li>[动画] <b>${esc(s.where)}</b> <code>${esc(s.target)}</code> → ${esc(s.name)}</li>`),
         ...(rep.compositor.samples || []).slice(0, 3).map((s) => `<li>[毛玻璃] <b>${esc(s.where)}</b> <code>${esc(s.target)}</code> → 面积 ${s.areaPx}px²</li>`),
-        ...(rep.domMutations.hotTargets || []).slice(0, 3).map((t) => `<li>[DOM狂改] <b>${esc(t.bucket)}</b> <code>${esc(t.label)}</code> → ${t.count} 次</li>`),
+        ...(rep.domMutations.hotTargets || []).slice(0, 3).map((t) => `<li>${domTag} <b>${esc(t.bucket)}</b> <code>${esc(t.label)}</code> → ${t.count} 次</li>`),
       ].join("");
 
       resultEl.innerHTML = `

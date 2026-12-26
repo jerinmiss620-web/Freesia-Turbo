@@ -403,4 +403,73 @@ test("createIdleHeatProbe omits freezeCardAnimations recommendation when guard i
   probe.destroy();
 });
 
+test("createIdleHeatProbe stays cool when 20s idle only sees <=1.5/s hostOverlay theme syncs and <5% mobile VSync jitter", async () => {
+  const callbacks = new Map();
+  let nextId = 1;
+  const mutObservers = [];
+  let fakeNow = 1000;
+  const hostBody = { nodeType: 1, nodeName: "BODY", children: [] };
+  const extSpan = { nodeType: 1, nodeName: "SPAN", id: "", className: "" };
+
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    performance: { now: () => fakeNow },
+    requestAnimationFrame: (cb) => {
+      const id = nextId++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => callbacks.delete(id),
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+    MutationObserver: class {
+      constructor(cb) { this.cb = cb; mutObservers.push(this); }
+      observe(target) { this.target = target; }
+      disconnect() {}
+    },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" }),
+    document: {
+      documentElement: { nodeType: 1, nodeName: "HTML", children: [hostBody] },
+      head: { nodeType: 1, nodeName: "HEAD" },
+      body: hostBody,
+      getElementById: () => null,
+      getAnimations: () => [],
+      querySelectorAll: () => [],
+    },
+  };
+
+  const probe = createIdleHeatProbe({ win, context: () => ({ characterId: 0, chat: [{}], characters: { 0: { name: "朴清野", data: {} } } }) });
+  const promise = probe.start({ durationSec: 20 });
+
+  // Simulate 1200 frames over 20s with 20 mild slow frames (1.67% < 5%) and 1 jank frame (65ms)
+  let ts = 100;
+  for (let i = 0; i < 1200; i++) {
+    const gap = i === 500 ? 65 : (i % 60 === 0 ? 24 : 16.6);
+    ts += gap;
+    fakeNow += gap;
+    for (const [id, fn] of Array.from(callbacks.entries())) {
+      callbacks.delete(id);
+      fn(ts);
+    }
+  }
+
+  // Simulate 25 low-frequency hostOverlay theme/UI mutations over 20s (1.25/s), #chat 0, iframe 0
+  const bodyObs = mutObservers.find((o) => o.target === hostBody);
+  assert.ok(bodyObs);
+  bodyObs.cb(Array.from({ length: 25 }, () => ({ target: extSpan, addedNodes: [], removedNodes: [] })));
+
+  assert.equal(probe.stop(), true);
+  const report = await promise;
+  assert.equal(report.verdict.level, "cool");
+  assert.match(report.verdict.label, /凉爽极低/);
+  const md = formatIdleHeatMarkdown(report, { version: "1.4.68" });
+  assert.match(md, /少量外层 UI 变动位置/);
+  assert.doesNotMatch(md, /仍在狂改 DOM/);
+  probe.destroy();
+});
+
+
 
