@@ -124,7 +124,7 @@ function createPerfMonitors(win) {
   };
 }
 
-export function collectStaticEnvironmentAudit(win, ctx, { guardPrefs = null, turboSummary = null } = {}) {
+export function collectStaticEnvironmentAudit(win, ctx, { guardPrefs = null, turboSummary = null, turboVList = null } = {}) {
   const doc = win?.document || null;
   const buckets = scanCompositorBuckets(win, doc);
   const stSettings = renderSettings(win, ctx);
@@ -163,6 +163,7 @@ export function collectStaticEnvironmentAudit(win, ctx, { guardPrefs = null, tur
     renderSettings: stSettings,
     guardPrefs: guardPrefs ? { ...guardPrefs } : null,
     turboSummary: turboSummary || null,
+    turboVList: turboVList ? { ...turboVList } : null,
     buckets,
     regexStats: {
       enabledTotal: totalEnabledRegex,
@@ -308,11 +309,12 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
   let panelStatus = panelResult?.status || (panelResult === undefined || panelResult === null ? "omitted" : "skipped");
   if (panelStatus === "ok") {
     const ms = Number(panelResult.durationMs) || 0;
+    const hasProfileHop = Number.isFinite(panelResult.charProfileMs);
     let pts = 20;
-    if (ms > 3200) pts = 4;
-    else if (ms > 1900) pts = 8;
-    else if (ms > 1100) pts = 13;
-    else if (ms > 550) pts = 17;
+    if (ms > (hasProfileHop ? 4000 : 3200)) pts = 4;
+    else if (ms > (hasProfileHop ? 2500 : 1900)) pts = 8;
+    else if (ms > (hasProfileHop ? 1500 : 1100)) pts = 13;
+    else if (ms > (hasProfileHop ? 800 : 550)) pts = 17;
     if ((panelResult.maxGapMs || 0) >= 350 || (panelResult.longTasks?.count || 0) >= 2) pts -= 2;
     panelScore = clamp(Math.round(pts), 0, 20);
   }
@@ -462,7 +464,11 @@ function diagnoseThreeBucketAttribution({
     const jank = (scrollResult.jankFrames || 0) + (scrollResult.freezeFrames || 0);
     const hasLoaf = (scrollResult.loafScripts?.length || 0) > 0;
     const ltCount = scrollResult.longTasks?.count || 0;
-    const domBurst = (scrollResult.scrollIframeLoads || 0) > 0 || (scrollResult.scrollDomMutations || 0) >= 20;
+    const iframeLoads = scrollResult.scrollIframeLoads || 0;
+    const scrollDom = scrollResult.scrollDomMutations || 0;
+    const isVirtualized = Boolean(staticAudit?.renderSettings?.managed === true || staticAudit?.turboVList?.active === true);
+    const vName = staticAudit?.turboVList?.active ? "加速侠 DOM 虚拟化" : "TT 原生虚拟化";
+    const domBurst = iframeLoads > 0 || (isVirtualized ? scrollDom >= 160 : scrollDom >= 20);
 
     if (scrollResult.avgFps < 54 || jank >= 2 || (scrollResult.maxGapMs || 0) >= 100) {
       if (hasLoaf) {
@@ -474,10 +480,14 @@ function diagnoseThreeBucketAttribution({
       }
       if (domBurst) {
         scriptNotes.push(
-          `滚动时伴随大量节点挂载/重建（DOM 变动 ${scrollResult.scrollDomMutations} 次 · iframe 挂载 ${scrollResult.scrollIframeLoads} 次），建议减小加载楼层或确认开启 DOM 虚拟化。`
+          `滚动时伴随大量节点挂载/重建（DOM 变动 ${scrollDom} 次 · iframe 挂载 ${iframeLoads} 次），建议减小加载楼层或确认开启 DOM 虚拟化。`
+        );
+      } else if (isVirtualized && scrollDom >= 20 && iframeLoads === 0) {
+        scriptNotes.push(
+          `滚动期间 ${vName} 动态换窗挂载 ${scrollDom} 次（iframe 重建 0 次），掉帧波动主要来自换窗排版或单楼绘制。`
         );
       }
-      if (!hasLoaf && ltCount === 0 && !domBurst) {
+      if (!hasLoaf && ltCount === 0 && !domBurst && !(isVirtualized && scrollDom >= 20)) {
         if ((theme?.backdropCount || 0) > 0 || (theme?.heavyShadowCount || 0) > 2) {
           themeNotes.push(
             "实锤特征对照：滚动期间 JS 长任务与 DOM 重建均为 0，掉帧主要来自酒馆外层 UI 主题的毛玻璃/大阴影实时 GPU 合成。"
@@ -532,11 +542,13 @@ function diagnoseThreeBucketAttribution({
   }
 
   if (panelResult?.status === "ok") {
-    const splitTag =
-      Number.isFinite(panelResult.personaOpenMs) && Number.isFinite(panelResult.charSwitchMs)
+    const splitTag = Number.isFinite(panelResult.charProfileMs) && Number.isFinite(panelResult.charListMs)
+      ? `（开人设 ${Math.round(panelResult.personaOpenMs || 0)}ms + 资料页 ${Math.round(panelResult.charProfileMs)}ms + 角色卡列表 ${Math.round(panelResult.charListMs)}ms）`
+      : Number.isFinite(panelResult.personaOpenMs) && Number.isFinite(panelResult.charSwitchMs)
         ? `（开人设 ${Math.round(panelResult.personaOpenMs)}ms + 切角色卡 ${Math.round(panelResult.charSwitchMs)}ms）`
         : "";
-    if (panelResult.durationMs > 1100 || (typeof panelScore === "number" && panelScore < 13)) {
+    const slowLimit = Number.isFinite(panelResult.charProfileMs) ? 1500 : 1100;
+    if (panelResult.durationMs > slowLimit || (typeof panelScore === "number" && panelScore < 13)) {
       const loafStr = panelResult.loafScripts?.length
         ? ` · LoAF 嫌疑：${panelResult.loafScripts.map((s) => `${s.name}(${s.totalMs}ms)`).join("、")}`
         : "";
@@ -577,10 +589,17 @@ export function formatEnvBenchmarkMarkdown(report, { version = "" } = {}) {
       ? `（对比上次 ${report.previousScore} → **${s.totalScore}** · ${s.totalScore - report.previousScore >= 0 ? `+${s.totalScore - report.previousScore}` : s.totalScore - report.previousScore}）`
       : "";
 
+  const vModeStr = sa.turboVList?.active
+    ? "加速侠vEngine"
+    : sa.renderSettings?.managed === true
+      ? "TT原生"
+      : sa.renderSettings?.managed === false
+        ? "关(普通分页)"
+        : "未知";
   const lines = [
     `# Freesia Turbo 运行环境流畅度跑分报告${version ? ` (v${version})` : ""}`,
     `综合跑分：**${s.totalScore ?? 0} / 100**（**${s.gradeLabel || "-"}**）${deltaStr}${s.partial ? " · *部分交互步跳过/未滑动，已按实测项折算*" : ""}`,
-    `检测时间：${report.finishedAt || "-"} | 当前角色：**${sa.charName || "未知"}**（${sa.floorCount || 0} 楼 · TT=${sa.ttHost ? "是" : "否"} · 有效正则 ${sa.regexStats?.enabledTotal || 0} 条 / ReDoS 线索 ${sa.regexStats?.redosCount || 0} 条）`,
+    `检测时间：${report.finishedAt || "-"} | 当前角色：**${sa.charName || "未知"}**（${sa.floorCount || 0} 楼 · TT=${sa.ttHost ? "是" : "否"} · 虚拟化=${vModeStr} · 有效正则 ${sa.regexStats?.enabledTotal || 0} 条 / ReDoS 线索 ${sa.regexStats?.redosCount || 0} 条）`,
     "",
     `## 📊 ${s.dimensions?.length || 4}维分项得分`,
     ...(s.dimensions || []).map((d) =>
@@ -629,8 +648,9 @@ export function formatEnvBenchmarkMarkdown(report, { version = "" } = {}) {
   }
   if (report.panelResult && report.panelResult.status !== "omitted") {
     const pr = report.panelResult;
-    const prSplitNote =
-      pr.status === "ok" && Number.isFinite(pr.personaOpenMs) && Number.isFinite(pr.charSwitchMs)
+    const prSplitNote = Number.isFinite(pr.charProfileMs) && Number.isFinite(pr.charListMs)
+      ? `（开人设 ${Math.round(pr.personaOpenMs || 0)}ms + 资料页 ${Math.round(pr.charProfileMs)}ms + 角色卡列表 ${Math.round(pr.charListMs)}ms）`
+      : pr.status === "ok" && Number.isFinite(pr.personaOpenMs) && Number.isFinite(pr.charSwitchMs)
         ? `（开人设 ${Math.round(pr.personaOpenMs)}ms + 切角色卡 ${Math.round(pr.charSwitchMs)}ms）`
         : "";
     lines.push(
@@ -658,9 +678,10 @@ export function createEnvBenchmark({
   idleHeatProbe,
   getGuardPrefs = null,
   getTurboSummary = null,
+  getTurboVList = null,
   scrollDurationSec = 8,
   switchTimeoutSec = 30,
-  panelTimeoutSec = 30,
+  panelTimeoutSec = 35,
 } = {}) {
   const doc = win?.document || null;
   let running = false;
@@ -926,17 +947,26 @@ export function createEnvBenchmark({
     return false;
   }
 
-  function isCharacterPanelOpen() {
+  function isCharacterListOpen() {
     if (!doc) return false;
     const charBlock =
       tryCall(() => doc.getElementById?.("rm_print_characters_block"), null) ||
       tryCall(() => doc.getElementById?.("rm_characters_block"), null);
     if (charBlock) return isPanelElementVisible(charBlock);
+    const profileBlock = tryCall(() => doc.getElementById?.("rm_ch_create_block"), null);
+    if (profileBlock) return false;
     const rightNav = tryCall(() => doc.getElementById?.("right-nav-panel"), null);
     if (rightNav && !hasHiddenClassOrStyle(rightNav)) {
       if (rightNav.classList?.contains("openDrawer")) return true;
       return isPanelElementVisible(rightNav);
     }
+    return false;
+  }
+
+  function isCharacterProfileOpen() {
+    if (!doc) return false;
+    const profileBlock = tryCall(() => doc.getElementById?.("rm_ch_create_block"), null);
+    if (profileBlock) return isPanelElementVisible(profileBlock);
     return false;
   }
 
@@ -1112,9 +1142,11 @@ export function createEnvBenchmark({
       const wasPersonaOpen = isPersonaPanelOpen();
       let stepKind = "await_persona";
       let personaArmed = !wasPersonaOpen;
-      let charArmed = false;
+      let charListArmed = false;
+      let charProfileArmed = false;
       let measuring = false;
       let personaOpenMs = null;
+      let charProfileMs = null;
       let lastTriggerAt = null;
       let maxGapMs = 0;
       let lastTs = 0;
@@ -1170,7 +1202,8 @@ export function createEnvBenchmark({
             measuring = false;
             lastTriggerAt = null;
             stepKind = "await_character";
-            charArmed = !isCharacterPanelOpen();
+            charListArmed = !isCharacterListOpen();
+            charProfileArmed = !isCharacterProfileOpen();
             hintText = `2/2 人设已开 (${personaOpenMs}ms) · 请切到「角色卡管理」面板`;
             emit();
           });
@@ -1178,23 +1211,75 @@ export function createEnvBenchmark({
         }
 
         if (stepKind === "await_character") {
-          const cOpen = isCharacterPanelOpen();
-          if (!charArmed) {
-            if (!cOpen) charArmed = true;
+          const listOpen = isCharacterListOpen();
+          const profileOpen = isCharacterProfileOpen();
+          if (!charListArmed && !listOpen) charListArmed = true;
+          if (!charProfileArmed && !profileOpen) charProfileArmed = true;
+
+          // 1) Direct landing onto Character Card List (#rm_print_characters_block)
+          if (charListArmed && listOpen) {
+            measuring = true;
+            const nowTs = safeNow(win);
+            const t0 = lastTriggerAt !== null && nowTs - lastTriggerAt < 15000 ? lastTriggerAt : nowTs;
+            lastTriggerAt = null;
+            hintText = "正在结算「角色卡管理」面板切换…";
+            emit();
+            cancelSettle = waitTwoRafsHelper(token, () => settled, () => {
+              const charListMs = Math.max(16, Math.round(safeNow(win) - t0));
+              measuring = false;
+              finish("ok", (personaOpenMs || 0) + charListMs, {
+                personaOpenMs: personaOpenMs || 0,
+                charProfileMs: null,
+                charListMs,
+                charSwitchMs: charListMs,
+              });
+            });
             return;
           }
-          if (!cOpen) return;
+
+          // 2) Inside an active chat: clicking #rightNavDrawerIcon opens Character Profile (#rm_ch_create_block) first
+          if (charProfileArmed && profileOpen && !listOpen) {
+            measuring = true;
+            const nowTs = safeNow(win);
+            const t0 = lastTriggerAt !== null && nowTs - lastTriggerAt < 15000 ? lastTriggerAt : nowTs;
+            lastTriggerAt = null;
+            hintText = "正在结算「角色资料页」展开…";
+            emit();
+            cancelSettle = waitTwoRafsHelper(token, () => settled, () => {
+              charProfileMs = Math.max(16, Math.round(safeNow(win) - t0));
+              measuring = false;
+              lastTriggerAt = null;
+              stepKind = "await_character_list";
+              charListArmed = !isCharacterListOpen();
+              hintText = `3/3 已进资料页 (${charProfileMs}ms) · 请点 ← 返回角色卡列表`;
+              emit();
+            });
+            return;
+          }
+          return;
+        }
+
+        if (stepKind === "await_character_list") {
+          const listOpen = isCharacterListOpen();
+          if (!charListArmed) {
+            if (!listOpen) charListArmed = true;
+            return;
+          }
+          if (!listOpen) return;
           measuring = true;
           const nowTs = safeNow(win);
           const t0 = lastTriggerAt !== null && nowTs - lastTriggerAt < 15000 ? lastTriggerAt : nowTs;
           lastTriggerAt = null;
-          hintText = "正在结算「角色卡管理」面板切换…";
+          hintText = "正在结算「角色卡列表」渲染…";
           emit();
           cancelSettle = waitTwoRafsHelper(token, () => settled, () => {
-            const charSwitchMs = Math.max(16, Math.round(safeNow(win) - t0));
+            const charListMs = Math.max(16, Math.round(safeNow(win) - t0));
+            const charSwitchMs = (charProfileMs || 0) + charListMs;
             measuring = false;
             finish("ok", (personaOpenMs || 0) + charSwitchMs, {
               personaOpenMs: personaOpenMs || 0,
+              charProfileMs,
+              charListMs,
               charSwitchMs,
             });
           });
@@ -1213,12 +1298,21 @@ export function createEnvBenchmark({
             false
           );
           if (hitPersonaBtn) personaArmed = true;
-        } else if (stepKind === "await_character" && !charArmed) {
+        } else if (stepKind === "await_character" && !charListArmed && !charProfileArmed) {
           const hitCharBtn = tryCall(
             () => Boolean(t.closest?.('#rightNavDrawerIcon, [data-drawer="right-nav-panel"], [data-tle*="character" i]')),
             false
           );
-          if (hitCharBtn) charArmed = true;
+          if (hitCharBtn) {
+            charListArmed = true;
+            charProfileArmed = true;
+          }
+        } else if (stepKind === "await_character_list" && !charListArmed) {
+          const hitBackBtn = tryCall(
+            () => Boolean(t.closest?.("#rm_button_back, .rm_button_back")),
+            false
+          );
+          if (hitBackBtn) charListArmed = true;
         }
         evaluate();
       };
@@ -1231,6 +1325,7 @@ export function createEnvBenchmark({
           tryCall(() => doc.getElementById?.("PersonaManagement"), null),
           tryCall(() => doc.getElementById?.("right-nav-panel"), null),
           tryCall(() => doc.getElementById?.("rm_print_characters_block"), null),
+          tryCall(() => doc.getElementById?.("rm_ch_create_block"), null),
           tryCall(() => doc.getElementById?.("au-user-manager"), null),
         ].filter(Boolean);
         for (const el of obsTargets) {
@@ -1273,6 +1368,8 @@ export function createEnvBenchmark({
           kind: "panel-switch",
           durationMs: Math.round(durationMs),
           personaOpenMs: extra.personaOpenMs ?? null,
+          charProfileMs: extra.charProfileMs ?? null,
+          charListMs: extra.charListMs ?? null,
           charSwitchMs: extra.charSwitchMs ?? null,
           maxGapMs: Math.round(maxGapMs),
           ...perf,
@@ -1319,6 +1416,7 @@ export function createEnvBenchmark({
       const staticAudit = collectStaticEnvironmentAudit(win, ctx, {
         guardPrefs: tryCall(() => (typeof getGuardPrefs === "function" ? getGuardPrefs() : null), null),
         turboSummary: tryCall(() => (typeof getTurboSummary === "function" ? getTurboSummary() : null), null),
+        turboVList: tryCall(() => (typeof getTurboVList === "function" ? getTurboVList() : null), null),
       });
 
       stage = "idle";

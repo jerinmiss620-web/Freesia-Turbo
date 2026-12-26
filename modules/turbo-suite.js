@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.75)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.76)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -233,7 +233,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.75";
+  const VERSION = "1.4.76";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -436,6 +436,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     // 可选加速 3：聊天 DOM 虚拟化
     vListEnabled: Boolean(initVListPref.enabled),
     vListOverscan: Math.max(2, Math.min(20, Number(initVListPref.overscan) || 6)),
+    vListAllowTtOverride: Boolean(initVListPref.allowTtOverride),
 
     // 可选加速 4：大预设提示词加速（Tokenizer 微任务缓存 + 列表渲染隔离 + 切换测速）
     presetBoostEnabled: Boolean(initPresetPref.enabled),
@@ -612,12 +613,17 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     const ltSurface = WIN.__ltNativeSurface;
     const ltStatus = WIN.__ltNativeSurfaceStatus;
     const ltActive = Boolean(ltSurface && ltSurface.active);
-    const hasTauriSurface = Boolean(
-      WIN.__TAURITAVERN__?.api?.chatSurface || managedChat(WIN)
-    );
+    const ttManaged = managedChat(WIN);
+    const ttApiPresent = Boolean(WIN.__TAURITAVERN__?.api?.chatSurface);
+    const ttHost = Boolean(WIN.__TAURITAVERN__ || WIN.__TAURITAVERN_HOST__ || ttApiPresent);
+    const ttBlocked = ttManaged || (ttApiPresent && !state.vListAllowTtOverride);
     return {
-      active: ltActive || hasTauriSurface,
-      owner: ltActive ? "轻酒馆 (LightTavern native-surface)" : hasTauriSurface ? "TauriTavern" : "",
+      active: ltActive || ttBlocked,
+      ttHost,
+      ttManaged,
+      ttApiPresent,
+      ttOverrideActive: Boolean(ttApiPresent && !ttManaged && state.vListAllowTtOverride),
+      owner: ltActive ? "轻酒馆 (LightTavern native-surface)" : (ttManaged || ttApiPresent) ? "TauriTavern" : "",
       ltStatusEnabled: Boolean(ltStatus?.enabled),
       ltReason: String(ltStatus?.reason || ""),
     };
@@ -1483,6 +1489,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     idleHeatProbe,
     getGuardPrefs: () => chatMediaGuard?.prefs || null,
     getTurboSummary: () => getEnabledBoostSummary(),
+    getTurboVList: () => virtualizerStatus(),
   });
 
   const analyzers = createInternalAnalyzers({
@@ -1860,6 +1867,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   function applyWindowImpl(force = false, opts = null) {
     if (!vEngine.active || vEngine.applying) return;
     if (getExternalSurfaceInfo().active) {
+      stopVirtualizer();
       updateVListUi();
       return;
     }
@@ -2847,8 +2855,12 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     if (ext.owner === "TauriTavern") {
       let managed;
       try { managed = WIN.__TAURITAVERN__?.api?.chatSurface?.isManagedOwnershipRequired?.(); } catch {}
-      reason = managedChat(WIN) ? "TT 原生虚拟化已接管" :
-        managed === false ? "TT 原生虚拟化已关，使用酒馆普通分页" : "检测到 TT 聊天接口，原生虚拟化状态未知";
+      if (ext.ttOverrideActive && vEngine.active) {
+        reason = "TT 原生虚拟化已关，加速侠接管对照中";
+      } else {
+        reason = managedChat(WIN) ? "TT 原生虚拟化已接管" :
+          managed === false ? "TT 原生虚拟化已关，使用酒馆普通分页" : "检测到 TT 聊天接口，原生虚拟化状态未知";
+      }
     } else if (ext.active) reason = ext.owner + " 已接管";
     return {active:vEngine.active && !ext.active, reason};
   }
@@ -2870,16 +2882,33 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     };
   }
 
-  function setVListEnabled(enabled) {
-    state.vListEnabled = Boolean(enabled);
+  function saveVListPrefs() {
     saveJsonPref(STORAGE_KEY_VLIST, {
       enabled: state.vListEnabled,
       overscan: state.vListOverscan,
+      allowTtOverride: state.vListAllowTtOverride,
     });
+  }
+
+  function setVListEnabled(enabled) {
+    state.vListEnabled = Boolean(enabled);
+    saveVListPrefs();
     if (state.vListEnabled) {
       startVirtualizer();
     } else {
       stopVirtualizer();
+    }
+    updateVListUi();
+    updateMinPill();
+    updateTabBadges();
+  }
+
+  function setVListAllowTtOverride(allow) {
+    state.vListAllowTtOverride = Boolean(allow);
+    saveVListPrefs();
+    if (state.vListEnabled) {
+      if (getExternalSurfaceInfo().active) stopVirtualizer();
+      else startVirtualizer();
     }
     updateVListUi();
     updateMinPill();
@@ -2896,11 +2925,20 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     const badge = root.querySelector(".lt-vlist-badge");
     const status = root.querySelector(".lt-vlist-status");
     const overscanSelect = root.querySelector(".lt-vlist-overscan");
+    const ttRow = root.querySelector(".lt-vlist-tt-row");
+    const ttOverrideChk = root.querySelector(".lt-vlist-tt-override-chk");
 
     if (chk) chk.checked = state.vListEnabled;
     if (overscanSelect) overscanSelect.value = String(state.vListOverscan);
 
     const ext = getExternalSurfaceInfo();
+    if (ttRow) {
+      ttRow.style.display = ext.ttHost ? "" : "none";
+    }
+    if (ttOverrideChk) {
+      ttOverrideChk.checked = state.vListAllowTtOverride;
+      ttOverrideChk.disabled = Boolean(ext.ttManaged);
+    }
     if (badge) {
       if (state.vListEnabled && ext.active) {
         badge.textContent = "已避让";
@@ -2916,11 +2954,17 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
       const ownerInfo = s.bypass;
       const ltHint = ext.active
         ? ` · ${ownerInfo}，本项自动避让防冲突`
-        : ext.ltReason
-          ? ` · 轻酒馆状态：${ext.ltReason}`
-          : "";
+        : ext.ttOverrideActive
+          ? " · TT 原生已关，加速侠虚拟化接管中"
+          : ext.ltReason
+            ? ` · 轻酒馆状态：${ext.ltReason}`
+            : "";
       if (state.vListEnabled && ext.active) {
-        status.textContent = `已自动避让（${ownerInfo}）· 当前 #chat 实装 ${s.mountedMes} 楼 / ${s.domNodes} DOM`;
+        const overrideTip =
+          ext.ttApiPresent && !ext.ttManaged && !state.vListAllowTtOverride
+            ? " · 如需对比加速侠虚拟化，可勾选上方「TT 关原生时允许加速侠接管」"
+            : "";
+        status.textContent = `已自动避让（${ownerInfo}）· 当前 #chat 实装 ${s.mountedMes} 楼 / ${s.domNodes} DOM${overrideTip}`;
       } else if (!state.vListEnabled) {
         status.textContent = `关闭状态 · 当前 #chat 实装 ${s.mountedMes} 楼 / ${s.domNodes} DOM${ltHint}`;
       } else if (!s.active || s.managed === 0) {
@@ -16505,6 +16549,12 @@ button.lt-btn.danger {
                 </select>
                 <button type="button" class="lt-btn lt-vlist-refresh" title="刷新当前虚拟化节点统计">刷新统计</button>
               </div>
+              <div class="lt-row lt-vlist-tt-row" style="display:none;margin-top:2px;">
+                <label class="lt-switch-label" style="font-size:12px;" title="仅在 TT 设置中关闭 TT 原生虚拟化后才可生效；若 TT 原生虚拟化仍在开启，加速侠会强制避让防冲突">
+                  <input type="checkbox" class="lt-vlist-tt-override-chk" ${state.vListAllowTtOverride ? "checked" : ""}>
+                  <span>TT 关原生时允许加速侠接管虚拟化（对比实验）</span>
+                </label>
+              </div>
               <div class="lt-sub-status lt-vlist-status">关闭状态</div>
             </div>
 
@@ -17023,6 +17073,7 @@ button.lt-btn.danger {
     const wiTtlSelect = root.querySelector(".lt-wi-ttl");
     const vListChk = root.querySelector(".lt-vlist-chk");
     const vListOverscan = root.querySelector(".lt-vlist-overscan");
+    const vListTtOverrideChk = root.querySelector(".lt-vlist-tt-override-chk");
 
     noteInput.value = state.runNote;
     floorSelect.value = String(state.minFloors);
@@ -17032,6 +17083,7 @@ button.lt-btn.danger {
     wiTtlSelect.value = String(state.wiCacheTtlSec);
     vListChk.checked = state.vListEnabled;
     vListOverscan.value = String(state.vListOverscan);
+    if (vListTtOverrideChk) vListTtOverrideChk.checked = state.vListAllowTtOverride;
 
     noteInput.addEventListener("input", () => {
       state.runNote = noteInput.value;
@@ -17039,6 +17091,9 @@ button.lt-btn.danger {
 
     vListChk.addEventListener("change", () => {
       setVListEnabled(vListChk.checked);
+    });
+    vListTtOverrideChk?.addEventListener("change", () => {
+      setVListAllowTtOverride(vListTtOverrideChk.checked);
     });
 
     const presetChk = root.querySelector(".lt-preset-chk");
@@ -17248,10 +17303,7 @@ button.lt-btn.danger {
 
     vListOverscan.addEventListener("change", () => {
       state.vListOverscan = Math.max(2, Math.min(20, Number(vListOverscan.value) || 6));
-      saveJsonPref(STORAGE_KEY_VLIST, {
-        enabled: state.vListEnabled,
-        overscan: state.vListOverscan,
-      });
+      saveVListPrefs();
       if (vEngine.active) scheduleVirtualize(true);
       updateVListUi();
     });
@@ -18466,7 +18518,7 @@ button.lt-btn.danger {
     bindProfile: mobileGuard.bindProfile,
     refreshProfile: mobileGuard.refreshProfile,
     refreshExperiments() { mobileGuard.render(); updateTabBadges(); },
-    getSummaryState, getEnabledBoostSummary, virtualizerStatus,
+    getSummaryState, getEnabledBoostSummary, virtualizerStatus, setVListAllowTtOverride,
     setRegexLiteEnabled: regexLite.setEnabled, restoreRegexLite: regexLite.boot, restoreRenderBudget: renderBudget.boot,
   };
 }

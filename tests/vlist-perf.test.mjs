@@ -444,3 +444,57 @@ test("vEngine disables CSS smooth scroll-behavior during virtualization and skip
     globalThis.document = prevDoc;
   }
 });
+
+test("vEngine yields to active TT native virtualization, but allows manual override when TT native virtualization is off", async () => {
+  const heights = Array.from({ length: 40 }, () => 240);
+  const env = createVirtualizerDomMock({ count: 40, heights });
+  let ttManaged = true;
+  env.win.__TAURITAVERN__ = {
+    api: {
+      chatSurface: {
+        isManagedOwnershipRequired: () => ttManaged,
+      },
+    },
+  };
+
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = env.win;
+  globalThis.document = env.doc;
+
+  try {
+    const suite = createTurboSuite();
+    suite.boot();
+    suite.setVListEnabled(true);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // 1) TT native virtualization ON -> must yield even if override is requested
+    assert.equal(suite.virtualizerStatus().active, false);
+    suite.setVListAllowTtOverride(true);
+    assert.equal(suite.virtualizerStatus().active, false);
+
+    // 2) Turn TT native virtualization OFF -> with override ON, Freesia vEngine takes over
+    ttManaged = false;
+    suite.setVListAllowTtOverride(false);
+    assert.equal(suite.virtualizerStatus().active, false, "默认未勾选接管对照时仍保持避让");
+
+    suite.setVListAllowTtOverride(true);
+    await new Promise((r) => setTimeout(r, 30));
+    env.flushRaf();
+    const st = suite.virtualizerStatus();
+    assert.equal(st.active, true);
+    assert.match(st.reason, /加速侠接管对照中/);
+
+    // 3) If TT native virtualization turns back ON, next apply/flush yields immediately
+    ttManaged = true;
+    for (const fn of env.scrollListeners) fn();
+    env.flushRaf();
+    assert.equal(suite.virtualizerStatus().active, false);
+
+    suite.setVListEnabled(false);
+    suite.cleanup();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+  }
+});

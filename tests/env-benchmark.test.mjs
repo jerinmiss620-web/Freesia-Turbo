@@ -1,4 +1,4 @@
-import test from "node:test";
+﻿import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import {
@@ -680,6 +680,220 @@ test("createEnvBenchmark supports reverse open->close roundtrip and panel-switch
   assert.doesNotMatch(md, /切聊\/面板响应/);
   assert.match(md, /切聊开关回合 \(开关回合/);
   assert.match(md, /面板切换响应 \(人设 → 角色卡\)/);
+
+  bench.destroy();
+  idleHeatProbe.destroy();
+});
+
+test("createEnvBenchmark handles in-chat 3-step panel switch (persona -> character profile -> character list) and virtualizer-aware scroll attribution", async () => {
+  const callbacks = new Map();
+  let nextId = 1;
+  let clockMs = 100;
+  const eventSource = new EventEmitter();
+  const storage = new Map();
+  const mutObservers = [];
+
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      contains: (c) => set.has(c),
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+    };
+  };
+  const personaDrawer = {
+    nodeType: 1,
+    id: "PersonaManagement",
+    classList: makeClassList(["closedDrawer"]),
+    style: { display: "none" },
+  };
+  const charProfileBlock = {
+    nodeType: 1,
+    id: "rm_ch_create_block",
+    classList: makeClassList([]),
+    style: { display: "none" },
+  };
+  const charListBlock = {
+    nodeType: 1,
+    id: "rm_print_characters_block",
+    classList: makeClassList([]),
+    style: { display: "none" },
+  };
+
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    performance: { now: () => (clockMs += 10) },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    requestAnimationFrame: (cb) => {
+      const id = nextId++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => callbacks.delete(id),
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+    MutationObserver: class {
+      constructor(cb) { this.cb = cb; mutObservers.push(this); }
+      observe(target) { this.target = target; }
+      disconnect() {}
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle: (el) => {
+      if (el === personaDrawer) {
+        const open = personaDrawer.classList.contains("openDrawer");
+        return { display: open ? "block" : "none", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" };
+      }
+      if (el === charProfileBlock) {
+        const open = charProfileBlock.style.display === "block";
+        return { display: open ? "block" : "none", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" };
+      }
+      if (el === charListBlock) {
+        const open = charListBlock.style.display === "block";
+        return { display: open ? "block" : "none", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" };
+      }
+      return { display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" };
+    },
+    document: {
+      documentElement: { nodeType: 1, children: [] },
+      head: { nodeType: 1 },
+      body: { nodeType: 1, children: [] },
+      styleSheets: [],
+      getElementById: (id) => {
+        if (id === "PersonaManagement") return personaDrawer;
+        if (id === "rm_ch_create_block") return charProfileBlock;
+        if (id === "rm_print_characters_block") return charListBlock;
+        return null;
+      },
+      getAnimations: () => [],
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  };
+
+  const ctx = {
+    characterId: 0,
+    chat: [{}],
+    characters: { 0: { name: "虞清晖", data: {} } },
+    eventSource,
+    event_types: { CHAT_CHANGED: "chat_id_changed" },
+  };
+  const idleHeatProbe = createIdleHeatProbe({ win, context: () => ctx });
+  const bench = createEnvBenchmark({
+    win,
+    context: () => ctx,
+    idleHeatProbe,
+    getTurboVList: () => ({ active: true, reason: "TT 原生虚拟化已关，加速侠接管对照中" }),
+    scrollDurationSec: 2,
+    switchTimeoutSec: 5,
+    panelTimeoutSec: 5,
+  });
+
+  const pumpAllRafs = (ts) => {
+    for (const [id, fn] of Array.from(callbacks.entries())) {
+      callbacks.delete(id);
+      fn(ts);
+    }
+  };
+
+  const p = bench.start({ includeSwitch: false, includePanel: true });
+  await new Promise((r) => setTimeout(r, 20));
+  bench.skipStep(); // skip idle
+  await new Promise((r) => setTimeout(r, 20));
+  bench.skipStep(); // skip scroll
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "await_panel");
+  assert.equal(bench.confirmStep(), true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "panel");
+
+  // 1) Open User Persona panel
+  personaDrawer.classList.remove("closedDrawer");
+  personaDrawer.classList.add("openDrawer");
+  personaDrawer.style.display = "block";
+  for (const mo of mutObservers) if (mo.target === personaDrawer) mo.cb([]);
+  clockMs += 50;
+  pumpAllRafs(clockMs);
+  clockMs += 40;
+  pumpAllRafs(clockMs);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "panel");
+
+  // 2) Inside chat -> clicking character drawer opens profile (#rm_ch_create_block) first, NOT list!
+  personaDrawer.classList.remove("openDrawer");
+  personaDrawer.classList.add("closedDrawer");
+  personaDrawer.style.display = "none";
+  charProfileBlock.style.display = "block";
+  for (const mo of mutObservers) if (mo.target === charProfileBlock) mo.cb([]);
+  clockMs += 70;
+  pumpAllRafs(clockMs);
+  clockMs += 50;
+  pumpAllRafs(clockMs);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "panel");
+  assert.match(bench.getState().hintText, /已进资料页.*返回角色卡列表/);
+
+  // 3) Click back arrow -> character list (#rm_print_characters_block) opens and finishes measurement!
+  charProfileBlock.style.display = "none";
+  charListBlock.style.display = "block";
+  for (const mo of mutObservers) if (mo.target === charListBlock) mo.cb([]);
+  clockMs += 90;
+  pumpAllRafs(clockMs);
+  clockMs += 60;
+  pumpAllRafs(clockMs);
+
+  const rep = await p;
+  assert.ok(rep);
+  assert.equal(rep.panelResult.status, "ok");
+  assert.ok(rep.panelResult.personaOpenMs >= 80);
+  assert.ok(rep.panelResult.charProfileMs >= 100);
+  assert.ok(rep.panelResult.charListMs >= 130);
+  assert.equal(rep.panelResult.charSwitchMs, rep.panelResult.charProfileMs + rep.panelResult.charListMs);
+  assert.equal(rep.panelResult.durationMs, rep.panelResult.personaOpenMs + rep.panelResult.charSwitchMs);
+
+  const md = formatEnvBenchmarkMarkdown(rep, { version: "1.4.76" });
+  assert.match(md, /虚拟化=加速侠vEngine/);
+  assert.match(md, /资料页 \d+ms \+ 角色卡列表 \d+ms/);
+
+  // When virtualization is active and iframeLoads=0, 43 scroll DOM mutations must NOT emit "确认开启 DOM 虚拟化"
+  const virtScrollScored = computeEnvBenchmarkScore({
+    staticAudit: {
+      floorCount: 181,
+      renderSettings: { managed: true, helper: true, streaming: false },
+      turboVList: { active: false },
+      buckets: {
+        card: { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0 },
+        theme: { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0, styleAudit: { disabledOrNeutralDecls: 0 } },
+      },
+      regexStats: { redosCount: 0 },
+    },
+    scrollResult: {
+      status: "ok",
+      durationMs: 8000,
+      avgFps: 57.2,
+      totalFrames: 458,
+      slowFrames: 12,
+      jankFrames: 2,
+      freezeFrames: 2,
+      maxGapMs: 175,
+      scrollEvents: 1316,
+      scrollDomMutations: 43,
+      scrollIframeLoads: 0,
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      loafScripts: [],
+    },
+  });
+  assert.ok(!virtScrollScored.attribution.scripts.some((s) => s.includes("确认开启 DOM 虚拟化")));
+  assert.ok(virtScrollScored.attribution.scripts.some((s) => s.includes("动态换窗挂载 43 次")));
 
   bench.destroy();
   idleHeatProbe.destroy();
