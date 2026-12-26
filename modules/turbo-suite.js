@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.73)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.74)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -233,7 +233,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.73";
+  const VERSION = "1.4.74";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -1476,6 +1476,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   let idleHeatDurationSec = 10;
   let idleHeatLiveProgress = null;
   let envBenchIncludeSwitch = true;
+  let envBenchIncludePanel = true;
   const envBenchmark = createEnvBenchmark({
     win: WIN,
     context: getSTContext,
@@ -14875,24 +14876,35 @@ button.lt-btn.danger {
     const skipBtn = box.querySelector(".lt-bench-skip-btn");
     const copyBtn = box.querySelector(".lt-bench-copy-btn");
     const switchChk = box.querySelector(".lt-bench-switch-chk");
+    const panelChk = box.querySelector(".lt-bench-panel-chk");
     const statusEl = box.querySelector(".lt-bench-status");
     const resultEl = box.querySelector(".lt-bench-result");
-    const isGate = st.stage === "await_scroll" || st.stage === "await_switch";
+    const isGate = st.stage === "await_scroll" || st.stage === "await_switch" || st.stage === "await_panel";
 
     if (switchChk) {
       switchChk.checked = envBenchIncludeSwitch;
       switchChk.disabled = Boolean(st.running);
+    }
+    if (panelChk) {
+      panelChk.checked = envBenchIncludePanel;
+      panelChk.disabled = Boolean(st.running);
     }
     if (startBtn) {
       startBtn.textContent = st.running ? "⏹ 停止跑分" : "▶ 开始流畅跑分 (~15s)";
     }
     if (goBtn) {
       goBtn.style.display = st.running && isGate ? "inline-block" : "none";
-      goBtn.textContent = st.stage === "await_switch" ? "测开关回合" : "开始滚动";
+      goBtn.textContent =
+        st.stage === "await_panel" ? "测切面板" : st.stage === "await_switch" ? "测开关回合" : "开始滚动";
     }
     if (skipBtn) {
       skipBtn.style.display = st.running ? "inline-block" : "none";
-      skipBtn.textContent = st.stage === "await_switch" || st.stage === "switch" ? "跳过出分" : "跳过当前步";
+      skipBtn.textContent =
+        st.stage === "await_panel" || st.stage === "panel"
+          ? "跳过出分"
+          : st.stage === "await_switch" || st.stage === "switch"
+            ? (envBenchIncludePanel ? "跳过切聊" : "跳过出分")
+            : "跳过当前步";
     }
     if (copyBtn) {
       copyBtn.disabled = Boolean(st.running || !st.lastReport);
@@ -14906,7 +14918,7 @@ button.lt-btn.danger {
         const s = st.lastReport.score || {};
         statusEl.textContent = `上次跑分：${s.totalScore ?? 0}/100（${s.gradeLabel || "-"}）· 可点右侧「复制跑分报告」`;
       } else {
-        statusEl.textContent = "请先进入任意角色聊天后再点开始：静态三桶审计 → 5s 静置 → 确认后 8s 滚动 → 开关回合测切聊（每步可手动确认或跳过）。";
+        statusEl.textContent = "请先进入任意角色聊天后再点开始：静态三桶审计 → 5s 静置 → 8s 滚动 → 切聊开关回合 → 切面板（每步可确认或跳过）。";
       }
     }
     if (resultEl) {
@@ -16143,7 +16155,7 @@ button.lt-btn.danger {
       dot.className = "lt-pill-dot";
       if (state.measuring || heatRunning || benchRunning) {
         dot.classList.add(
-          benchRunning && (benchState.stage === "await_scroll" || benchState.stage === "await_switch")
+          benchRunning && (benchState.stage === "await_scroll" || benchState.stage === "await_switch" || benchState.stage === "await_panel")
             ? "waiting"
             : "measuring"
         );
@@ -16171,10 +16183,13 @@ button.lt-btn.danger {
 
     if (skipBtn) {
       const showPillSkip =
-        benchRunning && (benchState.stage === "await_scroll" || benchState.stage === "await_switch");
+        benchRunning && (benchState.stage === "await_scroll" || benchState.stage === "await_switch" || benchState.stage === "await_panel");
       skipBtn.style.display = showPillSkip ? "inline-block" : "none";
       if (showPillSkip) {
-        skipBtn.textContent = benchState.stage === "await_switch" ? "跳过出分" : "跳过";
+        skipBtn.textContent =
+          benchState.stage === "await_panel" || (benchState.stage === "await_switch" && !envBenchIncludePanel)
+            ? "跳过出分"
+            : "跳过";
       }
     }
 
@@ -16187,8 +16202,14 @@ button.lt-btn.danger {
         } else if (benchState.stage === "await_switch") {
           toggle.textContent = "测开关回合";
           toggle.classList.add("primary");
-        } else if (benchState.stage === "scroll" || benchState.stage === "switch") {
-          toggle.textContent = benchState.stage === "switch" ? "跳过出分" : "跳过";
+        } else if (benchState.stage === "await_panel") {
+          toggle.textContent = "测切面板";
+          toggle.classList.add("primary");
+        } else if (benchState.stage === "scroll" || benchState.stage === "switch" || benchState.stage === "panel") {
+          toggle.textContent =
+            benchState.stage === "panel" || (benchState.stage === "switch" && !envBenchIncludePanel)
+              ? "跳过出分"
+              : "跳过";
           toggle.classList.add("primary");
         } else {
           toggle.textContent = "停止";
@@ -16220,6 +16241,8 @@ button.lt-btn.danger {
           text.textContent = "静置完成 · 手指就位后点「开始滚动」";
         } else if (benchState.stage === "await_switch") {
           text.textContent = "点「测开关回合」后先关聊天，再点进聊天完成回合";
+        } else if (benchState.stage === "await_panel") {
+          text.textContent = "点「测切面板」→ 开 User 人设管理 → 切角色卡管理";
         } else {
           const secPart = benchState.durationSec > 0 ? ` ${benchState.elapsedSec}/${benchState.durationSec}s` : "";
           text.textContent = `${benchState.stageTitle || "跑分中"}${secPart} · ${benchState.hintText || ""}`;
@@ -16314,9 +16337,9 @@ button.lt-btn.danger {
       if (tleLab?.active()) { tleLab.stop(); showLab(); return; }
       if (!state.running && envBenchmark.getState().running) {
         const bs = envBenchmark.getState();
-        if (bs.stage === "await_scroll" || bs.stage === "await_switch") {
+        if (bs.stage === "await_scroll" || bs.stage === "await_switch" || bs.stage === "await_panel") {
           envBenchmark.confirmStep();
-        } else if (bs.stage === "scroll" || bs.stage === "switch") {
+        } else if (bs.stage === "scroll" || bs.stage === "switch" || bs.stage === "panel") {
           envBenchmark.skipStep();
         } else {
           envBenchmark.stop();
@@ -16818,13 +16841,17 @@ button.lt-btn.danger {
                 <button type="button" class="lt-btn lt-bench-skip-btn" style="display:none;padding:2px 8px;font-size:12px;">跳过当前步</button>
                 <button type="button" class="lt-btn lt-bench-copy-btn" style="padding:2px 8px;font-size:12px;">复制跑分报告</button>
               </div>
-              <div class="lt-row" style="margin-top:4px;">
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="滚动后测一次「关闭聊天 → 重新进聊」开关回合（也支持直切另一张卡），或在胶囊一键跳过出分">
+              <div class="lt-row" style="margin-top:4px;flex-wrap:wrap;gap:8px;">
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="滚动后测一次「关闭聊天 → 重新进聊」开关回合，或在胶囊一键跳过">
                   <input type="checkbox" class="lt-bench-switch-chk" checked>
-                  <span>包含「切聊开关回合」测试（可随时跳过）</span>
+                  <span>包含「切聊开关回合」</span>
+                </label>
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="测「打开 User 人设管理面板 → 切换到角色卡管理面板」响应，或在胶囊一键跳过">
+                  <input type="checkbox" class="lt-bench-panel-chk" checked>
+                  <span>包含「切面板」(人设→角色卡)</span>
                 </label>
               </div>
-              <div class="lt-sub-status lt-bench-status">请先进入任意角色聊天后再点开始：静态三桶审计 → 5s 静置 → 确认后 8s 滚动 → 开关回合测切聊（每步可手动确认或跳过）。</div>
+              <div class="lt-sub-status lt-bench-status">请先进入任意角色聊天后再点开始：静态三桶审计 → 5s 静置 → 8s 滚动 → 切聊开关回合 → 切面板（每步可确认或跳过）。</div>
               <div class="lt-bench-result"></div>
             </div>
 
@@ -17731,6 +17758,9 @@ button.lt-btn.danger {
       if (e.target.closest?.(".lt-bench-switch-chk")) {
         envBenchIncludeSwitch = Boolean(e.target.checked);
       }
+      if (e.target.closest?.(".lt-bench-panel-chk")) {
+        envBenchIncludePanel = Boolean(e.target.checked);
+      }
     });
 
     root.querySelector(".lt-envbench-box")?.addEventListener("click", (e) => {
@@ -17773,10 +17803,10 @@ button.lt-btn.danger {
           renderEnvBenchmarkUi();
           return;
         }
-        setStatus("⏳ 正在执行 4 步环境流畅度跑分（已最小化面板，请按胶囊提示操作）…", "measuring");
+        setStatus("⏳ 正在执行环境流畅度跑分（已最小化面板，请按胶囊提示操作）…", "measuring");
         try { chatMediaGuard?.rescan?.(); } catch {}
         setMinimized(true);
-        envBenchmark.start({ includeSwitch: envBenchIncludeSwitch }).then((rep) => {
+        envBenchmark.start({ includeSwitch: envBenchIncludeSwitch, includePanel: envBenchIncludePanel }).then((rep) => {
           if (state.cleaned || !rep) return;
           if (rep.blockedReason === "not_in_chat") {
             const warn = rep.message || "请先打开一个角色聊天页面，再开始流畅跑分。";

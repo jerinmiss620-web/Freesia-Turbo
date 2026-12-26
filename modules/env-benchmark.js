@@ -1,9 +1,10 @@
 // Freesia Turbo · modules/env-benchmark.js
-// 运行环境流畅度跑分（0~100 分 · 四维分项 + 角色卡 / 外层 UI 主题 / 脚本正则三桶归因）：
+// 运行环境流畅度跑分（0~100 分 · 五维分项 + 角色卡 / 外层 UI 主题 / 脚本正则三桶归因）：
 //   1. 静态底座与三桶特效审计（严格过滤 none / blur(0) / neutral 声明，主动关闭绝不算黑洞）
 //   2. 静置底噪基线（复用 idleHeatProbe 5s 采样）
 //   3. 手滑滚动流畅压测（8s 真人滑动 + rAF + LongTask / LoAF + DOM/iframe 重建监测）
-//   4. 切聊 / 开面板瞬时响应测试（可选 · 支持在悬浮胶囊一键跳过）
+//   4. 切聊开关回合响应测试（可选 · 支持关→开 / 开→关双向回合，悬浮胶囊可跳过）
+//   5. 面板切换响应测试（可选 · 打开 User 人设管理 → 切换到角色卡管理面板，悬浮胶囊可跳过）
 
 import { scanCompositorBuckets } from "./idle-heat-probe.js";
 import { inspectRegexEntriesList, extractCharacterTavernHelperScripts } from "./character-card-preflight.js";
@@ -174,7 +175,7 @@ export function collectStaticEnvironmentAudit(win, ctx, { guardPrefs = null, tur
   };
 }
 
-export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult, switchResult } = {}) {
+export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult, switchResult, panelResult } = {}) {
   let idleScore = null;
   let idleStatus = "skipped";
   if (idleReport) {
@@ -304,6 +305,19 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
     switchScore = clamp(Math.round(pts), 0, 25);
   }
 
+  let panelScore = null;
+  let panelStatus = panelResult?.status || (panelResult === undefined || panelResult === null ? "omitted" : "skipped");
+  if (panelStatus === "ok") {
+    const ms = Number(panelResult.durationMs) || 0;
+    let pts = 20;
+    if (ms > 3200) pts = 4;
+    else if (ms > 1900) pts = 8;
+    else if (ms > 1100) pts = 13;
+    else if (ms > 550) pts = 17;
+    if ((panelResult.maxGapMs || 0) >= 350 || (panelResult.longTasks?.count || 0) >= 2) pts -= 2;
+    panelScore = clamp(Math.round(pts), 0, 20);
+  }
+
   let burdenScore = 20;
   const card = staticAudit?.buckets?.card || { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0 };
   const theme = staticAudit?.buckets?.theme || { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0 };
@@ -329,7 +343,10 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
   const dims = [
     { key: "idle", label: "静置纯净度", max: 25, score: idleScore, status: idleStatus },
     { key: "scroll", label: "滚动跟手度", max: 30, score: scrollScore, status: scrollStatus },
-    { key: "switch", label: "切聊/面板响应", max: 25, score: switchScore, status: switchStatus },
+    { key: "switch", label: "切聊开关回合", max: 25, score: switchScore, status: switchStatus },
+    ...(panelStatus !== "omitted"
+      ? [{ key: "panel", label: "面板切换响应", max: 20, score: panelScore, status: panelStatus }]
+      : []),
     { key: "burden", label: "负载与特效轻量度", max: 20, score: burdenScore, status: "ok" },
   ];
 
@@ -369,6 +386,8 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
     switchResult,
     switchScore,
     switchEffectiveFloors,
+    panelResult,
+    panelScore,
     dims,
   });
 
@@ -390,6 +409,8 @@ function diagnoseThreeBucketAttribution({
   switchResult,
   switchScore,
   switchEffectiveFloors = 0,
+  panelResult = null,
+  panelScore = null,
 }) {
   const cardNotes = [];
   const themeNotes = [];
@@ -511,6 +532,24 @@ function diagnoseThreeBucketAttribution({
     }
   }
 
+  if (panelResult?.status === "ok") {
+    const splitTag =
+      Number.isFinite(panelResult.personaOpenMs) && Number.isFinite(panelResult.charSwitchMs)
+        ? `（开人设 ${Math.round(panelResult.personaOpenMs)}ms + 切角色卡 ${Math.round(panelResult.charSwitchMs)}ms）`
+        : "";
+    if (panelResult.durationMs > 1100 || (typeof panelScore === "number" && panelScore < 13)) {
+      const loafStr = panelResult.loafScripts?.length
+        ? ` · LoAF 嫌疑：${panelResult.loafScripts.map((s) => `${s.name}(${s.totalMs}ms)`).join("、")}`
+        : "";
+      scriptNotes.push(
+        `面板切换偏慢（耗时 ${Math.round(panelResult.durationMs)}ms${splitTag} · 最高帧间隔 ${Math.round(panelResult.maxGapMs)}ms${loafStr}）。`
+      );
+      actions.push("建议开启「界面加载加速」与「角色卡管理面板加速」减少人设/角色卡头像同步渲染开销");
+    } else {
+      scriptNotes.push(`面板切换流畅（耗时 ${Math.round(panelResult.durationMs)}ms${splitTag}）。`);
+    }
+  }
+
   const rs = staticAudit?.renderSettings;
   if (rs?.helper !== false && rs?.streaming === true) {
     scriptNotes.push("检测到酒馆助手开启了「允许流式渲染」，长文生成阶段易反复整块重建 iframe。");
@@ -544,7 +583,7 @@ export function formatEnvBenchmarkMarkdown(report, { version = "" } = {}) {
     `综合跑分：**${s.totalScore ?? 0} / 100**（**${s.gradeLabel || "-"}**）${deltaStr}${s.partial ? " · *部分交互步跳过/未滑动，已按实测项折算*" : ""}`,
     `检测时间：${report.finishedAt || "-"} | 当前角色：**${sa.charName || "未知"}**（${sa.floorCount || 0} 楼 · TT=${sa.ttHost ? "是" : "否"} · 有效正则 ${sa.regexStats?.enabledTotal || 0} 条 / ReDoS 线索 ${sa.regexStats?.redosCount || 0} 条）`,
     "",
-    "## 📊 四维分项得分",
+    `## 📊 ${s.dimensions?.length || 4}维分项得分`,
     ...(s.dimensions || []).map((d) =>
       d.status === "ok"
         ? `- **${d.label}**：**${d.score} / ${d.max}**`
@@ -578,15 +617,27 @@ export function formatEnvBenchmarkMarkdown(report, { version = "" } = {}) {
       sw.status === "ok" && sw.kind !== "panel" && Number(sw.targetFloors) > 0
         ? ` → ${sw.targetFloors} 楼`
         : "";
-    const swKindLabel = sw.kind === "panel" ? "开面板" : sw.kind === "roundtrip" ? "开关回合" : "切聊";
+    const swKindLabel = sw.kind === "panel" ? "开面板" : sw.kind === "roundtrip" ? "开关回合" : "单次切聊";
     const swSplitNote =
       sw.kind === "roundtrip" && Number.isFinite(sw.closeDurationMs) && Number.isFinite(sw.openDurationMs)
         ? `（关 ${Math.round(sw.closeDurationMs)}ms + 开 ${Math.round(sw.openDurationMs)}ms）`
         : "";
     lines.push(
       sw.status === "ok"
-        ? `- **切聊/面板响应 (${swKindLabel}${swFloorNote})**：耗时 **${Math.round(sw.durationMs)}ms**${swSplitNote} · 最高帧间隔 ${Math.round(sw.maxGapMs)}ms · LongTask ${sw.longTasks?.count ?? 0} 次`
-        : "- **切聊/面板响应**：已跳过"
+        ? `- **切聊开关回合 (${swKindLabel}${swFloorNote})**：耗时 **${Math.round(sw.durationMs)}ms**${swSplitNote} · 最高帧间隔 ${Math.round(sw.maxGapMs)}ms · LongTask ${sw.longTasks?.count ?? 0} 次`
+        : "- **切聊开关回合**：已跳过"
+    );
+  }
+  if (report.panelResult && report.panelResult.status !== "omitted") {
+    const pr = report.panelResult;
+    const prSplitNote =
+      pr.status === "ok" && Number.isFinite(pr.personaOpenMs) && Number.isFinite(pr.charSwitchMs)
+        ? `（开人设 ${Math.round(pr.personaOpenMs)}ms + 切角色卡 ${Math.round(pr.charSwitchMs)}ms）`
+        : "";
+    lines.push(
+      pr.status === "ok"
+        ? `- **面板切换响应 (人设 → 角色卡)**：耗时 **${Math.round(pr.durationMs)}ms**${prSplitNote} · 最高帧间隔 ${Math.round(pr.maxGapMs)}ms · LongTask ${pr.longTasks?.count ?? 0} 次`
+        : "- **面板切换响应**：已跳过"
     );
   }
 
@@ -610,6 +661,7 @@ export function createEnvBenchmark({
   getTurboSummary = null,
   scrollDurationSec = 8,
   switchTimeoutSec = 30,
+  panelTimeoutSec = 30,
 } = {}) {
   const doc = win?.document || null;
   let running = false;
@@ -791,16 +843,117 @@ export function createEnvBenchmark({
     return false;
   }
 
+  function waitTwoRafsHelper(token, isSettled, onDone) {
+    let settleTimer = null;
+    let rafId1 = 0;
+    let rafId2 = 0;
+    let done = false;
+    const clear = () => {
+      if (settleTimer != null) { tryCall(() => win.clearTimeout(settleTimer)); settleTimer = null; }
+      if (rafId1 && typeof win?.cancelAnimationFrame === "function") {
+        tryCall(() => win.cancelAnimationFrame(rafId1));
+        rafId1 = 0;
+      }
+      if (rafId2 && typeof win?.cancelAnimationFrame === "function") {
+        tryCall(() => win.cancelAnimationFrame(rafId2));
+        rafId2 = 0;
+      }
+    };
+    const complete = () => {
+      if (done || isSettled() || token !== runToken) return;
+      done = true;
+      clear();
+      onDone();
+    };
+    if (typeof win?.requestAnimationFrame === "function") {
+      rafId1 = win.requestAnimationFrame(() => {
+        rafId1 = 0;
+        if (done || isSettled() || token !== runToken) return;
+        rafId2 = win.requestAnimationFrame(() => {
+          rafId2 = 0;
+          complete();
+        });
+      });
+      settleTimer = win?.setTimeout?.(() => complete(), 4000);
+    } else {
+      complete();
+    }
+    return clear;
+  }
+
+  function hasHiddenClassOrStyle(el) {
+    let cur = el;
+    let steps = 0;
+    while (cur && cur.nodeType === 1 && steps++ < 10) {
+      const cl = cur.classList;
+      if (cl && (cl.contains("closedDrawer") || cl.contains("displayNone") || cl.contains("aum-native-hidden"))) {
+        return true;
+      }
+      if (cur.hidden || cur.getAttribute?.("aria-hidden") === "true") return true;
+      if (cur.style?.display === "none") return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function isPanelElementVisible(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (hasHiddenClassOrStyle(el)) return false;
+    if (typeof el.checkVisibility === "function") {
+      const vis = tryCall(() => el.checkVisibility({ visibilityProperty: true, opacityProperty: true }), true);
+      if (!vis) return false;
+    }
+    const cs = tryCall(() => win?.getComputedStyle?.(el), null);
+    if (cs && (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0)) return false;
+    const rect = tryCall(() => el.getBoundingClientRect?.(), null);
+    if (rect && (rect.width <= 0 || rect.height <= 0)) return false;
+    return true;
+  }
+
+  function isPersonaPanelOpen() {
+    if (!doc) return false;
+    const drawer = tryCall(() => doc.getElementById?.("PersonaManagement"), null);
+    const aum = tryCall(() => doc.getElementById?.("au-user-manager"), null);
+    const nativeBlock = tryCall(() => doc.getElementById?.("persona-management-block"), null);
+    const avatarBlock = tryCall(() => doc.getElementById?.("user_avatar_block"), null);
+    if (drawer) {
+      if (hasHiddenClassOrStyle(drawer)) return false;
+      if (drawer.classList?.contains("openDrawer")) return true;
+      if (isPanelElementVisible(drawer)) return true;
+    }
+    for (const el of [aum, nativeBlock, avatarBlock]) {
+      if (el && isPanelElementVisible(el)) return true;
+    }
+    return false;
+  }
+
+  function isCharacterPanelOpen() {
+    if (!doc) return false;
+    const charBlock =
+      tryCall(() => doc.getElementById?.("rm_print_characters_block"), null) ||
+      tryCall(() => doc.getElementById?.("rm_characters_block"), null);
+    if (charBlock) return isPanelElementVisible(charBlock);
+    const rightNav = tryCall(() => doc.getElementById?.("right-nav-panel"), null);
+    if (rightNav && !hasHiddenClassOrStyle(rightNav)) {
+      if (rightNav.classList?.contains("openDrawer")) return true;
+      return isPanelElementVisible(rightNav);
+    }
+    return false;
+  }
+
   function measureSwitchPhase(token) {
     return new Promise((resolve) => {
       const ctx = tryCall(() => (typeof context === "function" ? context() : null), null);
       const es = ctx?.eventSource;
       const et = ctx?.event_types || ctx?.eventTypes || {};
       const chatChangedEv = et.CHAT_CHANGED || "chat_id_changed";
+      const startedInChat = hasActiveChatContext(ctx);
 
       stage = "switch";
-      stageTitle = `开关回合响应测试 (${switchTimeoutSec}s 内)`;
-      hintText = "1/2 请点「关闭聊天」（也可直接切另一张卡）";
+      stageTitle = `切聊开关回合 (${switchTimeoutSec}s 内)`;
+      hintText = startedInChat
+        ? "1/2 请点「关闭聊天」（也可直切另一张卡）"
+        : "1/2 当前已在主页 · 请先点进聊天";
       elapsedSec = 0;
       stageDurationSec = switchTimeoutSec;
       emit();
@@ -810,13 +963,12 @@ export function createEnvBenchmark({
       let actionStartAt = null;
       let measuring = false;
       let closeRecord = null;
+      let openRecord = null;
       let maxGapMs = 0;
       let lastTs = 0;
       let rafId = 0;
       let settled = false;
-      let settleTimer = null;
-      let settleRafId1 = 0;
-      let settleRafId2 = 0;
+      let cancelSettle = () => {};
       let timeoutTimer = null;
       let tickTimer = null;
       let offEv = null;
@@ -833,43 +985,6 @@ export function createEnvBenchmark({
         if (typeof win?.requestAnimationFrame === "function") rafId = win.requestAnimationFrame(step);
       };
       if (typeof win?.requestAnimationFrame === "function") rafId = win.requestAnimationFrame(step);
-
-      const clearSettleHandles = () => {
-        if (settleTimer != null) { tryCall(() => win.clearTimeout(settleTimer)); settleTimer = null; }
-        if (settleRafId1 && typeof win?.cancelAnimationFrame === "function") {
-          tryCall(() => win.cancelAnimationFrame(settleRafId1));
-          settleRafId1 = 0;
-        }
-        if (settleRafId2 && typeof win?.cancelAnimationFrame === "function") {
-          tryCall(() => win.cancelAnimationFrame(settleRafId2));
-          settleRafId2 = 0;
-        }
-      };
-
-      const waitTwoRafs = (onDone) => {
-        clearSettleHandles();
-        let done = false;
-        const complete = () => {
-          if (done || settled || token !== runToken) return;
-          done = true;
-          clearSettleHandles();
-          onDone();
-        };
-        if (typeof win?.requestAnimationFrame === "function") {
-          settleRafId1 = win.requestAnimationFrame(() => {
-            settleRafId1 = 0;
-            if (done || settled || token !== runToken) return;
-            settleRafId2 = win.requestAnimationFrame(() => {
-              settleRafId2 = 0;
-              complete();
-            });
-          });
-          // Safety fallback only when tab is backgrounded or rAF is throttled
-          settleTimer = win?.setTimeout?.(() => complete(), 4000);
-        } else {
-          complete();
-        }
-      };
 
       const onTrigger = (e) => {
         if (settled || token !== runToken || measuring) return;
@@ -898,7 +1013,7 @@ export function createEnvBenchmark({
             measuring = true;
             hintText = "正在结算关闭聊天与主页绘制…";
             emit();
-            waitTwoRafs(() => {
+            cancelSettle = waitTwoRafsHelper(token, () => settled, () => {
               const closeMs = Math.max(16, safeNow(win) - t0);
               closeRecord = {
                 durationMs: Math.round(closeMs),
@@ -906,6 +1021,13 @@ export function createEnvBenchmark({
               };
               measuring = false;
               actionStartAt = null;
+              if (openRecord) {
+                finish("ok", openRecord.durationMs + closeRecord.durationMs, "roundtrip", {
+                  closeDurationMs: closeRecord.durationMs,
+                  openDurationMs: openRecord.durationMs,
+                });
+                return;
+              }
               hintText = `2/2 已录关闭 (${closeRecord.durationMs}ms) · 请点进聊天完成回合`;
               emit();
             });
@@ -915,9 +1037,9 @@ export function createEnvBenchmark({
           measuring = true;
           const curFloors = Array.isArray(liveCtx?.chat) ? liveCtx.chat.length : 0;
           if (curFloors > 0) landedFloors = curFloors;
-          hintText = closeRecord ? "正在结算开启聊天与回合绘制…" : "正在结算切聊绘制…";
+          hintText = closeRecord ? "正在结算开启聊天与回合绘制…" : "正在结算开启聊天绘制…";
           emit();
-          waitTwoRafs(() => {
+          cancelSettle = waitTwoRafsHelper(token, () => settled, () => {
             const openMs = Math.max(16, safeNow(win) - t0);
             measuring = false;
             if (closeRecord) {
@@ -925,6 +1047,14 @@ export function createEnvBenchmark({
                 closeDurationMs: closeRecord.durationMs,
                 openDurationMs: Math.round(openMs),
               });
+            } else if (!startedInChat) {
+              openRecord = {
+                durationMs: Math.round(openMs),
+                eventMs: Math.round(Math.max(0, tEvent - t0)),
+              };
+              actionStartAt = null;
+              hintText = `2/2 已录开启 (${openRecord.durationMs}ms) · 请点「关闭聊天」完成回合`;
+              emit();
             } else {
               finish("ok", openMs, "chat", {
                 closeDurationMs: null,
@@ -944,7 +1074,7 @@ export function createEnvBenchmark({
       const finish = (status, durationMs = 0, kind = "roundtrip", extra = {}) => {
         if (settled) return;
         settled = true;
-        clearSettleHandles();
+        cancelSettle();
         if (timeoutTimer != null) tryCall(() => win.clearTimeout(timeoutTimer));
         if (tickTimer != null) tryCall(() => win.clearInterval(tickTimer));
         if (rafId && typeof win?.cancelAnimationFrame === "function") tryCall(() => win.cancelAnimationFrame(rafId));
@@ -978,7 +1108,192 @@ export function createEnvBenchmark({
     });
   }
 
-  async function start({ includeSwitch = true, requireInChat = true } = {}) {
+  function measurePanelPhase(token) {
+    return new Promise((resolve) => {
+      const wasPersonaOpen = isPersonaPanelOpen();
+      let stepKind = "await_persona";
+      let personaArmed = !wasPersonaOpen;
+      let charArmed = false;
+      let measuring = false;
+      let personaOpenMs = null;
+      let lastTriggerAt = null;
+      let maxGapMs = 0;
+      let lastTs = 0;
+      let rafId = 0;
+      let settled = false;
+      let cancelSettle = () => {};
+      let pollTimer = null;
+      let timeoutTimer = null;
+      let tickTimer = null;
+      const observers = [];
+
+      stage = "panel";
+      stageTitle = `面板切换测试 (${panelTimeoutSec}s 内)`;
+      hintText = wasPersonaOpen
+        ? "1/2 人设面板已开 · 请先收起或重开「User 人设管理」"
+        : "1/2 请点开「User 人设管理」面板";
+      elapsedSec = 0;
+      stageDurationSec = panelTimeoutSec;
+      emit();
+
+      const perfMon = createPerfMonitors(win);
+      const startAt = safeNow(win);
+
+      const stepRaf = (ts) => {
+        if (settled || token !== runToken) return;
+        const cur = typeof ts === "number" && ts > 0 ? ts : safeNow(win);
+        if ((lastTriggerAt !== null || measuring) && lastTs > 0) {
+          const gap = Math.max(0, cur - lastTs);
+          if (gap > maxGapMs) maxGapMs = gap;
+        }
+        lastTs = cur;
+        if (typeof win?.requestAnimationFrame === "function") rafId = win.requestAnimationFrame(stepRaf);
+      };
+      if (typeof win?.requestAnimationFrame === "function") rafId = win.requestAnimationFrame(stepRaf);
+
+      const evaluate = () => {
+        if (settled || token !== runToken || measuring) return;
+        if (stepKind === "await_persona") {
+          const pOpen = isPersonaPanelOpen();
+          if (!personaArmed) {
+            if (!pOpen) personaArmed = true;
+            return;
+          }
+          if (!pOpen) return;
+          measuring = true;
+          const nowTs = safeNow(win);
+          const t0 = lastTriggerAt !== null && nowTs - lastTriggerAt < 15000 ? lastTriggerAt : nowTs;
+          lastTriggerAt = null;
+          hintText = "正在结算「User 人设管理」面板展开…";
+          emit();
+          cancelSettle = waitTwoRafsHelper(token, () => settled, () => {
+            personaOpenMs = Math.max(16, Math.round(safeNow(win) - t0));
+            measuring = false;
+            lastTriggerAt = null;
+            stepKind = "await_character";
+            charArmed = !isCharacterPanelOpen();
+            hintText = `2/2 人设已开 (${personaOpenMs}ms) · 请切到「角色卡管理」面板`;
+            emit();
+          });
+          return;
+        }
+
+        if (stepKind === "await_character") {
+          const cOpen = isCharacterPanelOpen();
+          if (!charArmed) {
+            if (!cOpen) charArmed = true;
+            return;
+          }
+          if (!cOpen) return;
+          measuring = true;
+          const nowTs = safeNow(win);
+          const t0 = lastTriggerAt !== null && nowTs - lastTriggerAt < 15000 ? lastTriggerAt : nowTs;
+          lastTriggerAt = null;
+          hintText = "正在结算「角色卡管理」面板切换…";
+          emit();
+          cancelSettle = waitTwoRafsHelper(token, () => settled, () => {
+            const charSwitchMs = Math.max(16, Math.round(safeNow(win) - t0));
+            measuring = false;
+            finish("ok", (personaOpenMs || 0) + charSwitchMs, {
+              personaOpenMs: personaOpenMs || 0,
+              charSwitchMs,
+            });
+          });
+        }
+      };
+
+      const onTrigger = (e) => {
+        if (settled || token !== runToken || measuring) return;
+        if (e?.type === "keydown" && e.key !== "Enter") return;
+        const t = e?.target;
+        if (!t || tryCall(() => t.closest?.("#freesia-turbo-01-min-pill, #freesia-turbo-01-panel"), null)) return;
+        lastTriggerAt = safeNow(win);
+        if (stepKind === "await_persona" && !personaArmed) {
+          const hitPersonaBtn = tryCall(
+            () => Boolean(t.closest?.('#persona-management-button, [data-drawer="PersonaManagement"], [data-tle*="persona" i]')),
+            false
+          );
+          if (hitPersonaBtn) personaArmed = true;
+        } else if (stepKind === "await_character" && !charArmed) {
+          const hitCharBtn = tryCall(
+            () => Boolean(t.closest?.('#rightNavDrawerIcon, [data-drawer="right-nav-panel"], [data-tle*="character" i]')),
+            false
+          );
+          if (hitCharBtn) charArmed = true;
+        }
+        evaluate();
+      };
+      doc?.addEventListener?.("click", onTrigger, true);
+      doc?.addEventListener?.("keydown", onTrigger, true);
+
+      if (typeof win?.MutationObserver === "function" && doc) {
+        const obsTargets = [
+          tryCall(() => doc.getElementById?.("top-settings-holder"), null),
+          tryCall(() => doc.getElementById?.("PersonaManagement"), null),
+          tryCall(() => doc.getElementById?.("right-nav-panel"), null),
+          tryCall(() => doc.getElementById?.("rm_print_characters_block"), null),
+          tryCall(() => doc.getElementById?.("au-user-manager"), null),
+        ].filter(Boolean);
+        for (const el of obsTargets) {
+          const mo = new win.MutationObserver(() => evaluate());
+          tryCall(() => mo.observe(el, {
+            childList: true,
+            subtree: el.id === "top-settings-holder" || el.id === "PersonaManagement" || el.id === "right-nav-panel",
+            attributes: true,
+            attributeFilter: ["class", "style", "hidden", "aria-hidden"],
+          }));
+          observers.push(mo);
+        }
+        if (doc.body) {
+          const moBody = new win.MutationObserver(() => evaluate());
+          tryCall(() => moBody.observe(doc.body, {
+            childList: true,
+            attributes: true,
+            attributeFilter: ["class", "style", "data-tle-overlay"],
+          }));
+          observers.push(moBody);
+        }
+      }
+
+      const finish = (status, durationMs = 0, extra = {}) => {
+        if (settled) return;
+        settled = true;
+        cancelSettle();
+        if (pollTimer != null) tryCall(() => win.clearInterval(pollTimer));
+        if (timeoutTimer != null) tryCall(() => win.clearTimeout(timeoutTimer));
+        if (tickTimer != null) tryCall(() => win.clearInterval(tickTimer));
+        if (rafId && typeof win?.cancelAnimationFrame === "function") tryCall(() => win.cancelAnimationFrame(rafId));
+        for (const mo of observers) tryCall(() => mo.disconnect());
+        doc?.removeEventListener?.("click", onTrigger, true);
+        doc?.removeEventListener?.("keydown", onTrigger, true);
+        const perf = perfMon.snapshot();
+        perfMon.disconnect();
+        activeSkipFn = null;
+        resolve({
+          status,
+          kind: "panel-switch",
+          durationMs: Math.round(durationMs),
+          personaOpenMs: extra.personaOpenMs ?? null,
+          charSwitchMs: extra.charSwitchMs ?? null,
+          maxGapMs: Math.round(maxGapMs),
+          ...perf,
+        });
+      };
+
+      activeSkipFn = () => finish("skipped", 0);
+      activeStopFn = () => finish("aborted", 0);
+
+      pollTimer = win?.setInterval?.(() => evaluate(), 80);
+      tickTimer = win?.setInterval?.(() => {
+        if (settled || token !== runToken) return;
+        elapsedSec = Math.min(panelTimeoutSec, Math.max(1, Math.round((safeNow(win) - startAt) / 1000)));
+        emit();
+      }, 500);
+      timeoutTimer = win?.setTimeout?.(() => finish("skipped", 0), Math.max(3000, panelTimeoutSec * 1000));
+    });
+  }
+
+  async function start({ includeSwitch = true, includePanel = false, requireInChat = true } = {}) {
     if (running) return null;
     const preCtx = tryCall(() => (typeof context === "function" ? context() : null), null);
     if (requireInChat && !hasActiveChatContext(preCtx)) {
@@ -1047,8 +1362,8 @@ export function createEnvBenchmark({
         const switchGate = await awaitUserGate(
           token,
           "await_switch",
-          "2/3 滚动已完成",
-          "点「测开关回合」后，先点「关闭聊天」，回主页再点进聊天（也支持直切另一张卡）"
+          "滚动已完成",
+          "保持在聊天内点「测开关回合」，开始后再点关闭聊天→重进聊天"
         );
         if (switchGate === "abort" || token !== runToken || !running) return null;
         if (switchGate === "go") {
@@ -1057,7 +1372,22 @@ export function createEnvBenchmark({
         }
       }
 
-      const score = computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult, switchResult });
+      let panelResult = includePanel ? { status: "skipped" } : null;
+      if (includePanel) {
+        const panelGate = await awaitUserGate(
+          token,
+          "await_panel",
+          "切聊阶段已完成",
+          "点「测面板」后，先打开「User 人设管理」，再切换到「角色卡管理」"
+        );
+        if (panelGate === "abort" || token !== runToken || !running) return null;
+        if (panelGate === "go") {
+          panelResult = await measurePanelPhase(token);
+          if (token !== runToken || !running || panelResult.status === "aborted") return null;
+        }
+      }
+
+      const score = computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult, switchResult, panelResult });
       const report = {
         finishedAt: new Date().toISOString(),
         previousScore: previousReport?.score?.totalScore ?? null,
@@ -1065,6 +1395,7 @@ export function createEnvBenchmark({
         idleReport,
         scrollResult,
         switchResult,
+        panelResult,
         score,
       };
       lastReport = report;

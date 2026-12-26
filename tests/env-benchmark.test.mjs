@@ -470,3 +470,215 @@ test("createEnvBenchmark executes full 4-stage pipeline, supports skipStep, and 
   bench.destroy();
   idleHeatProbe.destroy();
 });
+
+test("createEnvBenchmark supports reverse open->close roundtrip and panel-switch (persona -> character card)", async () => {
+  const callbacks = new Map();
+  let nextId = 1;
+  let clockMs = 100;
+  const eventSource = new EventEmitter();
+  const storage = new Map();
+  const mutObservers = [];
+
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      contains: (c) => set.has(c),
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+    };
+  };
+  const personaDrawer = {
+    nodeType: 1,
+    id: "PersonaManagement",
+    classList: makeClassList(["closedDrawer"]),
+    style: { display: "none" },
+    getBoundingClientRect: () => ({
+      width: personaDrawer.classList.contains("openDrawer") ? 360 : 0,
+      height: personaDrawer.classList.contains("openDrawer") ? 600 : 0,
+    }),
+  };
+  const charBlock = {
+    nodeType: 1,
+    id: "rm_print_characters_block",
+    classList: makeClassList([]),
+    style: { display: "none" },
+    getBoundingClientRect: () => ({
+      width: charBlock.style.display === "block" ? 360 : 0,
+      height: charBlock.style.display === "block" ? 600 : 0,
+    }),
+  };
+  const topSettingsHolder = { nodeType: 1, id: "top-settings-holder" };
+
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    performance: { now: () => (clockMs += 10) },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    requestAnimationFrame: (cb) => {
+      const id = nextId++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => callbacks.delete(id),
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+    MutationObserver: class {
+      constructor(cb) { this.cb = cb; mutObservers.push(this); }
+      observe(target) { this.target = target; }
+      disconnect() {}
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle: (el) => {
+      if (el === personaDrawer) {
+        const open = personaDrawer.classList.contains("openDrawer");
+        return { display: open ? "block" : "none", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" };
+      }
+      if (el === charBlock) {
+        const open = charBlock.style.display === "block";
+        return { display: open ? "block" : "none", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" };
+      }
+      return { display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" };
+    },
+    document: {
+      documentElement: { nodeType: 1, children: [] },
+      head: { nodeType: 1 },
+      body: { nodeType: 1, children: [] },
+      styleSheets: [],
+      getElementById: (id) => {
+        if (id === "PersonaManagement") return personaDrawer;
+        if (id === "rm_print_characters_block") return charBlock;
+        if (id === "top-settings-holder") return topSettingsHolder;
+        return null;
+      },
+      getAnimations: () => [],
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  };
+
+  const ctx = {
+    characterId: 0,
+    chat: [{}],
+    characters: { 0: { name: "虞清晖", data: {} } },
+    eventSource,
+    event_types: { CHAT_CHANGED: "chat_id_changed" },
+  };
+  const idleHeatProbe = createIdleHeatProbe({ win, context: () => ctx });
+  const bench = createEnvBenchmark({
+    win,
+    context: () => ctx,
+    idleHeatProbe,
+    scrollDurationSec: 2,
+    switchTimeoutSec: 5,
+    panelTimeoutSec: 5,
+  });
+
+  const pumpAllRafs = (ts) => {
+    for (const [id, fn] of Array.from(callbacks.entries())) {
+      callbacks.delete(id);
+      fn(ts);
+    }
+  };
+
+  const p = bench.start({ includeSwitch: true, includePanel: true });
+  await new Promise((r) => setTimeout(r, 20));
+  bench.skipStep(); // skip idle
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "await_scroll");
+  bench.skipStep(); // skip scroll
+
+  // Simulate user closing chat BEFORE pressing 测开关回合
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "await_switch");
+  ctx.characterId = undefined;
+  ctx.chat = [];
+  assert.equal(bench.confirmStep(), true);
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "switch");
+  // Step 1: open chat
+  ctx.characterId = 0;
+  ctx.chat = [{}];
+  eventSource.emit("chat_id_changed", "yu_chat.jsonl");
+  clockMs += 150;
+  pumpAllRafs(clockMs);
+  clockMs += 120;
+  pumpAllRafs(clockMs);
+  // Still in switch waiting for close!
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "switch");
+
+  // Step 2: close chat -> completes reverse open->close roundtrip
+  ctx.characterId = undefined;
+  ctx.chat = [];
+  eventSource.emit("chat_id_changed", "");
+  clockMs += 90;
+  pumpAllRafs(clockMs);
+  clockMs += 60;
+  pumpAllRafs(clockMs);
+
+  // Gate 3: await_panel -> confirmStep() enters panel phase
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "await_panel");
+  assert.equal(bench.confirmStep(), true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "panel");
+
+  // Panel Step 1: open User Persona management drawer
+  personaDrawer.classList.remove("closedDrawer");
+  personaDrawer.classList.add("openDrawer");
+  personaDrawer.style.display = "block";
+  for (const mo of mutObservers) if (mo.target === personaDrawer) mo.cb([]);
+  clockMs += 110;
+  pumpAllRafs(clockMs);
+  clockMs += 80;
+  pumpAllRafs(clockMs);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "panel");
+
+  // Panel Step 2: switch to Character Card management drawer
+  personaDrawer.classList.remove("openDrawer");
+  personaDrawer.classList.add("closedDrawer");
+  personaDrawer.style.display = "none";
+  charBlock.style.display = "block";
+  for (const mo of mutObservers) if (mo.target === charBlock) mo.cb([]);
+  clockMs += 130;
+  pumpAllRafs(clockMs);
+  clockMs += 90;
+  pumpAllRafs(clockMs);
+
+  const rep = await p;
+  assert.ok(rep);
+  assert.equal(rep.switchResult.status, "ok");
+  assert.equal(rep.switchResult.kind, "roundtrip");
+  assert.ok(rep.switchResult.openDurationMs >= 250);
+  assert.ok(rep.switchResult.closeDurationMs >= 140);
+  assert.equal(rep.panelResult.status, "ok");
+  assert.equal(rep.panelResult.kind, "panel-switch");
+  assert.ok(rep.panelResult.personaOpenMs >= 180);
+  assert.ok(rep.panelResult.charSwitchMs >= 200);
+  assert.equal(rep.panelResult.durationMs, rep.panelResult.personaOpenMs + rep.panelResult.charSwitchMs);
+
+  const switchDim = rep.score.dimensions.find((d) => d.key === "switch");
+  const panelDim = rep.score.dimensions.find((d) => d.key === "panel");
+  assert.equal(switchDim.label, "切聊开关回合");
+  assert.equal(panelDim.label, "面板切换响应");
+  assert.equal(panelDim.max, 20);
+  assert.ok(panelDim.score >= 17);
+
+  const md = formatEnvBenchmarkMarkdown(rep, { version: "1.4.74" });
+  assert.doesNotMatch(md, /切聊\/面板响应/);
+  assert.match(md, /切聊开关回合 \(开关回合/);
+  assert.match(md, /面板切换响应 \(人设 → 角色卡\)/);
+
+  bench.destroy();
+  idleHeatProbe.destroy();
+});
