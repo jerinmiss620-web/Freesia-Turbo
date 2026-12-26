@@ -836,9 +836,95 @@ function wideDiagnosticQuant(node) {
   const atom = unwrapDiagnosticGroup(q?.child);
   return q && (atom?.type === "any" || atom?.type === "class" && atom.isAll);
 }
+const WS_DIAGNOSTIC_CHARS = new Set([" ", "\t", "\r", "\n", "\u3000", "\xa0", "\f", "\v"]);
+function isWhitespaceOnlyAtom(node) {
+  node = unwrapDiagnosticGroup(node);
+  if (!node) return false;
+  if (node.type === "char") return WS_DIAGNOSTIC_CHARS.has(node.value);
+  if (node.type === "builtin") return node.kind === "s";
+  if (node.type === "class") return isWhitespaceOnlyClass(node);
+  if (node.type === "quant") return isWhitespaceOnlyAtom(node.child);
+  if (node.type === "seq") return node.items.length > 0 && node.items.every(isWhitespaceOnlyAtom);
+  if (node.type === "alt") return node.branches.length > 0 && node.branches.every(isWhitespaceOnlyAtom);
+  return false;
+}
+function collectWhitespaceChars(node) {
+  node = unwrapDiagnosticGroup(node);
+  if (!node) return new Set();
+  if (node.type === "char") return WS_DIAGNOSTIC_CHARS.has(node.value) ? new Set([node.value]) : new Set();
+  if (node.type === "builtin") return node.kind === "s" ? new Set(WS_DIAGNOSTIC_CHARS) : new Set();
+  if (node.type === "class") {
+    if (!isWhitespaceOnlyClass(node)) return new Set();
+    const out = new Set();
+    for (const p of node.parts) {
+      if (p.type === "char" && WS_DIAGNOSTIC_CHARS.has(p.value)) out.add(p.value);
+      else if (p.type === "builtin" && p.kind === "s") {
+        for (const ch of WS_DIAGNOSTIC_CHARS) out.add(ch);
+      }
+    }
+    return out;
+  }
+  if (node.type === "quant") return collectWhitespaceChars(node.child);
+  if (node.type === "seq") {
+    const out = new Set();
+    for (const it of node.items) {
+      for (const ch of collectWhitespaceChars(it)) out.add(ch);
+    }
+    return out;
+  }
+  if (node.type === "alt") {
+    const out = new Set();
+    for (const b of node.branches) {
+      for (const ch of collectWhitespaceChars(b)) out.add(ch);
+    }
+    return out;
+  }
+  return new Set();
+}
+function whitespaceOverlapChars(leftNode, rightNode) {
+  const left = collectWhitespaceChars(leftNode);
+  if (left.size === 0) return new Set();
+  const right = collectWhitespaceChars(rightNode);
+  const shared = new Set();
+  for (const ch of left) {
+    if (right.has(ch)) shared.add(ch);
+  }
+  return shared;
+}
+function atomExplicitlyHasNewline(node) {
+  node = unwrapDiagnosticGroup(node);
+  if (!node) return false;
+  if (node.type === "char") return node.value === "\n";
+  if (node.type === "class") {
+    return !node.negated && !node.isAll && node.parts.some(
+      (p) => (p.type === "char" && p.value === "\n") || (p.type === "range" && p.from <= 10 && 10 <= p.to)
+    );
+  }
+  if (node.type === "quant") return atomExplicitlyHasNewline(node.child);
+  if (node.type === "seq") return node.items.some(atomExplicitlyHasNewline);
+  if (node.type === "alt") return node.branches.some(atomExplicitlyHasNewline);
+  return false;
+}
 function whitespaceDiagnosticQuant(node) {
   const q = unboundedQuant(node);
-  return q && isWhitespaceOnlyClass(unwrapDiagnosticGroup(q.child));
+  if (q) return isWhitespaceOnlyAtom(q.child);
+  const u = unwrapDiagnosticGroup(node);
+  if (u?.type === "seq") return u.items.every(isWhitespaceOnlyAtom) && u.items.some(whitespaceDiagnosticQuant);
+  return false;
+}
+function isBoundedWhitespaceItem(node) {
+  const u = unwrapDiagnosticGroup(node);
+  return Boolean(u && !whitespaceDiagnosticQuant(u) && isWhitespaceOnlyAtom(u));
+}
+function isLeadingSkippablePrefix(node) {
+  node = unwrapDiagnosticGroup(node);
+  if (!node) return false;
+  if (node.type === "anchor" || isAssertion(node)) return true;
+  if (isWhitespaceOnlyAtom(node)) return true;
+  if (node.type === "quant") return isLeadingSkippablePrefix(node.child);
+  if (node.type === "seq") return node.items.length > 0 && node.items.every(isLeadingSkippablePrefix);
+  if (node.type === "alt") return node.branches.length > 0 && node.branches.every(isLeadingSkippablePrefix);
+  return false;
 }
 function literalChoices(node, limit = 24) {
   node = unwrapDiagnosticGroup(node);
@@ -898,9 +984,8 @@ function leadingDiagnosticTags(node) {
     }
     if (it.type === "anchor" || isAssertion(it)) continue;
     if (it.type === "char" && it.value === "`") { fence = true; continue; }
-    if (it.type === "char" && /\s/.test(it.value)) continue;
-    if (it.type === "quant" && (isWhitespaceOnlyClass(it.child) ||
-        (fence && it.child.type === "class" && !it.child.negated))) continue;
+    if (isLeadingSkippablePrefix(it)) continue;
+    if (fence && it.type === "quant" && it.child.type === "class" && !it.child.negated) continue;
     if (diagnosticGroup(it) || it.type === "alt") {
       const nested = leadingDiagnosticTags(it);
       if (nested.strong) return nested;
@@ -994,17 +1079,109 @@ function hasLeadingTerminator(node) {
   return first?.type === "char" || first?.type === "quant" && first.min > 0 && first.child?.type === "char";
 }
 
+function seqEndsWithClosingTag(items, endIdx) {
+  if (!Array.isArray(items) || endIdx <= 0) return false;
+  const last = items[endIdx - 1];
+  if (diagnosticGroup(last) || unwrapDiagnosticGroup(last)?.type === "alt") {
+    return nodeEndsWithClosingTag(last);
+  }
+  let k = endIdx - 1;
+  if (items[k]?.type !== "char" || items[k].value !== ">") return false;
+  k--;
+  while (k >= 0 && whitespaceDiagnosticQuant(items[k])) k--;
+  let rightmostValid = false;
+  let leftmostChoices = null;
+  while (k >= 0) {
+    const cur = items[k];
+    if (cur?.type === "char" && /^[\w-]$/.test(cur.value)) {
+      rightmostValid = true;
+      leftmostChoices = [cur.value];
+      k--;
+      continue;
+    }
+    const choices = literalChoices(cur);
+    if (choices && choices.every((s) => /^[\w-]+$/.test(s))) {
+      rightmostValid = true;
+      leftmostChoices = choices;
+      k--;
+      continue;
+    }
+    break;
+  }
+  if (!rightmostValid || !leftmostChoices || !leftmostChoices.every((s) => /^[a-zA-Z]/.test(s))) return false;
+  if (k < 1) return false;
+  return (
+    items[k]?.type === "char" &&
+    items[k].value === "/" &&
+    items[k - 1]?.type === "char" &&
+    items[k - 1].value === "<"
+  );
+}
+function nodeEndsWithClosingTag(node) {
+  node = unwrapDiagnosticGroup(node);
+  if (!node) return false;
+  if (node.type === "alt") return node.branches.length > 0 && node.branches.every(nodeEndsWithClosingTag);
+  if (node.type === "seq") return seqEndsWithClosingTag(node.items, node.items.length);
+  return false;
+}
+function isTailWildcardMatchesAny(node, flags) {
+  const q = unboundedQuant(node);
+  if (!q || q.min !== 0) return false;
+  const atom = unwrapDiagnosticGroup(q.child);
+  return Boolean((atom?.type === "class" && atom.isAll) || (atom?.type === "any" && flags.includes("s")));
+}
+function isTailEndAnchoredAfterClosingTag(items, i, atEnd, trailingEndAnchor, prevEndsWithClosingTag, flags) {
+  const hasClosingBefore = i > 0 ? seqEndsWithClosingTag(items, i) : prevEndsWithClosingTag;
+  if (!hasClosingBefore) return false;
+  const it = items[i];
+  if (isTailWildcardMatchesAny(it, flags)) {
+    if (atEnd && i === items.length - 2) {
+      const next = unwrapDiagnosticGroup(items[i + 1]);
+      if (next?.type === "anchor" && next.kind === "$") return true;
+    }
+    if (i === items.length - 1 && trailingEndAnchor) return true;
+  }
+  const u = unwrapDiagnosticGroup(it);
+  if (atEnd && i === items.length - 1 && u?.type === "seq" && u.items.length === 2) {
+    const endAnchor = unwrapDiagnosticGroup(u.items[1]);
+    if (isTailWildcardMatchesAny(u.items[0], flags) && endAnchor?.type === "anchor" && endAnchor.kind === "$") {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Summarize only consuming paths. Groups are transparent, alternatives take
 // max rather than sum, and assertions are inspected independently (zero width).
-function wildcardPaths(node, memo) {
+// A trailing [\s\S]*$ (or .*$ with /s) directly after a literal closing tag is
+// anchored to end-of-match and does not participate in failure backtracking.
+function wildcardPaths(node, memo, atEnd = true, trailingEndAnchor = false, prevEndsWithClosingTag = false, flags = "") {
   node = unwrapDiagnosticGroup(node);
   if (!node || isAssertion(node)) return 0;
   if (memo.has(node)) return memo.get(node);
   let count = 0;
   if (wideDiagnosticQuant(node)) count = 1;
-  else if (node.type === "seq") count = node.items.reduce((sum, it) => sum + wildcardPaths(it, memo), 0);
-  else if (node.type === "alt") count = node.branches.reduce((max, b) => Math.max(max, wildcardPaths(b, memo)), 0);
-  else if (node.type === "quant" && node.max === 1) count = wildcardPaths(node.child, memo);
+  else if (node.type === "seq") {
+    for (let i = 0; i < node.items.length; i++) {
+      const it = node.items[i];
+      if (isTailEndAnchoredAfterClosingTag(node.items, i, atEnd, trailingEndAnchor, prevEndsWithClosingTag, flags)) {
+        continue;
+      }
+      const itemAtEnd = atEnd && i === node.items.length - 1;
+      const itemTrailingEndAnchor =
+        (i === node.items.length - 1 && trailingEndAnchor) ||
+        (atEnd && i === node.items.length - 2 && unwrapDiagnosticGroup(node.items[i + 1])?.type === "anchor" && unwrapDiagnosticGroup(node.items[i + 1]).kind === "$");
+      const itemPrevClosing = i > 0 ? seqEndsWithClosingTag(node.items, i) : prevEndsWithClosingTag;
+      count += wildcardPaths(it, memo, itemAtEnd, itemTrailingEndAnchor, itemPrevClosing, flags);
+    }
+  } else if (node.type === "alt") {
+    count = node.branches.reduce(
+      (max, b) => Math.max(max, wildcardPaths(b, memo, atEnd, trailingEndAnchor, prevEndsWithClosingTag, flags)),
+      0
+    );
+  } else if (node.type === "quant" && node.max === 1) {
+    count = wildcardPaths(node.child, memo, atEnd, trailingEndAnchor, prevEndsWithClosingTag, flags);
+  }
   memo.set(node, count);
   return count;
 }
@@ -1012,7 +1189,7 @@ function wildcardPaths(node, memo) {
 export function analyzeRegexDiagnostics(findStr) {
   const { source, flags } = parseRuleRegexParts(findStr);
   const features = { source, flags, tags: [], closingTags: [], strongAnchor: false, whitespaceSandwich: false,
-    weakLookahead: false, weakClosingTags: [], tempered: false, unanchoredTempered: false,
+    whitespaceSandwichNewline: false, weakLookahead: false, weakClosingTags: [], tempered: false, unanchoredTempered: false,
     serialWildcards: 0, serialProbeTokens: [], adjacentWildcards: false, nested: false, delimitedNested: false,
     overlappingBranches: false, wideWhitespace: false, complex: source.length > 420, parseFailed: false };
   if (!source) return features;
@@ -1023,6 +1200,7 @@ export function analyzeRegexDiagnostics(findStr) {
     features.strongAnchor = leading.strong;
     features.closingTags = [...closingDiagnosticTags(ast.root)];
     const pathCounts = new WeakMap();
+    wildcardPaths(ast.root, pathCounts, true, false, false, flags);
     function inspectAssertions(node) {
       if (!node) return;
       if (isAssertion(node)) { walk(node.child, false, false, true); return; }
@@ -1030,10 +1208,10 @@ export function analyzeRegexDiagnostics(findStr) {
       else if (node.type === "alt") node.branches.forEach(inspectAssertions);
       else if (node.child) inspectAssertions(node.child);
     }
-    function walk(node, repeated = false, outerDelimiter = false, anchored = false, candidate = false) {
+    function walk(node, repeated = false, outerDelimiter = false, anchored = false, candidate = false, seqContext = null) {
       node = unwrapDiagnosticGroup(node);
       if (!node) return;
-      features.serialWildcards = Math.max(features.serialWildcards, wildcardPaths(node, pathCounts));
+      features.serialWildcards = Math.max(features.serialWildcards, wildcardPaths(node, pathCounts, false, false, false, flags));
       if (node.type === "alt") {
         for (const b of node.branches) walk(b, repeated, outerDelimiter, anchored, candidate);
       } else if (node.type === "seq") {
@@ -1042,9 +1220,19 @@ export function analyzeRegexDiagnostics(findStr) {
         let consuming = candidate;
         let onePosition = false;
         let lineOverlap = 0;
+        const seqAtEnd = seqContext ? seqContext.atEnd : node === unwrapDiagnosticGroup(ast.root);
+        const seqTrailingEnd = seqContext ? seqContext.trailingEndAnchor : false;
+        const seqPrevClosing = seqContext ? seqContext.prevEndsWithClosingTag : false;
         // Literal delimiters *between* wide segments are useful poison
         // sample ingredients; omit the terminal suffix to force failure.
-        const wideIndices = items.map((it, i) => wideDiagnosticQuant(it) ? i : -1).filter(i => i >= 0);
+        const wideIndices = items
+          .map((it, i) =>
+            wideDiagnosticQuant(it) &&
+            !isTailEndAnchoredAfterClosingTag(items, i, seqAtEnd, seqTrailingEnd, seqPrevClosing, flags)
+              ? i
+              : -1
+          )
+          .filter(i => i >= 0);
         for (let k = 1; k < wideIndices.length && features.serialProbeTokens.length < 8; k++) {
           let token = "";
           for (const it of items.slice(wideIndices[k-1]+1, wideIndices[k])) {
@@ -1059,13 +1247,38 @@ export function analyzeRegexDiagnostics(findStr) {
           const it = items[i], n = unwrapDiagnosticGroup(it);
           if (n.type === "anchor" && n.kind === "^" && !flags.includes("m")) onePosition = true;
           if (readTagAt(items, i).length || leadingDiagnosticTags(it).strong) prefixAnchored = true;
-          if (whitespaceDiagnosticQuant(it) && wideDiagnosticQuant(items[i+1]) && whitespaceDiagnosticQuant(items[i+2])) features.whitespaceSandwich = true;
+          if (whitespaceDiagnosticQuant(it) && wideDiagnosticQuant(items[i+1])) {
+            let rightIdx = i + 2;
+            while (rightIdx < items.length && isBoundedWhitespaceItem(items[rightIdx])) rightIdx++;
+            if (rightIdx < items.length && whitespaceDiagnosticQuant(items[rightIdx])) {
+              const sharedWs = whitespaceOverlapChars(it, items[rightIdx]);
+              if (sharedWs.size > 0) {
+                features.whitespaceSandwich = true;
+                if (
+                  sharedWs.has("\n") &&
+                  (atomExplicitlyHasNewline(it) ||
+                    atomExplicitlyHasNewline(items[rightIdx]) ||
+                    (i > 0 && atomExplicitlyHasNewline(items[i - 1])) ||
+                    items.slice(i + 2, rightIdx).some(atomExplicitlyHasNewline))
+                ) {
+                  features.whitespaceSandwichNewline = true;
+                }
+              }
+            }
+          }
           if (wideDiagnosticQuant(it) && wideDiagnosticQuant(items[i+1])) features.adjacentWildcards = true;
           const q = unboundedQuant(it);
           if (q && unwrapDiagnosticGroup(q.child)?.type === "class" && unwrapDiagnosticGroup(q.child).negated &&
               unwrapDiagnosticGroup(q.child).parts.some(p => p.value === "\n") && whitespaceDiagnosticQuant(items[i+1])) lineOverlap++;
           if (lineOverlap >= 2) features.wideWhitespace = true;
-          walk(it, repeated, outerDelimiter, prefixAnchored || onePosition, consuming);
+          const childSeqCtx = {
+            atEnd: seqAtEnd && i === items.length - 1,
+            trailingEndAnchor:
+              (i === items.length - 1 && seqTrailingEnd) ||
+              (seqAtEnd && i === items.length - 2 && unwrapDiagnosticGroup(items[i + 1])?.type === "anchor" && unwrapDiagnosticGroup(items[i + 1]).kind === "$"),
+            prevEndsWithClosingTag: i > 0 ? seqEndsWithClosingTag(items, i) : seqPrevClosing,
+          };
+          walk(it, repeated, outerDelimiter, prefixAnchored || onePosition, consuming, childSeqCtx);
           if (!isAssertion(n) && n.type !== "anchor" && !canMatchEmpty(n)) consuming = true;
         }
       } else if (node.type === "quant") {

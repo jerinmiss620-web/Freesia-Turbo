@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.82)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.83)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -272,7 +272,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.82";
+  const VERSION = "1.4.83";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -15146,17 +15146,29 @@ button.lt-btn.danger {
 
       const domDurSec = Math.max(1, (rep.durationMs || 1000) / 1000);
       const cardMutN = (rep.domMutations.chatRecords || 0) + (rep.domMutations.frameRecords || 0);
+      const hasPeriodicNoop = (rep.domMutations.periodicNoopContainers?.length || 0) > 0;
       const domTag =
         rep.verdict?.level !== "cool" &&
-        ((rep.domMutations.totalRecords || 0) / domDurSec >= 2.0 || cardMutN >= 10)
+        (hasPeriodicNoop || (rep.domMutations.totalRecords || 0) / domDurSec >= 2.0 || cardMutN >= 10)
           ? "[DOM狂改]"
           : "[轻量UI变动]";
       const samplesHtml = [
         ...(rep.animations.samples || []).slice(0, 4).map((s) => `<li>[动画] <b>${esc(s.where)}</b> <code>${esc(s.target)}</code> → ${esc(s.name)}</li>`),
         ...(rep.compositor.samples || []).slice(0, 3).map((s) => `<li>[毛玻璃] <b>${esc(s.where)}</b> <code>${esc(s.target)}</code> → 面积 ${s.areaPx}px²</li>`),
-        ...(rep.domMutations.hotTargets || []).slice(0, 3).map((t) => `<li>${domTag} <b>${esc(t.bucket)}</b> <code>${esc(t.label)}</code> → ${t.count} 次</li>`),
+        ...(rep.domMutations.hotTargets || []).slice(0, 3).map((t) => {
+          const extras = [];
+          if (t.ancestorId && !t.label.includes(t.ancestorId)) extras.push(`容器 <code>${esc(t.ancestorId)}</code>`);
+          else if (t.containerId && !t.label.includes(t.containerId)) extras.push(`容器 <code>${esc(t.containerId)}</code>`);
+          if (t.noopAttrCount > 0) extras.push(`同值冗余覆写 ${t.noopAttrCount} 次`);
+          if (t.attrNames?.length) extras.push(`属性 <code>${esc(t.attrNames.join(" / "))}</code>`);
+          const extraHtml = extras.length ? `（${extras.join(" · ")}）` : "";
+          return `<li>${domTag} <b>${esc(t.bucket)}</b> <code>${esc(t.label)}</code> → ${t.count} 次${extraHtml}</li>`;
+        }),
       ].join("");
 
+      const noopUiNote = (rep.domMutations.noopAttrRecords || 0) > 0
+        ? ` · 同值冗余覆写 ${rep.domMutations.noopAttrRecords} 次`
+        : "";
       resultEl.innerHTML = `
         <div style="margin-top:6px;padding:7px 9px;border-radius:6px;background:${levelBg};font-size:12px;line-height:1.5;">
           <div><b>${esc(rep.verdict.label)}</b>${rep.characterContext?.hasCharacter ? ` · 角色「${esc(rep.characterContext.charName || "未知")}」(${rep.characterContext.floorCount}楼)` : ""}</div>
@@ -15165,7 +15177,7 @@ button.lt-btn.danger {
             长任务 <b>${rep.longTasks.count}</b>（${Math.round(rep.longTasks.tbtMs)}ms）｜
             无限动画 <b>CSS ${rep.animations.peakCssInfinite} + WAAPI ${rep.animations.peakWaapiInfinite}</b>｜
             毛玻璃 <b>${rep.compositor.peakBackdropCount} 处(${Math.round(rep.compositor.peakBackdropViewportRatio * 100)}% 视口)</b>｜
-            静置DOM改动 <b>${rep.domMutations.totalRecords} 次</b>（#chat ${rep.domMutations.chatRecords} · 浮窗/head ${rep.domMutations.hostOverlayRecords} · iframe ${rep.domMutations.frameRecords}）｜
+            静置DOM改动 <b>${rep.domMutations.totalRecords} 次</b>（#chat ${rep.domMutations.chatRecords} · 浮窗/head ${rep.domMutations.hostOverlayRecords} · iframe ${rep.domMutations.frameRecords}${noopUiNote}）｜
             气泡自增高 <b>+${rep.framesGrowth.maxDeltaPx}px</b>
           </div>
           <ul style="margin:4px 0 0 16px;padding:0;">

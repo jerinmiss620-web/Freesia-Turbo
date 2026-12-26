@@ -68,6 +68,9 @@ export function buildRegexProbePairs(f) {
       // Name + separator is necessary for patterns like <mind>name：body.
       const prefix = (tag ? `<${tag}>` : "") + bodyPrefix;
       add("whitespace", `${tag ? "未闭合 <" + tag + "> + " : ""}连续空白`, 200, n => prefix + " ".repeat(n) + "!");
+      if (f.whitespaceSandwichNewline || /\\n/.test(f.source)) {
+        add("whitespace", `${tag ? "未闭合 <" + tag + "> + " : ""}连续换行`, 200, n => prefix + "\n".repeat(n) + "!");
+      }
     }
   }
   if (f.weakLookahead) {

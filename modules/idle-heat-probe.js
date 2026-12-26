@@ -74,6 +74,22 @@ function describeNodeShort(node) {
   return `${tag}${id}${cls}`;
 }
 
+function findNearestAncestorId(node, doc) {
+  if (!node) return "";
+  let cur = node.parentElement || node.parentNode || node.host || null;
+  let hops = 0;
+  while (cur && hops < 16) {
+    if (doc && (cur === doc.body || cur === doc.documentElement)) break;
+    if (cur.nodeType === 1 && cur.id) {
+      const id = String(cur.id).trim();
+      if (id && id !== "body" && id !== "html") return `#${id.slice(0, 48)}`;
+    }
+    cur = cur.parentElement || cur.parentNode || cur.host || null;
+    hops++;
+  }
+  return "";
+}
+
 function classifyHostAnimationScope(target, chatEl) {
   if (!target) return "host";
   if (chatEl && tryCall(() => chatEl.contains(target), false)) {
@@ -664,6 +680,11 @@ function gradeVerdict(report, guardPrefs = null) {
   const hostDomRate = hostDomRecords / durationSec;
   const activeHostSec = report.domMutations.activeHostSeconds;
   const activeCardSec = report.domMutations.activeCardSeconds;
+  const noopAttrRecords = report.domMutations.noopAttrRecords || 0;
+  const periodicNoop = Array.isArray(report.domMutations.periodicNoopContainers)
+    ? report.domMutations.periodicNoopContainers
+    : [];
+  const hasPeriodicNoop = periodicNoop.length > 0;
   const sustainedThresholdSec = Math.min(3, Math.max(2, Math.ceil(durationSec * 0.4)));
   const hostDomIsSustained =
     typeof activeHostSec === "number"
@@ -673,7 +694,11 @@ function gradeVerdict(report, guardPrefs = null) {
     cardDomRecords === 0 &&
     hostDomRecords > 0 &&
     !hostDomIsSustained &&
+    !hasPeriodicNoop &&
     hostDomRecords < 45;
+
+  let hostPulseCandidate = false;
+  const noopSuffix = noopAttrRecords > 0 ? `（其中同值冗余属性覆写 ${noopAttrRecords} 次）` : "";
 
   if (
     cardDomRate >= 1.5 ||
@@ -686,7 +711,7 @@ function gradeVerdict(report, guardPrefs = null) {
         ? "（「🧊 冻结无限动画与帧循环」已开启且无限动画为 0，此处多来自状态栏等内置 setInterval 定时刷新）"
         : "";
     findings.push(
-      `未操作情况下，${durationSec.toFixed(0)} 秒内发生 ${report.domMutations.totalRecords} 次 DOM 改动（约 ${domRate.toFixed(1)} 次/秒，宿主页 #chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · iframe ${report.domMutations.frameRecords}），说明后台定时器或循环在反复重绘。${animAlreadyClearedNote}`
+      `未操作情况下，${durationSec.toFixed(0)} 秒内发生 ${report.domMutations.totalRecords} 次 DOM 改动（约 ${domRate.toFixed(1)} 次/秒，宿主页 #chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · iframe ${report.domMutations.frameRecords}）${noopSuffix}，说明后台定时器或循环在反复重绘。${animAlreadyClearedNote}`
     );
     if (report.domMutations.frameRecords > 0 && (!animGuardOn || peakInfinite > 0)) {
       recKeys.add("freezeCardAnimations");
@@ -694,13 +719,23 @@ function gradeVerdict(report, guardPrefs = null) {
   } else if (cardDomRecords >= 5 || (!isHostBurstOnly && domRate > 1.5)) {
     severityScore += 1;
     findings.push(
-      `静置 ${durationSec.toFixed(0)} 秒检测到 ${report.domMutations.totalRecords} 次后台 DOM 变动（约 ${domRate.toFixed(1)} 次/秒，#chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · iframe ${report.domMutations.frameRecords}），多由低频定时器引起。`
+      `静置 ${durationSec.toFixed(0)} 秒检测到 ${report.domMutations.totalRecords} 次后台 DOM 变动（约 ${domRate.toFixed(1)} 次/秒，#chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · iframe ${report.domMutations.frameRecords}）${noopSuffix}，多由低频定时器引起。`
     );
+  } else if (hasPeriodicNoop) {
+    severityScore += noopAttrRecords >= 20 || periodicNoop.some((c) => (c.activeSeconds || 0) >= 3) ? 2 : 1;
   } else if (report.domMutations.totalRecords >= 5) {
-    const burstNote = isHostBurstOnly ? "集中于单次 UI 状态同步脉冲" : `约 ${domRate.toFixed(1)} 次/秒`;
-    findings.push(
-      `静置 ${durationSec.toFixed(0)} 秒仅检测到 ${report.domMutations.totalRecords} 次宿主外层浮窗/扩展主题微调（${burstNote}，角色卡正文 #chat 与 iframe 均为 0），属正常轻量 UI 联动，不会造成持续耗电温热。`
-    );
+    hostPulseCandidate = true;
+  }
+
+  if (hasPeriodicNoop) {
+    if (severityScore === 0) severityScore += 1;
+    for (const c of periodicNoop.slice(0, 3)) {
+      const targetName = c.containerId || c.label;
+      const attrsText = c.attrNames?.length ? `（高频属性：${c.attrNames.join(" / ")}）` : "";
+      findings.push(
+        `检测到 \`${targetName}\` 存在重复同值属性覆写（${c.count} 次${attrsText}），疑似后台定时刷新未加脏检查或关闭态未停表。`
+      );
+    }
   }
 
   if (maxGrowth >= 80) {
@@ -717,7 +752,27 @@ function gradeVerdict(report, guardPrefs = null) {
     recKeys.add("blockCardAudio");
   }
 
-  if (longTaskCount >= 3 || tbtMs >= 250 || jankFrames >= 4 || freezeFrames >= 2) {
+  const nominalHz = report.frames.nominalHz || 60;
+  const highFps = report.frames.avgFps >= nominalHz * 0.9;
+  const sporadicHostPulseOnly =
+    cardDomRecords === 0 &&
+    !hostDomIsSustained &&
+    !hasPeriodicNoop &&
+    peakInfinite === 0 &&
+    report.compositor.peakBackdropCount === 0 &&
+    report.compositor.peakFilterBlurCount < 3 &&
+    report.compositor.peakCanvasCount === 0 &&
+    maxGrowth < 80 &&
+    playingCount === 0 &&
+    highFps &&
+    longTaskCount === 0 &&
+    freezeFrames === 0;
+
+  const severeJank = sporadicHostPulseOnly
+    ? (jankFrames >= 12 && jankFrameRatio >= 0.015)
+    : jankFrames >= 4;
+
+  if (longTaskCount >= 3 || tbtMs >= 250 || severeJank || freezeFrames >= 2) {
     severityScore += 3;
     findings.push(
       `主线程明显卡顿：检测到 ${longTaskCount} 次 >50ms 长任务（阻塞 ${Math.round(tbtMs)}ms，最长 ${Math.round(report.longTasks.maxDurationMs)}ms）、掉帧 ${jankFrames} 次 / 慢帧 ${slowFrames} 次（最高帧间隔 ${Math.round(report.frames.maxGapMs)}ms）。`
@@ -726,12 +781,23 @@ function gradeVerdict(report, guardPrefs = null) {
     longTaskCount > 0 ||
     freezeFrames >= 1 ||
     (totalFrames < 100 && (slowFrames >= 6 || jankFrames >= 1)) ||
-    (jankFrames >= 3 && jankFrameRatio >= 0.004) ||
-    (slowFrames >= 6 && slowFrameRatio >= 0.05)
+    (!sporadicHostPulseOnly && ((jankFrames >= 3 && jankFrameRatio >= 0.004) || (slowFrames >= 6 && slowFrameRatio >= 0.05)))
   ) {
     severityScore += 1;
     findings.push(
       `存在轻度卡顿波动：长任务 ${longTaskCount} 次、慢帧 ${slowFrames} 次（最高帧间隔 ${Math.round(report.frames.maxGapMs)}ms）。`
+    );
+  }
+
+  if (hostPulseCandidate) {
+    const burstNote = isHostBurstOnly ? "集中于单次 UI 状态同步脉冲" : `约 ${domRate.toFixed(1)} 次/秒`;
+    const noopPulseNote = noopAttrRecords > 0 ? `，含同值冗余覆写 ${noopAttrRecords} 次` : "";
+    const tailConclusion =
+      severityScore === 0
+        ? "属正常轻量 UI 联动，不会造成持续耗电温热。"
+        : "该外层 UI 脉冲本身负载轻微（总体判定主要受上述其他负载项影响）。";
+    findings.push(
+      `静置 ${durationSec.toFixed(0)} 秒仅检测到 ${report.domMutations.totalRecords} 次宿主外层浮窗/扩展主题微调（${burstNote}${noopPulseNote}，角色卡正文 #chat 与 iframe 均为 0），${tailConclusion}`
     );
   }
 
@@ -795,7 +861,7 @@ export function formatIdleHeatMarkdown(report, { version = "" } = {}) {
     `- 主线程长任务（LongTask）：**${report.longTasks.count} 次**（阻塞累计 TBT ${Math.round(report.longTasks.tbtMs)}ms · 最长单次 ${Math.round(report.longTasks.maxDurationMs)}ms${report.longTasks.supported ? "" : " · 当前浏览器不支持 PerformanceObserver longtask"}）`,
     `- 后台无限循环动画峰值：CSS @keyframes **${report.animations.peakCssInfinite}** 个 · WAAPI \`.animate()\` **${report.animations.peakWaapiInfinite}** 个（另有有限动画 ${report.animations.peakFiniteRunning} 个）`,
     `- GPU 合成模糊/特效峰值：\`backdrop-filter\` **${report.compositor.peakBackdropCount}** 处（累计模糊面积约 **${Math.round(report.compositor.peakBackdropViewportRatio * 100)}% 视口** / ${report.compositor.peakBackdropAreaPx} px²）· \`blur/drop-shadow\` **${report.compositor.peakFilterBlurCount}** 处 · 重阴影 **${report.compositor.peakHeavyShadowCount}** 处 · \`<canvas>\` **${report.compositor.peakCanvasCount}** 个`,
-    `- 静置 DOM 变动：**${report.domMutations.totalRecords} 次**（变动节点 ${report.domMutations.totalMutatedNodes} 个 · 宿主页 #chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · 同源 iframe ${report.domMutations.frameRecords}）`,
+    `- 静置 DOM 变动：**${report.domMutations.totalRecords} 次**（${(report.domMutations.noopAttrRecords || 0) > 0 ? `其中同值冗余覆写 **${report.domMutations.noopAttrRecords} 次** · ` : ""}变动节点 ${report.domMutations.totalMutatedNodes} 个 · 宿主页 #chat ${report.domMutations.chatRecords} · 宿主浮窗/head ${report.domMutations.hostOverlayRecords} · 同源 iframe ${report.domMutations.frameRecords}）`,
     `- 气泡增高与在播媒体：iframe 最大自增高 **+${report.framesGrowth.maxDeltaPx}px** · 正在播放媒体（音频 ${report.media.peakPlayingAudio} / 视频 ${report.media.peakPlayingVideo}）`,
     "",
   ];
@@ -821,8 +887,10 @@ export function formatIdleHeatMarkdown(report, { version = "" } = {}) {
     const rate = (report.domMutations.totalRecords || 0) / durSec;
     const cardN = (report.domMutations.chatRecords || 0) + (report.domMutations.frameRecords || 0);
     const activeHostSec = report.domMutations.activeHostSeconds;
+    const hasPeriodicNoop = (report.domMutations.periodicNoopContainers?.length || 0) > 0;
     const sustained =
       cardN >= 10 ||
+      hasPeriodicNoop ||
       (rate >= 2.0 &&
         (typeof activeHostSec !== "number"
           ? report.domMutations.totalRecords >= 30 || rate >= 5
@@ -832,7 +900,13 @@ export function formatIdleHeatMarkdown(report, { version = "" } = {}) {
       : "## 🔁 静置期间少量外层 UI 变动位置（非异常空转）";
     lines.push(heading);
     for (const t of report.domMutations.hotTargets) {
-      lines.push(`- **${t.bucket}** \`${t.label}\`：${t.count} 次变更`);
+      const extras = [];
+      if (t.ancestorId && !t.label.includes(t.ancestorId)) extras.push(`所属容器 \`${t.ancestorId}\``);
+      else if (t.containerId && !t.label.includes(t.containerId)) extras.push(`所属容器 \`${t.containerId}\``);
+      if (t.noopAttrCount > 0) extras.push(`同值冗余覆写 ${t.noopAttrCount} 次`);
+      if (t.attrNames?.length) extras.push(`高频属性: \`${t.attrNames.join(" / ")}\``);
+      const extraText = extras.length ? `（${extras.join(" · ")}）` : "";
+      lines.push(`- **${t.bucket}** \`${t.label}\`：${t.count} 次变更${extraText}`);
     }
     lines.push("");
   }
@@ -986,9 +1060,12 @@ export function createIdleHeatProbe({
       chatRecords: 0,
       hostOverlayRecords: 0,
       frameRecords: 0,
+      noopAttrRecords: 0,
+      hostOverlayNoopAttrRecords: 0,
       activeHostSeconds: new Set(),
       activeCardSeconds: new Set(),
       targetCounts: new Map(),
+      noopGroups: new Map(),
     };
 
     const initialSnap = snapshotNow();
@@ -1036,12 +1113,45 @@ export function createIdleHeatProbe({
     const recordMutationBatch = (bucket, records, labelPrefix = "") => {
       const warmupNow = isInWarmup();
       const secBucket = Math.floor(Math.max(0, nowFn() - (warmupMs > 0 ? warmupEndTs : startTs)) / 1000);
+      const attrBatchCounts = new Map();
+      for (const m of records) {
+        if (m?.type !== "attributes" || !m.target || !m.attributeName) continue;
+        let byAttr = attrBatchCounts.get(m.target);
+        if (!byAttr) {
+          byAttr = new Map();
+          attrBatchCounts.set(m.target, byAttr);
+        }
+        byAttr.set(m.attributeName, (byAttr.get(m.attributeName) || 0) + 1);
+      }
+      const batchSeenNoopGroups = new Set();
+
       for (const m of records) {
         if (bucket !== "iframe" && shouldIgnoreNode(m.target)) continue;
         if (bucket === "hostOverlay" && warmupNow) continue;
+
+        let attrName = "";
+        let isNoopAttr = false;
+        if (m.type === "attributes" && m.attributeName) {
+          attrName = String(m.attributeName);
+          const batchCount = attrBatchCounts.get(m.target)?.get(attrName) || 0;
+          if (batchCount === 1 && m.oldValue !== undefined) {
+            const curVal = tryCall(
+              () => (typeof m.target?.getAttribute === "function" ? m.target.getAttribute(attrName) : undefined),
+              undefined
+            );
+            if (curVal !== undefined && curVal === m.oldValue) {
+              isNoopAttr = true;
+            }
+          }
+        }
+
         domStats.totalRecords++;
         const nodeCount = (m.addedNodes?.length || 0) + (m.removedNodes?.length || 0);
         domStats.totalMutatedNodes += nodeCount || 1;
+        if (isNoopAttr) {
+          domStats.noopAttrRecords++;
+          if (bucket === "hostOverlay") domStats.hostOverlayNoopAttrRecords++;
+        }
         if (bucket === "chat") {
           domStats.chatRecords++;
           domStats.activeCardSeconds.add(secBucket);
@@ -1052,11 +1162,65 @@ export function createIdleHeatProbe({
           domStats.frameRecords++;
           domStats.activeCardSeconds.add(secBucket);
         }
+
         const label = `${labelPrefix}${describeNodeShort(m.target)}`;
+        const selfId = m.target?.nodeType === 1 && m.target.id ? `#${String(m.target.id).trim().slice(0, 48)}` : "";
+        const ancestorId = findNearestAncestorId(m.target, bucket === "iframe" ? null : doc);
+        const containerId = selfId || ancestorId;
         const key = `${bucket}::${label}`;
-        const prev = domStats.targetCounts.get(key) || { bucket, label, count: 0 };
+        let prev = domStats.targetCounts.get(key);
+        if (!prev) {
+          prev = {
+            bucket,
+            label,
+            count: 0,
+            noopAttrCount: 0,
+            ancestorId,
+            containerId,
+            attrCounts: new Map(),
+          };
+          domStats.targetCounts.set(key, prev);
+        }
         prev.count++;
-        domStats.targetCounts.set(key, prev);
+        if (isNoopAttr) prev.noopAttrCount++;
+        if (!prev.ancestorId && ancestorId) prev.ancestorId = ancestorId;
+        if (!prev.containerId && containerId) prev.containerId = containerId;
+        if (attrName) {
+          let attrEntry = prev.attrCounts.get(attrName);
+          if (!attrEntry) {
+            attrEntry = { name: attrName, count: 0, noopCount: 0 };
+            prev.attrCounts.set(attrName, attrEntry);
+          }
+          attrEntry.count++;
+          if (isNoopAttr) attrEntry.noopCount++;
+        }
+
+        if (isNoopAttr) {
+          const groupTarget = containerId || label;
+          const groupKey = `${bucket}::${groupTarget}`;
+          let group = domStats.noopGroups.get(groupKey);
+          if (!group) {
+            group = {
+              bucket,
+              containerId,
+              label: groupTarget,
+              count: 0,
+              batches: 0,
+              seconds: new Set(),
+              attrCounts: new Map(),
+              targets: new Set(),
+            };
+            domStats.noopGroups.set(groupKey, group);
+          }
+          group.count++;
+          group.seconds.add(secBucket);
+          group.targets.add(label);
+          if (!batchSeenNoopGroups.has(groupKey)) {
+            batchSeenNoopGroups.add(groupKey);
+            group.batches++;
+          }
+          group.attrCounts.set(attrName, (group.attrCounts.get(attrName) || 0) + 1);
+        }
       }
     };
 
@@ -1072,7 +1236,7 @@ export function createIdleHeatProbe({
           const nonChat = recs.filter((r) => !chatEl || !tryCall(() => chatEl.contains(r.target), false));
           if (nonChat.length) recordMutationBatch("hostOverlay", nonChat);
         });
-        tryCall(() => moBody.observe(doc.body, { childList: true, subtree: true, attributes: true }));
+        tryCall(() => moBody.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeOldValue: true }));
         observers.push(moBody);
       }
       if (doc.documentElement) {
@@ -1093,7 +1257,7 @@ export function createIdleHeatProbe({
         if (entry.scopeLabel !== "chat") continue;
         const prefix = `${describeNodeShort(entry.host)}#shadow `;
         const moShadow = new win.MutationObserver((recs) => recordMutationBatch("chat", recs, prefix));
-        tryCall(() => moShadow.observe(entry.sr, { childList: true, subtree: true, attributes: true, characterData: true }));
+        tryCall(() => moShadow.observe(entry.sr, { childList: true, subtree: true, attributes: true, attributeOldValue: true, characterData: true }));
         observers.push(moShadow);
       }
       const frames = tryCall(() => Array.from(doc.querySelectorAll?.("#chat iframe") || []), []);
@@ -1103,7 +1267,7 @@ export function createIdleHeatProbe({
         if (!rootTarget) return;
         const prefix = getFloorLabelForFrame(f, idx) + " ";
         const moFrame = new win.MutationObserver((recs) => recordMutationBatch("iframe", recs, prefix));
-        tryCall(() => moFrame.observe(rootTarget, { childList: true, subtree: true, attributes: true, characterData: true }));
+        tryCall(() => moFrame.observe(rootTarget, { childList: true, subtree: true, attributes: true, attributeOldValue: true, characterData: true }));
         observers.push(moFrame);
       });
     }
@@ -1167,6 +1331,7 @@ export function createIdleHeatProbe({
         if (finishTimer != null) tryCall(() => win.clearTimeout(finishTimer));
         if (rafId && typeof win?.cancelAnimationFrame === "function") tryCall(() => win.cancelAnimationFrame(rafId));
         for (const mo of observers) tryCall(() => mo.disconnect());
+        observers.length = 0;
         tryCall(() => perfObs?.disconnect?.());
         activeCleanup = null;
         activePromise = null;
@@ -1198,7 +1363,44 @@ export function createIdleHeatProbe({
 
         const hotTargets = Array.from(domStats.targetCounts.values())
           .sort((a, b) => b.count - a.count)
-          .slice(0, 6);
+          .slice(0, 6)
+          .map((t) => {
+            const topAttrs = Array.from(t.attrCounts.values())
+              .sort((a, b) => b.count - a.count || b.noopCount - a.noopCount)
+              .slice(0, 5);
+            return {
+              bucket: t.bucket,
+              label: t.label,
+              count: t.count,
+              noopAttrCount: t.noopAttrCount,
+              ancestorId: t.ancestorId || "",
+              containerId: t.containerId || "",
+              topAttrs,
+              attrNames: topAttrs.map((a) => a.name),
+            };
+          });
+
+        const periodicNoopContainers = Array.from(domStats.noopGroups.values())
+          .filter((g) => (g.seconds.size >= 2 && g.count >= 2) || (g.batches >= 3 && g.count >= 4))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 6)
+          .map((g) => {
+            const topAttrs = Array.from(g.attrCounts.entries())
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 5)
+              .map(([name, count]) => ({ name, count }));
+            return {
+              bucket: g.bucket,
+              containerId: g.containerId,
+              label: g.label,
+              count: g.count,
+              batches: g.batches,
+              activeSeconds: g.seconds.size,
+              attrNames: topAttrs.map((a) => a.name),
+              topAttrs,
+              targets: Array.from(g.targets).slice(0, 4),
+            };
+          });
 
         const ctx = tryCall(() => (typeof context === "function" ? context() : null), null);
         const characterContext = summarizeCharacterContext(ctx);
@@ -1232,9 +1434,12 @@ export function createIdleHeatProbe({
             chatRecords: domStats.chatRecords,
             hostOverlayRecords: domStats.hostOverlayRecords,
             frameRecords: domStats.frameRecords,
+            noopAttrRecords: domStats.noopAttrRecords,
+            hostOverlayNoopAttrRecords: domStats.hostOverlayNoopAttrRecords,
             activeHostSeconds: domStats.activeHostSeconds.size,
             activeCardSeconds: domStats.activeCardSeconds.size,
             hotTargets,
+            periodicNoopContainers,
           },
           framesGrowth: {
             maxDeltaPx,

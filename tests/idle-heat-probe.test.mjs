@@ -617,3 +617,201 @@ test("createIdleHeatProbe adapts frame thresholds for 30Hz iOS WKWebView pacing 
   assert.match(formatIdleHeatMarkdown(report, { version: "1.4.77" }), /基准约 30Hz\/33\.3ms/);
   probe.destroy();
 });
+
+test("createIdleHeatProbe enables attributeOldValue, detects periodic no-op attribute overwrites with container #id attribution, and disconnects cleanly", async () => {
+  const callbacks = new Map();
+  let nextId = 1;
+  const mutObservers = [];
+  let fakeNow = 1000;
+
+  const hostBody = { nodeType: 1, nodeName: "BODY", id: "", children: [] };
+  const extRoot = {
+    nodeType: 1,
+    nodeName: "DIV",
+    tagName: "DIV",
+    id: "freesia-messenger-extension",
+    className: "",
+    parentElement: hostBody,
+    parentNode: hostBody,
+  };
+  const sectionDiv = {
+    nodeType: 1,
+    nodeName: "DIV",
+    tagName: "DIV",
+    id: "",
+    className: "fm-ext-section",
+    parentElement: extRoot,
+    parentNode: extRoot,
+    _attrs: { "aria-label": "扩展消息区" },
+    getAttribute(k) { return Object.hasOwn(this._attrs, k) ? this._attrs[k] : null; },
+    setAttribute(k, v) { this._attrs[k] = String(v); },
+  };
+  const menuBtn = {
+    nodeType: 1,
+    nodeName: "BUTTON",
+    tagName: "BUTTON",
+    id: "",
+    className: "menu_button interactable",
+    parentElement: sectionDiv,
+    parentNode: sectionDiv,
+    _attrs: { title: "打开消息" },
+    getAttribute(k) { return Object.hasOwn(this._attrs, k) ? this._attrs[k] : null; },
+    setAttribute(k, v) { this._attrs[k] = String(v); },
+  };
+
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    performance: { now: () => fakeNow },
+    requestAnimationFrame: (cb) => {
+      const id = nextId++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => callbacks.delete(id),
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+    MutationObserver: class {
+      constructor(cb) {
+        this.cb = cb;
+        this.disconnected = false;
+        mutObservers.push(this);
+      }
+      observe(target, opts) {
+        this.target = target;
+        this.opts = opts;
+      }
+      disconnect() {
+        this.disconnected = true;
+      }
+    },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" }),
+    document: {
+      documentElement: { nodeType: 1, nodeName: "HTML", children: [hostBody] },
+      head: { nodeType: 1, nodeName: "HEAD" },
+      body: hostBody,
+      getElementById: () => null,
+      getAnimations: () => [],
+      querySelectorAll: () => [],
+    },
+  };
+
+  const probe = createIdleHeatProbe({ win, context: () => ({ characterId: 0, chat: [{}], characters: { 0: { name: "取证测试", data: {} } } }) });
+  const promise = probe.start({ durationSec: 20 });
+
+  const bodyObs = mutObservers.find((o) => o.target === hostBody);
+  assert.ok(bodyObs);
+  assert.equal(bodyObs.opts.attributeOldValue, true);
+
+  // Simulate periodic timer calling el.setAttribute('title', el.getAttribute('title')) across 4 distinct seconds (16 + 4 = 20 no-op mutations)
+  for (let round = 0; round < 4; round++) {
+    for (let i = 0; i < 4; i++) {
+      fakeNow = 2000 + round * 4000 + i * 250;
+      const oldTitle = menuBtn.getAttribute("title");
+      menuBtn.setAttribute("title", oldTitle);
+      bodyObs.cb([{ type: "attributes", target: menuBtn, attributeName: "title", oldValue: oldTitle }]);
+    }
+    const oldAria = sectionDiv.getAttribute("aria-label");
+    sectionDiv.setAttribute("aria-label", oldAria);
+    bodyObs.cb([{ type: "attributes", target: sectionDiv, attributeName: "aria-label", oldValue: oldAria }]);
+  }
+
+  // Also test same-batch toggle-and-revert: 2 records for (menuBtn, "hidden") in same batch must NOT count as no-op
+  fakeNow = 19000;
+  bodyObs.cb([
+    { type: "attributes", target: menuBtn, attributeName: "hidden", oldValue: null },
+    { type: "attributes", target: menuBtn, attributeName: "hidden", oldValue: "" },
+  ]);
+
+  assert.equal(probe.stop(), true);
+  const report = await promise;
+
+  // All MutationObservers must be disconnected cleanly
+  assert.ok(mutObservers.length >= 3);
+  assert.ok(mutObservers.every((o) => o.disconnected === true));
+
+  assert.equal(report.domMutations.totalRecords, 22);
+  assert.equal(report.domMutations.noopAttrRecords, 20);
+  assert.equal(report.domMutations.hostOverlayNoopAttrRecords, 20);
+  assert.ok(report.domMutations.periodicNoopContainers.some((c) => c.containerId === "#freesia-messenger-extension" && c.count === 20));
+
+  const btnTarget = report.domMutations.hotTargets.find((t) => t.label.includes("button.menu_button.interactable"));
+  assert.ok(btnTarget);
+  assert.equal(btnTarget.ancestorId, "#freesia-messenger-extension");
+  assert.equal(btnTarget.noopAttrCount, 16);
+  assert.ok(btnTarget.attrNames.includes("title"));
+
+  assert.notEqual(report.verdict.level, "cool");
+  assert.ok(report.verdict.findings.some((f) => f.includes("#freesia-messenger-extension") && f.includes("同值属性覆写")));
+
+  const md = formatIdleHeatMarkdown(report, { version: "1.4.83" });
+  assert.match(md, /其中同值冗余覆写 \*\*20 次\*\*/);
+  assert.match(md, /所属容器 `#freesia-messenger-extension`/);
+  assert.match(md, /高频属性: `title/);
+  assert.match(md, /#freesia-messenger-extension.*重复同值属性覆写/);
+  probe.destroy();
+});
+
+test("createIdleHeatProbe avoids contradicting top verdict and bottom cool-conclusion on sporadic pulse with high FPS", async () => {
+  const callbacks = new Map();
+  let nextId = 1;
+  const mutObservers = [];
+  let fakeNow = 1000;
+  const hostBody = { nodeType: 1, nodeName: "BODY", id: "", children: [] };
+  const extBtn = { nodeType: 1, nodeName: "BUTTON", id: "", className: "menu_button", parentElement: hostBody, parentNode: hostBody };
+
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    performance: { now: () => fakeNow },
+    requestAnimationFrame: (cb) => {
+      const id = nextId++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => callbacks.delete(id),
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+    MutationObserver: class {
+      constructor(cb) { this.cb = cb; mutObservers.push(this); }
+      observe(target) { this.target = target; }
+      disconnect() {}
+    },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" }),
+    document: {
+      documentElement: { nodeType: 1, nodeName: "HTML", children: [hostBody] },
+      head: { nodeType: 1, nodeName: "HEAD" },
+      body: hostBody,
+      getElementById: () => null,
+      getAnimations: () => [],
+      querySelectorAll: () => [],
+    },
+  };
+
+  const probe = createIdleHeatProbe({ win, context: () => ({ characterId: 0, chat: [{}], characters: { 0: { name: "一致性测试", data: {} } } }) });
+  const promise = probe.start({ durationSec: 20 });
+
+  // 1200 frames (~59 FPS) with 5 minor >50ms jank frames (0.42%) and 0 longTasks/freezes
+  let ts = 100;
+  for (let i = 0; i < 1200; i++) {
+    const gap = i > 0 && i % 240 === 0 ? 55 : 16.6;
+    ts += gap;
+    fakeNow += gap;
+    for (const [id, fn] of Array.from(callbacks.entries())) {
+      callbacks.delete(id);
+      fn(ts);
+    }
+  }
+  const bodyObs = mutObservers.find((o) => o.target === hostBody);
+  bodyObs.cb(Array.from({ length: 8 }, () => ({ target: extBtn, addedNodes: [], removedNodes: [] })));
+
+  assert.equal(probe.stop(), true);
+  const report = await promise;
+  assert.equal(report.verdict.level, "cool");
+  assert.ok(report.verdict.findings.some((f) => f.includes("不会造成持续耗电温热")));
+  probe.destroy();
+});

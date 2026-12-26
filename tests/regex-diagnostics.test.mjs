@@ -240,3 +240,72 @@ test("optional private Hemini fixture: all 25 rules use actual Worker and classi
     if(process.env.FREESIA_HEMINI_REPORT)fs.writeFileSync(process.env.FREESIA_HEMINI_REPORT,JSON.stringify(results,null,2));
   } finally {runner.close();}
 });
+
+test("Radar 2.0.7 boundary refinements: tail-anchored extraction, newline sandwich subsets, and whitespace-prefixed leading tags", async () => {
+  // 1. ^[\s\S]*?(<Tag>[\s\S]*?<\/Tag>)[\s\S]*$ does not count the closing-tag-anchored tail wildcard as backtracking
+  const plotArchive = String.raw`/^[\s\S]*?(<Plot_Archive>[\s\S]*?<\/Plot_Archive>)[\s\S]*$/g`;
+  const plotUngrouped = String.raw`/^[\s\S]*?<Plot_Archive>([\s\S]*?)<\/Plot_Archive>[\s\S]*?$/g`;
+  for (const pat of [plotArchive, plotUngrouped]) {
+    const feat = f(pat);
+    assert.equal(feat.serialWildcards, 2, pat);
+    const stat = regexStaticAssessment(feat);
+    assert.equal(stat.riskLevel, "info", pat);
+    assert.equal(stat.redos, null, pat);
+    const entryRisk = inspectRegexEntryRisk(rule(pat, { markdownOnly: false, promptOnly: true }), "预设", 0);
+    assert.equal(entryRisk.riskLevel, "info", pat);
+  }
+  // Contrast: 3+ backtracking wildcards or non-$ tail still stay medium/high
+  assert.equal(regexStaticAssessment(f(String.raw`/^[\s\S]*?(<A>[\s\S]*?<\/A>)[\s\S]*?(<B>[\s\S]*?<\/B>)[\s\S]*$/g`)).riskLevel, "high");
+  assert.equal(regexStaticAssessment(f(String.raw`/^[\s\S]*?(<Plot_Archive>[\s\S]*?<\/Plot_Archive>)[\s\S]*?end$/g`)).riskLevel, "medium");
+  assert.equal(regexStaticAssessment(f(String.raw`/<a>[\s\S]*?<b>[\s\S]*?[\s\S]*$/g`)).riskLevel, "medium");
+
+  // 2. Whitespace sandwich subsets (\n*, \r?\n*, [ \t\r\n]*, captured (\n*)) + continuous newline probes
+  const contentNewline = String.raw`/<content>(\n*)([\s\S]*?)\s*<\/content>/g`;
+  for (const pat of [
+    contentNewline,
+    String.raw`/<content>\r?\n*([\s\S]*?)\s*<\/content>/g`,
+    String.raw`/<content>(\r?\n*)([\s\S]*?)\s*<\/content>/g`,
+    String.raw`/<content>(?:\r?\n)*([\s\S]*?)\s*<\/content>/g`,
+    String.raw`/<content>[ \t\r\n]*([\s\S]*?)\s*<\/content>/g`,
+    String.raw`/<content>\s*([\s\S]*?)\r?\n*<\/content>/g`,
+  ]) {
+    const feat = f(pat);
+    assert.equal(feat.whitespaceSandwich, true, pat);
+    assert.equal(regexStaticAssessment(feat).riskLevel, "low", pat);
+    const pairs = buildRegexProbePairs(feat);
+    assert.ok(pairs.some(p => p.kind === "whitespace" && p.small.includes("\n".repeat(200)) && p.large.includes("\n".repeat(400))), pat);
+  }
+
+  // 3. Leading tag extractor skips anchor + lightweight whitespace prefixes
+  for (const pat of [
+    String.raw`/[ \t]*\r?\n?<Options>([\s\S]*?)<\/Options>[ \t]*/gi`,
+    String.raw`/^[ \t]*\r?\n?<Options>[\s\S]*?<\/Options>/g`,
+    String.raw`/^(?:\s*\r?\n)?<Options>[\s\S]*?<\/Options>/g`,
+  ]) {
+    const feat = f(pat);
+    assert.deepEqual(feat.tags, ["Options"], pat);
+    assert.equal(feat.strongAnchor, true, pat);
+    const pairs = buildRegexProbePairs(feat);
+    assert.ok(pairs.some(p => p.kind === "tag" && p.label === "未闭合 <Options>"), pat);
+    assert.ok(!pairs.some(p => p.kind === "generic"), pat);
+  }
+
+  // Worker verification across all 3 patterns
+  const runner = createDiagnosticRunner();
+  try {
+    const plotRes = await runRegexDiagnostic(f(plotArchive), rule(plotArchive, { markdownOnly: false, promptOnly: true }), samples, runner.run);
+    assert.equal(plotRes.riskLevel, "info");
+    assert.ok(plotRes.worstMs < 5);
+
+    const contentRes = await runRegexDiagnostic(f(contentNewline), rule(contentNewline), samples, runner.run);
+    assert.ok(["medium", "high"].includes(contentRes.riskLevel));
+    assert.ok(contentRes.probes.some(p => p.label.includes("连续换行") && (p.growth >= 3 || p.largeMs >= 40 || contentRes.timedOut)));
+
+    const optPat = String.raw`/[ \t]*\r?\n?<Options>([\s\S]*?)<\/Options>[ \t]*/gi`;
+    const optRes = await runRegexDiagnostic(f(optPat), rule(optPat), samples, runner.run);
+    assert.equal(optRes.riskLevel, "none");
+    assert.ok(optRes.probes.some(p => p.label === "未闭合 <Options>"));
+  } finally {
+    runner.close();
+  }
+});
