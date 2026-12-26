@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.68)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.69)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -14,6 +14,7 @@ import { createBlackholeRadar, RADAR_VERSION } from "./blackhole-radar.js";
 import { createScriptButler, buildButlerMarkdown } from "./script-butler.js";
 import { extractCharacterTavernHelperScripts, inspectRegexEntryRisk, inspectRegexEntriesList } from "./character-card-preflight.js";
 import { createIdleHeatProbe, formatIdleHeatMarkdown } from "./idle-heat-probe.js";
+import { createEnvBenchmark, formatEnvBenchmarkMarkdown } from "./env-benchmark.js";
 
 export function selectLiveTleLoader(win) {
   const candidates=[win?.__TLE_REMOTE_LOADER_TEST_V1__,win?.__TLE_REMOTE_LOADER_STABLE_V1__]
@@ -232,7 +233,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.68";
+  const VERSION = "1.4.69";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -1471,6 +1472,14 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   });
   let idleHeatDurationSec = 10;
   let idleHeatLiveProgress = null;
+  let envBenchIncludeSwitch = true;
+  const envBenchmark = createEnvBenchmark({
+    win: WIN,
+    context: getSTContext,
+    idleHeatProbe,
+    getGuardPrefs: () => chatMediaGuard?.prefs || null,
+    getTurboSummary: () => getEnabledBoostSummary(),
+  });
 
   const analyzers = createInternalAnalyzers({
     win: WIN,
@@ -14724,6 +14733,115 @@ button.lt-btn.danger {
     return panel && !state.minimized && panel.style?.display !== "none" && state.activeTab === tab;
   }
 
+  function restorePanelToEnvBenchmarkResults() {
+    ensurePanel();
+    state.activeTab = "bench";
+    setMinimized(false);
+    renderEnvBenchmarkUi();
+    WIN.requestAnimationFrame(() => {
+      const panel = DOC.getElementById(PANEL_ID);
+      const root = panel?.__tiRoot;
+      const bodyEl = root?.querySelector(".lt-body");
+      const targetEl = root?.querySelector(".lt-envbench-box");
+      if (bodyEl && targetEl) {
+        bodyEl.scrollTop = Math.max(0, targetEl.offsetTop - bodyEl.offsetTop - 8);
+      }
+    });
+  }
+
+  function renderEnvBenchmarkUi() {
+    const panel = DOC.getElementById(PANEL_ID);
+    if (!paneVisible(panel, "bench")) return;
+    const root = panel?.__tiRoot;
+    const box = root?.querySelector(".lt-envbench-box");
+    if (!box) return;
+    const st = envBenchmark.getState();
+    const startBtn = box.querySelector(".lt-bench-start-btn");
+    const skipBtn = box.querySelector(".lt-bench-skip-btn");
+    const copyBtn = box.querySelector(".lt-bench-copy-btn");
+    const switchChk = box.querySelector(".lt-bench-switch-chk");
+    const statusEl = box.querySelector(".lt-bench-status");
+    const resultEl = box.querySelector(".lt-bench-result");
+
+    if (switchChk) {
+      switchChk.checked = envBenchIncludeSwitch;
+      switchChk.disabled = Boolean(st.running);
+    }
+    if (startBtn) {
+      startBtn.textContent = st.running ? "⏹ 停止跑分" : "▶ 开始流畅跑分 (~15s)";
+    }
+    if (skipBtn) {
+      skipBtn.style.display = st.running ? "inline-block" : "none";
+    }
+    if (copyBtn) {
+      copyBtn.disabled = Boolean(st.running || !st.lastReport);
+    }
+    if (statusEl) {
+      if (st.running) {
+        statusEl.textContent = `⏳ ${st.stageTitle || "评测中"} (${st.elapsedSec}/${st.durationSec}s) · ${st.hintText || ""}`;
+      } else if (st.lastReport) {
+        const s = st.lastReport.score || {};
+        statusEl.textContent = `上次跑分：${s.totalScore ?? 0}/100（${s.gradeLabel || "-"}）· 可点右侧「复制跑分报告」`;
+      } else {
+        statusEl.textContent = "分 4 步实测当前酒馆环境：静态三桶审计 → 5s 静置 → 8s 手滑滚动 → 切聊/开面板响应（支持跳过任意交互步）。";
+      }
+    }
+    if (resultEl) {
+      const rep = st.lastReport;
+      if (!rep) {
+        resultEl.innerHTML = "";
+        return;
+      }
+      const s = rep.score || {};
+      const sa = rep.staticAudit || {};
+      const cardB = sa.buckets?.card || {};
+      const themeB = sa.buckets?.theme || {};
+      const bgStyle =
+        s.totalScore >= 75
+          ? "rgba(16,185,129,.12);border:1px solid rgba(16,185,129,.38)"
+          : s.totalScore >= 60
+            ? "rgba(234,179,8,.12);border:1px solid rgba(234,179,8,.38)"
+            : "rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.42)";
+      const deltaHtml =
+        rep.previousScore != null
+          ? `<span style="font-size:11px;margin-left:6px;opacity:.88;">（上次 ${rep.previousScore} → ${s.totalScore} · ${s.totalScore - rep.previousScore >= 0 ? `+${s.totalScore - rep.previousScore}` : s.totalScore - rep.previousScore}）</span>`
+          : "";
+      const dimsHtml = (s.dimensions || [])
+        .map((d) => {
+          const pct = d.status === "ok" && d.max > 0 ? Math.round((d.score / d.max) * 100) : 0;
+          const valText = d.status === "ok" ? `${d.score}/${d.max}` : d.status === "unmoved" ? "未滑动" : "已跳过";
+          return `<div style="display:flex;align-items:center;gap:6px;font-size:11.5px;margin-top:3px;">
+            <span style="width:94px;flex:none;">${esc(d.label)}</span>
+            <span style="flex:1;height:6px;border-radius:999px;background:rgba(127,127,127,.22);overflow:hidden;">
+              <span style="display:block;height:100%;width:${pct}%;background:${pct >= 80 ? "#10b981" : pct >= 55 ? "#f59e0b" : "#ef4444"};"></span>
+            </span>
+            <span style="width:46px;text-align:right;font-variant-numeric:tabular-nums;">${esc(valText)}</span>
+          </div>`;
+        })
+        .join("");
+
+      const allNotes = [
+        ...(s.attribution?.card || []).map((x) => `<li><b>[角色卡]</b> ${esc(x)}</li>`),
+        ...(s.attribution?.theme || []).map((x) => `<li><b>[UI主题]</b> ${esc(x)}</li>`),
+        ...(s.attribution?.scripts || []).map((x) => `<li><b>[脚本/交互]</b> ${esc(x)}</li>`),
+      ].join("");
+
+      resultEl.innerHTML = `
+        <div style="margin-top:6px;padding:8px 10px;border-radius:6px;background:${bgStyle};font-size:12px;line-height:1.5;">
+          <div style="display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px;">
+            <span><b>${esc(s.gradeLabel || "-")}</b>${deltaHtml}</span>
+            <span style="font-size:16px;font-weight:800;font-variant-numeric:tabular-nums;">${s.totalScore ?? 0}<span style="font-size:11px;font-weight:500;opacity:.75;"> / 100</span></span>
+          </div>
+          ${dimsHtml}
+          <div style="margin-top:5px;font-size:11.5px;opacity:.9;">
+            生效特效三桶 · 角色卡(毛玻璃 ${cardB.backdropCount ?? 0} / 重阴影 ${cardB.heavyShadowCount ?? 0}) ｜ 外层UI主题(毛玻璃 ${themeB.backdropCount ?? 0} / 重阴影 ${themeB.heavyShadowCount ?? 0} · 已排除关闭声明 ${themeB.styleAudit?.disabledOrNeutralDecls ?? 0} 条)
+          </div>
+          <ul style="margin:4px 0 0 16px;padding:0;font-size:11.5px;">${allNotes}</ul>
+        </div>
+      `;
+    }
+  }
+
   function restorePanelToIdleHeatResults() {
     ensurePanel();
     state.activeTab = "bench";
@@ -14872,6 +14990,7 @@ button.lt-btn.danger {
     }
     updateCharPreflightUi();
     updateBlackBoxUi();
+    renderEnvBenchmarkUi();
     renderIdleHeatProbeUi();
     const shieldBar = root.querySelector(".lt-shield-bar");
     if (shieldBar) {
@@ -15888,9 +16007,11 @@ button.lt-btn.danger {
       return;
     }
     const heatRunning = !state.running && !tleLab?.label() && idleHeatProbe.getState().running;
+    const benchState = envBenchmark.getState();
+    const benchRunning = !state.running && !tleLab?.label() && benchState.running;
     if (dot) {
       dot.className = "lt-pill-dot";
-      if (state.measuring || heatRunning) dot.classList.add("measuring");
+      if (state.measuring || heatRunning || benchRunning) dot.classList.add("measuring");
       else if (state.running) dot.classList.add("waiting");
     }
 
@@ -15915,7 +16036,10 @@ button.lt-btn.danger {
 
     if (toggle) {
       toggle.classList.remove("primary", "danger");
-      if (heatRunning) {
+      if (benchRunning) {
+        toggle.textContent = benchState.stage === "scroll" || benchState.stage === "switch" ? "跳过本步" : "停止";
+        toggle.classList.add(benchState.stage === "scroll" || benchState.stage === "switch" ? "primary" : "danger");
+      } else if (heatRunning) {
         toggle.textContent = "停止";
         toggle.classList.add("danger");
       } else if (state.running) {
@@ -15936,7 +16060,9 @@ button.lt-btn.danger {
 
     if (text) {
       const last = state.records[state.records.length - 1];
-      if (heatRunning) {
+      if (benchRunning) {
+        text.textContent = `${benchState.stageTitle || "跑分中"} ${benchState.elapsedSec}/${benchState.durationSec}s · ${benchState.hintText || ""}`;
+      } else if (heatRunning) {
         const p = idleHeatLiveProgress;
         const sec = p?.elapsedSec ?? 0;
         const dur = p?.durationSec ?? idleHeatDurationSec;
@@ -16016,6 +16142,16 @@ button.lt-btn.danger {
       e.stopPropagation();
       if (tleLab?.confirming?.()) { tleLab.confirmStep(); return; }
       if (tleLab?.active()) { tleLab.stop(); showLab(); return; }
+      if (!state.running && envBenchmark.getState().running) {
+        const bs = envBenchmark.getState();
+        if (bs.stage === "scroll" || bs.stage === "switch") {
+          envBenchmark.skipStep();
+        } else {
+          envBenchmark.stop();
+          restorePanelToEnvBenchmarkResults();
+        }
+        return;
+      }
       if (!state.running && idleHeatProbe.getState().running) {
         idleHeatProbe.stop();
         restorePanelToIdleHeatResults();
@@ -16028,6 +16164,11 @@ button.lt-btn.danger {
 
     pill.querySelector(".lt-pill-expand")?.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (!state.running && envBenchmark.getState().running) {
+        state.activeTab = "bench";
+        setMinimized(false);
+        return;
+      }
       if (!state.running && idleHeatProbe.getState().running) {
         state.activeTab = "bench";
         setMinimized(false);
@@ -16495,6 +16636,23 @@ button.lt-btn.danger {
               </div>
               <div class="lt-bb-crash-area"></div>
               <div class="lt-bb-risk-area"></div>
+            </div>
+
+            <div class="lt-box lt-envbench-box">
+              <div class="lt-row">
+                <span class="lt-section-label">🏆 运行环境流畅度跑分（0~100 · 三桶归因）</span>
+                <button type="button" class="lt-btn primary lt-bench-start-btn" style="padding:2px 8px;font-size:12px;">▶ 开始流畅跑分 (~15s)</button>
+                <button type="button" class="lt-btn lt-bench-skip-btn" style="display:none;padding:2px 8px;font-size:12px;">跳过当前步</button>
+                <button type="button" class="lt-btn lt-bench-copy-btn" style="padding:2px 8px;font-size:12px;">复制跑分报告</button>
+              </div>
+              <div class="lt-row" style="margin-top:4px;">
+                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="在滚动测试后附加一轮切聊或打开大面板的瞬时响应测试，也可在悬浮胶囊里一键跳过">
+                  <input type="checkbox" class="lt-bench-switch-chk" checked>
+                  <span>包含「切聊 / 开面板」响应测试（共 4 步，可在胶囊随时跳过）</span>
+                </label>
+              </div>
+              <div class="lt-sub-status lt-bench-status">分 4 步实测当前酒馆环境：静态三桶审计 → 5s 静置 → 8s 手滑滚动 → 切聊/开面板响应（支持跳过任意交互步）。</div>
+              <div class="lt-bench-result"></div>
             </div>
 
             <div class="lt-box lt-heat-box">
@@ -17396,6 +17554,61 @@ button.lt-btn.danger {
       });
     }
 
+    root.querySelector(".lt-envbench-box")?.addEventListener("change", (e) => {
+      if (e.target.closest?.(".lt-bench-switch-chk")) {
+        envBenchIncludeSwitch = Boolean(e.target.checked);
+      }
+    });
+
+    root.querySelector(".lt-envbench-box")?.addEventListener("click", (e) => {
+      if (e.target.closest?.(".lt-bench-skip-btn")) {
+        envBenchmark.skipStep();
+        return;
+      }
+      if (e.target.closest?.(".lt-bench-copy-btn")) {
+        const rep = envBenchmark.getState().lastReport;
+        if (!rep) {
+          setStatus("请先运行一次流畅跑分再复制报告", "err");
+          return;
+        }
+        const btn = e.target.closest(".lt-bench-copy-btn");
+        copyTextSafe(formatEnvBenchmarkMarkdown(rep, { version: VERSION })).then(() => {
+          const old = btn.textContent;
+          btn.textContent = "已复制 ✔";
+          setStatus("已复制运行环境流畅度跑分报告（Markdown）", "done");
+          WIN.setTimeout(() => { if (btn.isConnected) btn.textContent = old; }, 1400);
+        });
+        return;
+      }
+      if (e.target.closest?.(".lt-bench-start-btn")) {
+        const st = envBenchmark.getState();
+        if (st.running) {
+          envBenchmark.stop();
+          setStatus("已停止环境跑分", "done");
+          renderEnvBenchmarkUi();
+          updateMinPill();
+          return;
+        }
+        setStatus("⏳ 正在执行 4 步环境流畅度跑分（已最小化面板，请按胶囊提示操作）…", "measuring");
+        try { chatMediaGuard?.rescan?.(); } catch {}
+        envBenchmark.start({ includeSwitch: envBenchIncludeSwitch }).then((rep) => {
+          if (state.cleaned || !rep) return;
+          const s = rep.score || {};
+          const msg = `环境流畅跑分完成：${s.totalScore ?? 0}/100（${s.gradeLabel || "-"}）`;
+          setStatus(msg, "done");
+          if (state.minimized) {
+            restorePanelToEnvBenchmarkResults();
+          } else {
+            renderEnvBenchmarkUi();
+          }
+          updateMinPill();
+          WIN.toastr?.success?.(msg, "Freesia 加速侠");
+        });
+        setMinimized(true);
+        renderEnvBenchmarkUi();
+      }
+    });
+
     root.querySelector(".lt-heat-box")?.addEventListener("click", (e) => {
       const durBtn = e.target.closest?.(".lt-heat-dur");
       if (durBtn) {
@@ -17775,6 +17988,7 @@ button.lt-btn.danger {
     if (state.cleaned) return;
     state.cleaned = true;
     tleLab?.destroy();
+    envBenchmark?.destroy();
     idleHeatProbe?.destroy();
     labNode = null;
     state.running = false;
@@ -17884,6 +18098,10 @@ button.lt-btn.danger {
         try { onStateChange?.(); } catch (_) {}
       });
     }
+    envBenchmark.onProgress(() => {
+      renderEnvBenchmarkUi();
+      updateMinPill();
+    });
     idleHeatProbe.onProgress((p) => {
       idleHeatLiveProgress = p;
       renderIdleHeatProbeUi();

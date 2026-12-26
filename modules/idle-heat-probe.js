@@ -172,19 +172,253 @@ function readAnimationSummary(doc, scopeKind, chatEl, shouldIgnore, shadowEntrie
   return { cssInfinite, waapiInfinite, finiteRunning, samples };
 }
 
-function readComputedSafe(winObj, el) {
+function readComputedSafe(winObj, el, pseudo = null) {
   if (!winObj || typeof winObj.getComputedStyle !== "function" || !el) return null;
-  return tryCall(() => winObj.getComputedStyle(el), null);
+  return tryCall(() => (pseudo ? winObj.getComputedStyle(el, pseudo) : winObj.getComputedStyle(el)), null);
+}
+
+export function classifyCssEffectValue(rawVal) {
+  const e = String(rawVal || "").replace(/\/\*[\s\S]*?\*\//g, "").trim().toLowerCase();
+  if (!e || /^(none|initial)$/.test(e)) return "disabled";
+  if (/\b(var|env)\(|^(inherit|unset|revert|revert-layer)$/.test(e)) return "unresolved";
+  const fns = [...e.matchAll(/([a-z-]+)\(([^()]*)\)/g)];
+  if (fns.length > 0 && fns.map((s) => s[0]).join("").replace(/\s/g, "") === e.replace(/\s/g, "")) {
+    const allNeutral = fns.every(([, fn, arg]) => {
+      const n = arg.trim();
+      const num = parseFloat(n);
+      if (["blur", "hue-rotate", "grayscale", "invert", "sepia"].includes(fn)) {
+        return /^[-+]?0(?:\.0+)?(?:[a-z%]+)?$/.test(n);
+      }
+      if (["brightness", "opacity", "contrast", "saturate"].includes(fn)) {
+        return /^\d+(?:\.\d+)?%?$/.test(n) && num === (n.endsWith("%") ? 100 : 1);
+      }
+      if (fn === "drop-shadow") {
+        const nums = n.replace(/\([^)]*\)/g, " ").match(/-?\d+(?:\.\d+)?(?:px|rem|em)?/g) || [];
+        return nums.length >= 3 && nums.slice(0, 3).every((v) => parseFloat(v) === 0);
+      }
+      return false;
+    });
+    if (allNeutral) return "neutral";
+  }
+  return "effect";
+}
+
+function isEffectiveFilterValue(rawVal, requireHeavyFn = false) {
+  const cls = classifyCssEffectValue(rawVal);
+  if (cls === "disabled" || cls === "neutral") return false;
+  if (!requireHeavyFn) return true;
+  const fns = [...String(rawVal || "").matchAll(/([a-z-]+)\(([^()]*)\)/gi)];
+  return fns.some(([, fn, arg]) => {
+    const name = String(fn || "").toLowerCase();
+    if (name !== "blur" && name !== "drop-shadow") return false;
+    return classifyCssEffectValue(`${name}(${arg})`) === "effect";
+  });
+}
+
+export function isHeavyBoxShadowValue(rawVal) {
+  const raw = String(rawVal || "").trim();
+  if (!raw || /^(none|initial)$/i.test(raw)) return false;
+  const layers = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "(") depth++;
+    else if (ch === ")" && depth > 0) depth--;
+    else if (ch === "," && depth === 0) {
+      layers.push(raw.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  layers.push(raw.slice(start).trim());
+
+  for (const layer of layers) {
+    if (!layer || /^(none|initial)$/i.test(layer)) continue;
+    const stripped = layer.replace(/\([^)]*\)/g, " ");
+    const nums = [];
+    const re = /(?:^|\s)(-?\d+(?:\.\d+)?)(px|rem|em|pt)?(?=\s|$)/gi;
+    let m;
+    while ((m = re.exec(stripped)) !== null) {
+      const n = Number(m[1]);
+      if (!Number.isFinite(n) || (n !== 0 && !m[2])) continue;
+      const u = String(m[2] || "px").toLowerCase();
+      nums.push(u === "rem" || u === "em" ? n * 16 : u === "pt" ? n * 1.33 : n);
+    }
+    const blur = Math.abs(nums[2] || 0);
+    const spread = Math.abs(nums[3] || 0);
+    if (blur >= 8 || spread >= 6 || (raw.length > 60 && blur > 2)) return true;
+  }
+  return false;
+}
+
+function collectElementCompositorCost(winObj, el, whereLabel, viewportArea, out, maxSamples = 8) {
+  const rect = tryCall(() => el.getBoundingClientRect?.(), null);
+  const w = Number(rect?.width) || 0;
+  const h = Number(rect?.height) || 0;
+  if (rect && w <= 0 && h <= 0) return;
+  const area = Math.round(Math.max(0, w * h));
+
+  for (const pseudo of [null, "::before", "::after"]) {
+    const cs = readComputedSafe(winObj, el, pseudo);
+    if (!cs) continue;
+    if (pseudo) {
+      const content = String(cs.content || "none").trim();
+      if (!content || content === "none") continue;
+    }
+    if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0) continue;
+
+    const bf = String(cs.backdropFilter || cs.webkitBackdropFilter || "none").trim();
+    const flt = String(cs.filter || "none").trim();
+    const bs = String(cs.boxShadow || "none").trim();
+
+    const hasBf = isEffectiveFilterValue(bf, false);
+    const hasHeavyFilter = isEffectiveFilterValue(flt, true);
+    const hasHeavyShadow = isHeavyBoxShadowValue(bs);
+
+    if (!hasBf && !hasHeavyFilter && !hasHeavyShadow) continue;
+    const targetTag = pseudo ? `${describeNodeShort(el)}${pseudo}` : describeNodeShort(el);
+
+    if (hasBf && (w > 0 || h > 0)) {
+      out.backdropCount++;
+      out.backdropAreaPx += area;
+      if (out.samples.length < maxSamples) {
+        out.samples.push({
+          type: "backdrop-filter",
+          where: whereLabel,
+          target: targetTag,
+          areaPx: area,
+          value: bf.slice(0, 48),
+        });
+      }
+    }
+    if (hasHeavyFilter) out.filterBlurCount++;
+    if (hasHeavyShadow) out.heavyShadowCount++;
+  }
+}
+
+export function scanHostThemeCompositorCost(winObj, doc, viewportArea, shouldIgnore = defaultShouldIgnoreNode) {
+  const out = {
+    backdropCount: 0,
+    backdropAreaPx: 0,
+    backdropViewportRatio: 0,
+    filterBlurCount: 0,
+    heavyShadowCount: 0,
+    samples: [],
+    activeAreas: new Set(),
+    styleAudit: { activeEffectDecls: 0, disabledOrNeutralDecls: 0, customCssActiveDecls: 0 },
+  };
+  if (!doc || !winObj) return out;
+
+  const themeRoots = [
+    "#bg1",
+    "#bg_custom",
+    "#background_container",
+    "#sheld",
+    "#top-bar",
+    "#top-settings-holder",
+    "#send_form",
+    "#left-nav-panel",
+    "#right-nav-panel",
+  ];
+  const candidates = [];
+  if (doc.body) candidates.push(doc.body);
+  for (const sel of themeRoots) {
+    const rootEl = tryCall(() => doc.querySelector?.(sel), null);
+    if (!rootEl) continue;
+    candidates.push(rootEl);
+    if (sel === "#send_form" || sel === "#top-bar" || sel === "#bg1") {
+      const nested = tryCall(() => Array.from(rootEl.querySelectorAll?.("*") || []), []);
+      for (let i = 0; i < Math.min(nested.length, 32); i++) candidates.push(nested[i]);
+    }
+  }
+  const mesNodes = tryCall(() => Array.from(doc.querySelectorAll?.("#chat > .mes") || []), []);
+  for (let i = Math.max(0, mesNodes.length - 16); i < mesNodes.length; i++) {
+    const mes = mesNodes[i];
+    candidates.push(mes);
+    const wrap = tryCall(() => mes.querySelector?.(".mes_block"), null);
+    if (wrap) candidates.push(wrap);
+  }
+
+  const visited = new Set();
+  for (const el of candidates) {
+    if (!el || el.nodeType !== 1 || visited.has(el)) continue;
+    visited.add(el);
+    if (shouldIgnore(el)) continue;
+    if (tryCall(() => el.closest?.(".mes_text"), null)) continue;
+
+    const beforeBf = out.backdropCount;
+    const beforeFlt = out.filterBlurCount;
+    const beforeBs = out.heavyShadowCount;
+    collectElementCompositorCost(winObj, el, "hostTheme", viewportArea, out, 8);
+    if (out.backdropCount > beforeBf || out.filterBlurCount > beforeFlt || out.heavyShadowCount > beforeBs) {
+      out.activeAreas.add(describeNodeShort(el));
+    }
+  }
+
+  const sheets = tryCall(() => Array.from(doc.styleSheets || []), []);
+  const walkRules = (rules, isCustom) => {
+    if (!rules) return;
+    for (let i = 0; i < rules.length; i++) {
+      const r = rules[i];
+      if (!r) continue;
+      if (r.style) {
+        const bf = String(r.style.backdropFilter || r.style.webkitBackdropFilter || "").trim();
+        const flt = String(r.style.filter || "").trim();
+        const bs = String(r.style.boxShadow || "").trim();
+        for (const [kind, val] of [["bf", bf], ["flt", flt], ["bs", bs]]) {
+          if (!val) continue;
+          if (kind === "bf") {
+            const cls = classifyCssEffectValue(val);
+            if (cls === "disabled" || cls === "neutral") out.styleAudit.disabledOrNeutralDecls++;
+            else if (cls === "effect") {
+              out.styleAudit.activeEffectDecls++;
+              if (isCustom) out.styleAudit.customCssActiveDecls++;
+            }
+          } else if (kind === "flt") {
+            const cls = classifyCssEffectValue(val);
+            if (cls === "disabled" || cls === "neutral") out.styleAudit.disabledOrNeutralDecls++;
+            else if (cls === "effect" && isEffectiveFilterValue(val, true)) {
+              out.styleAudit.activeEffectDecls++;
+              if (isCustom) out.styleAudit.customCssActiveDecls++;
+            }
+          } else {
+            if (/^(none|initial)$/i.test(val)) out.styleAudit.disabledOrNeutralDecls++;
+            else if (isHeavyBoxShadowValue(val)) {
+              out.styleAudit.activeEffectDecls++;
+              if (isCustom) out.styleAudit.customCssActiveDecls++;
+            }
+          }
+        }
+      }
+      const nested = tryCall(() => r.cssRules, null);
+      if (nested && nested.length) walkRules(nested, isCustom);
+    }
+  };
+  for (const sheet of sheets) {
+    const owner = tryCall(() => sheet?.ownerNode, null);
+    if (owner && (shouldIgnore(owner) || owner.id === "ft-chat-media-guard-style")) continue;
+    const isCustom = Boolean(owner?.id === "custom-style" || owner?.id === "user_css");
+    const rules = tryCall(() => sheet?.cssRules, null);
+    if (rules) walkRules(rules, isCustom);
+  }
+
+  out.backdropViewportRatio = viewportArea > 0 ? Number((out.backdropAreaPx / viewportArea).toFixed(3)) : 0;
+  return {
+    ...out,
+    activeAreas: Array.from(out.activeAreas).slice(0, 8),
+  };
 }
 
 function scanVisualCompositorCost(winObj, doc, scopeKind, viewportArea, shouldIgnore, shadowEntries = []) {
-  if (!doc) return { backdropCount: 0, backdropAreaPx: 0, filterBlurCount: 0, heavyShadowCount: 0, canvasCount: 0, samples: [] };
+  if (!doc) return { backdropCount: 0, backdropAreaPx: 0, backdropViewportRatio: 0, filterBlurCount: 0, heavyShadowCount: 0, canvasCount: 0, samples: [] };
 
-  let backdropCount = 0;
-  let backdropAreaPx = 0;
-  let filterBlurCount = 0;
-  let heavyShadowCount = 0;
-  const samples = [];
+  const out = {
+    backdropCount: 0,
+    backdropAreaPx: 0,
+    filterBlurCount: 0,
+    heavyShadowCount: 0,
+    samples: [],
+  };
 
   const candidates = [];
   if (scopeKind === "iframe") {
@@ -223,41 +457,7 @@ function scanVisualCompositorCost(winObj, doc, scopeKind, viewportArea, shouldIg
     if (!el || el.nodeType !== 1 || visited.has(el)) continue;
     visited.add(el);
     if (scopeKind === "host" && shouldIgnore(el)) continue;
-
-    const cs = readComputedSafe(winObj, el);
-    if (!cs) continue;
-    if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0) continue;
-
-    const bf = String(cs.backdropFilter || cs.webkitBackdropFilter || "none").trim();
-    const flt = String(cs.filter || "none").trim();
-    const bs = String(cs.boxShadow || "none").trim();
-
-    const hasBf = Boolean(bf && bf !== "none");
-    const hasHeavyFilter = Boolean(flt && flt !== "none" && /(?:blur|drop-shadow)\(/i.test(flt));
-    const hasHeavyShadow = Boolean(bs && bs !== "none" && bs.length > 60);
-
-    if (!hasBf && !hasHeavyFilter && !hasHeavyShadow) continue;
-
-    const rect = tryCall(() => el.getBoundingClientRect?.(), null);
-    const w = Number(rect?.width) || 0;
-    const h = Number(rect?.height) || 0;
-    const area = Math.round(Math.max(0, w * h));
-
-    if (hasBf && (w > 0 || h > 0)) {
-      backdropCount++;
-      backdropAreaPx += area;
-      if (samples.length < 8) {
-        samples.push({
-          type: "backdrop-filter",
-          where: scopeKind,
-          target: describeNodeShort(el),
-          areaPx: area,
-          value: bf.slice(0, 48),
-        });
-      }
-    }
-    if (hasHeavyFilter) filterBlurCount++;
-    if (hasHeavyShadow) heavyShadowCount++;
+    collectElementCompositorCost(winObj, el, scopeKind, viewportArea, out, 8);
   }
 
   const canvases = tryCall(() => Array.from(doc.querySelectorAll?.(scopeKind === "iframe" ? "canvas" : "#chat canvas, body > * canvas, html > div canvas") || []), []);
@@ -274,13 +474,13 @@ function scanVisualCompositorCost(winObj, doc, scopeKind, viewportArea, shouldIg
   }
 
   return {
-    backdropCount,
-    backdropAreaPx,
-    backdropViewportRatio: viewportArea > 0 ? Number((backdropAreaPx / viewportArea).toFixed(3)) : 0,
-    filterBlurCount,
-    heavyShadowCount,
+    backdropCount: out.backdropCount,
+    backdropAreaPx: out.backdropAreaPx,
+    backdropViewportRatio: viewportArea > 0 ? Number((out.backdropAreaPx / viewportArea).toFixed(3)) : 0,
+    filterBlurCount: out.filterBlurCount,
+    heavyShadowCount: out.heavyShadowCount,
     canvasCount,
-    samples,
+    samples: out.samples,
   };
 }
 
@@ -1042,5 +1242,55 @@ export function createIdleHeatProbe({
     onProgress,
     getState,
     destroy,
+  };
+}
+
+export function scanCompositorBuckets(winObj, doc, shouldIgnore = defaultShouldIgnoreNode) {
+  const innerW = Number(tryCall(() => winObj?.innerWidth, 0)) || 390;
+  const innerH = Number(tryCall(() => winObj?.innerHeight, 0)) || 844;
+  const viewportArea = Math.max(1, innerW * innerH);
+  const chatEl = tryCall(() => doc?.getElementById?.("chat"), null);
+  const shadowEntries = collectHostShadowRoots(doc, chatEl, shouldIgnore);
+
+  const cardHost = scanVisualCompositorCost(winObj, doc, "host", viewportArea, shouldIgnore, shadowEntries);
+  const theme = scanHostThemeCompositorCost(winObj, doc, viewportArea, shouldIgnore);
+
+  let iframeBackdrop = 0;
+  let iframeAreaPx = 0;
+  let iframeFilter = 0;
+  let iframeShadow = 0;
+  let iframeCanvas = 0;
+  const cardSamples = [...cardHost.samples];
+  const frames = tryCall(() => Array.from(doc?.querySelectorAll?.("#chat iframe") || []), []);
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    const idoc = tryCall(() => f.contentDocument, null);
+    const iwin = tryCall(() => f.contentWindow, null) || winObj;
+    if (!idoc) continue;
+    const fc = scanVisualCompositorCost(iwin, idoc, "iframe", viewportArea, shouldIgnore);
+    iframeBackdrop += fc.backdropCount;
+    iframeAreaPx += fc.backdropAreaPx;
+    iframeFilter += fc.filterBlurCount;
+    iframeShadow += fc.heavyShadowCount;
+    iframeCanvas += fc.canvasCount;
+    for (const s of fc.samples) {
+      if (cardSamples.length < 10) cardSamples.push({ ...s, where: getFloorLabelForFrame(f, i) });
+    }
+  }
+
+  const cardBackdrop = cardHost.backdropCount + iframeBackdrop;
+  const cardAreaPx = cardHost.backdropAreaPx + iframeAreaPx;
+  return {
+    viewportArea,
+    card: {
+      backdropCount: cardBackdrop,
+      backdropAreaPx: cardAreaPx,
+      backdropViewportRatio: viewportArea > 0 ? Number((cardAreaPx / viewportArea).toFixed(3)) : 0,
+      filterBlurCount: cardHost.filterBlurCount + iframeFilter,
+      heavyShadowCount: cardHost.heavyShadowCount + iframeShadow,
+      canvasCount: cardHost.canvasCount + iframeCanvas,
+      samples: cardSamples,
+    },
+    theme,
   };
 }

@@ -1,0 +1,318 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import {
+  classifyCssEffectValue,
+  isHeavyBoxShadowValue,
+  scanHostThemeCompositorCost,
+  createIdleHeatProbe,
+} from "../modules/idle-heat-probe.js";
+import {
+  computeEnvBenchmarkScore,
+  createEnvBenchmark,
+  formatEnvBenchmarkMarkdown,
+} from "../modules/env-benchmark.js";
+
+test("classifyCssEffectValue and isHeavyBoxShadowValue exclude disabled and zero-effect neutral values", () => {
+  assert.equal(classifyCssEffectValue("none"), "disabled");
+  assert.equal(classifyCssEffectValue("initial"), "disabled");
+  assert.equal(classifyCssEffectValue("blur(0px)"), "neutral");
+  assert.equal(classifyCssEffectValue("blur(0) brightness(100%) opacity(1)"), "neutral");
+  assert.equal(classifyCssEffectValue("blur(12px)"), "effect");
+  assert.equal(classifyCssEffectValue("var(--blur-amt)"), "unresolved");
+
+  assert.equal(isHeavyBoxShadowValue("none"), false);
+  assert.equal(isHeavyBoxShadowValue("0 0 0 1px rgba(255, 255, 255, 0.12), inset 0 0 0 1px rgba(0, 0, 0, 0.2)"), false);
+  assert.equal(isHeavyBoxShadowValue("0 40px 100px rgba(0, 0, 0, 0.95)"), true);
+});
+
+test("scanHostThemeCompositorCost catches ::before pseudo-element theme blur while ignoring disabled/neutral rules", () => {
+  const mesTextChild = { nodeType: 1, nodeName: "DIV", closest: (s) => (s === ".mes_text" ? {} : null) };
+  const sendForm = {
+    nodeType: 1,
+    nodeName: "FORM",
+    id: "send_form",
+    className: "",
+    closest: () => null,
+    getBoundingClientRect: () => ({ width: 390, height: 80 }),
+    querySelectorAll: () => [],
+  };
+  const topBar = {
+    nodeType: 1,
+    nodeName: "DIV",
+    id: "top-bar",
+    className: "",
+    closest: () => null,
+    getBoundingClientRect: () => ({ width: 390, height: 48 }),
+    querySelectorAll: () => [],
+  };
+  const win = {
+    getComputedStyle(el, pseudo) {
+      if (el === sendForm && pseudo === "::before") {
+        return {
+          content: '""',
+          display: "block",
+          visibility: "visible",
+          opacity: "1",
+          backdropFilter: "blur(18px)",
+          filter: "none",
+          boxShadow: "0 24px 60px rgba(0,0,0,0.8)",
+        };
+      }
+      if (el === topBar && !pseudo) {
+        return {
+          display: "flex",
+          visibility: "visible",
+          opacity: "1",
+          backdropFilter: "blur(0px)",
+          filter: "brightness(1)",
+          boxShadow: "none",
+        };
+      }
+      return { content: "none", display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" };
+    },
+  };
+  const doc = {
+    body: { nodeType: 1, nodeName: "BODY", closest: () => null, getBoundingClientRect: () => ({ width: 390, height: 844 }) },
+    styleSheets: [
+      {
+        ownerNode: { id: "custom-style" },
+        cssRules: [
+          { style: { backdropFilter: "none", filter: "blur(0px)", boxShadow: "none" } },
+          { style: { backdropFilter: "blur(18px)", filter: "", boxShadow: "" } },
+        ],
+      },
+    ],
+    querySelector: (sel) => (sel === "#send_form" ? sendForm : sel === "#top-bar" ? topBar : null),
+    querySelectorAll: () => [mesTextChild],
+  };
+
+  const res = scanHostThemeCompositorCost(win, doc, 390 * 844);
+  assert.equal(res.backdropCount, 1);
+  assert.equal(res.heavyShadowCount, 1);
+  assert.equal(res.filterBlurCount, 0);
+  assert.equal(res.styleAudit.disabledOrNeutralDecls, 3);
+  assert.equal(res.styleAudit.activeEffectDecls, 1);
+  assert.equal(res.styleAudit.customCssActiveDecls, 1);
+  assert.equal(res.samples[0].target, "form#send_form::before");
+});
+
+test("computeEnvBenchmarkScore isolates pure-GPU outer theme scroll drops from clean card and ignores disabled declarations", () => {
+  const scored = computeEnvBenchmarkScore({
+    staticAudit: {
+      charName: "测试轻卡",
+      floorCount: 12,
+      ttHost: true,
+      renderSettings: { managed: true, helper: true, streaming: false, load: 10 },
+      guardPrefs: { reduceCardEffects: true, freezeCardAnimations: true },
+      buckets: {
+        card: { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0 },
+        theme: {
+          backdropCount: 5,
+          backdropViewportRatio: 0.65,
+          heavyShadowCount: 8,
+          filterBlurCount: 3,
+          activeAreas: ["form#send_form", "div.mes"],
+          styleAudit: { activeEffectDecls: 9, disabledOrNeutralDecls: 2, customCssActiveDecls: 4 },
+        },
+      },
+      regexStats: { enabledTotal: 2, redosCount: 0 },
+    },
+    idleReport: {
+      durationMs: 5000,
+      frames: { avgFps: 59.8, totalFrames: 300, slowFrames: 3, jankFrames: 0, freezeFrames: 0, maxGapMs: 24 },
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      animations: { peakCssInfinite: 0, peakWaapiInfinite: 0 },
+      domMutations: { totalRecords: 4, chatRecords: 0, frameRecords: 0, hostOverlayRecords: 4 },
+      framesGrowth: { maxDeltaPx: 0 },
+      media: { peakPlayingAudio: 0, peakPlayingVideo: 0 },
+    },
+    scrollResult: {
+      status: "ok",
+      durationMs: 8000,
+      avgFps: 41.2,
+      totalFrames: 330,
+      slowFrames: 42,
+      jankFrames: 18,
+      freezeFrames: 2,
+      maxGapMs: 145,
+      scrollEvents: 64,
+      scrollDomMutations: 0,
+      scrollIframeLoads: 0,
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      loafScripts: [],
+    },
+    switchResult: { status: "skipped" },
+  });
+
+  assert.ok(scored.totalScore < 75);
+  assert.equal(scored.partial, true);
+  assert.equal(scored.dimensions.find((d) => d.key === "idle").score, 25);
+  assert.equal(scored.dimensions.find((d) => d.key === "switch").status, "skipped");
+  assert.ok(scored.attribution.card.some((n) => n.includes("干净")));
+  assert.ok(scored.attribution.theme.some((n) => n.includes("外层 UI 主题的毛玻璃/大阴影")));
+
+  // If theme effects are disabled/none, burden must stay full 20/20!
+  const cleanScored = computeEnvBenchmarkScore({
+    staticAudit: {
+      charName: "清爽卡",
+      floorCount: 10,
+      ttHost: true,
+      renderSettings: { managed: true, helper: true, streaming: false, load: 10 },
+      buckets: {
+        card: { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0 },
+        theme: {
+          backdropCount: 0,
+          backdropViewportRatio: 0,
+          heavyShadowCount: 0,
+          filterBlurCount: 0,
+          styleAudit: { activeEffectDecls: 0, disabledOrNeutralDecls: 12, customCssActiveDecls: 0 },
+        },
+      },
+      regexStats: { enabledTotal: 2, redosCount: 0 },
+    },
+    idleReport: {
+      durationMs: 5000,
+      frames: { avgFps: 60, totalFrames: 300, slowFrames: 0, jankFrames: 0, freezeFrames: 0, maxGapMs: 17 },
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      animations: { peakCssInfinite: 0, peakWaapiInfinite: 0 },
+      domMutations: { totalRecords: 0, chatRecords: 0, frameRecords: 0, hostOverlayRecords: 0 },
+      framesGrowth: { maxDeltaPx: 0 },
+      media: { peakPlayingAudio: 0, peakPlayingVideo: 0 },
+    },
+    scrollResult: {
+      status: "ok",
+      durationMs: 8000,
+      avgFps: 59.5,
+      totalFrames: 476,
+      slowFrames: 4,
+      jankFrames: 0,
+      freezeFrames: 0,
+      maxGapMs: 24,
+      scrollEvents: 50,
+      scrollDomMutations: 0,
+      scrollIframeLoads: 0,
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      loafScripts: [],
+    },
+    switchResult: { status: "ok", kind: "chat", durationMs: 320, maxGapMs: 42, longTasks: { count: 0 } },
+  });
+  assert.equal(cleanScored.totalScore, 100);
+  assert.equal(cleanScored.grade, "S");
+  assert.ok(cleanScored.attribution.theme.some((n) => n.includes("已自动剔除 12 条主动关闭")));
+});
+
+test("createEnvBenchmark executes full 4-stage pipeline, supports skipStep, and tracks previousScore delta", async () => {
+  const callbacks = new Map();
+  let nextId = 1;
+  let clockMs = 100;
+  const eventSource = new EventEmitter();
+  const scrollListeners = new Map();
+  const storage = new Map();
+
+  const chatEl = {
+    nodeType: 1,
+    id: "chat",
+    addEventListener(ev, fn) {
+      if (!scrollListeners.has(ev)) scrollListeners.set(ev, new Set());
+      scrollListeners.get(ev).add(fn);
+    },
+    removeEventListener(ev, fn) { scrollListeners.get(ev)?.delete(fn); },
+  };
+  const win = {
+    innerWidth: 390,
+    innerHeight: 844,
+    performance: { now: () => (clockMs += 16) },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    requestAnimationFrame: (cb) => {
+      const id = nextId++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => callbacks.delete(id),
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" }),
+    document: {
+      documentElement: { nodeType: 1, children: [] },
+      head: { nodeType: 1 },
+      body: { nodeType: 1, children: [] },
+      styleSheets: [],
+      getElementById: (id) => (id === "chat" ? chatEl : null),
+      getAnimations: () => [],
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  };
+  const ctx = {
+    characterId: 0,
+    chat: [{}],
+    characters: { 0: { name: "环境测试卡", data: {} } },
+    eventSource,
+    event_types: { CHAT_CHANGED: "chat_id_changed" },
+  };
+
+  const idleHeatProbe = createIdleHeatProbe({ win, context: () => ctx });
+  const bench = createEnvBenchmark({
+    win,
+    context: () => ctx,
+    idleHeatProbe,
+    scrollDurationSec: 2,
+    switchTimeoutSec: 5,
+  });
+
+  const p = bench.start({ includeSwitch: true });
+  // Advance idle step immediately
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "idle");
+  bench.skipStep();
+
+  // In scroll step, pump rAF frames & trigger scroll events, then skip early
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "scroll");
+  for (let i = 0; i < 15; i++) {
+    for (const [id, fn] of Array.from(callbacks.entries())) {
+      callbacks.delete(id);
+      fn(200 + i * 16);
+    }
+  }
+  for (const fn of scrollListeners.get("scroll") || []) fn();
+  bench.skipStep();
+
+  // In switch step, emit CHAT_CHANGED
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "switch");
+  eventSource.emit("chat_id_changed");
+
+  const rep = await p;
+  assert.ok(rep);
+  assert.equal(rep.scrollResult.status, "ok");
+  assert.equal(rep.switchResult.status, "ok");
+  assert.ok(rep.score.totalScore >= 90);
+  const md = formatEnvBenchmarkMarkdown(rep, { version: "1.4.69" });
+  assert.match(md, /Freesia Turbo 运行环境流畅度跑分报告/);
+  assert.match(md, /三桶视觉负载对照/);
+
+  // Second run without switch records previousScore delta
+  const p2 = bench.start({ includeSwitch: false });
+  await new Promise((r) => setTimeout(r, 20));
+  bench.skipStep();
+  await new Promise((r) => setTimeout(r, 20));
+  bench.skipStep();
+  const rep2 = await p2;
+  assert.equal(rep2.previousScore, rep.score.totalScore);
+  assert.equal(rep2.scrollResult.status, "skipped");
+  assert.equal(rep2.switchResult.status, "skipped");
+
+  bench.destroy();
+  idleHeatProbe.destroy();
+});
