@@ -2,6 +2,12 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.4.65 (2026-12-26)
+
+- **彻底封堵「🫥 降级卡片毛玻璃与重阴影」在同源卡片 `iframe` / 大阴影 / 滤镜中的漏网问题**：
+  - **新增真实重阴影与重滤镜无损降级**：除继续剥离 `backdrop-filter` 外，现同步遍历卡片样式表、内联 `style` 与计算样式，对大半径模糊阴影（如 `box-shadow: 0 40px 100px ...`，同时保留 `1px` 细内描边）及 `filter: blur(...) / drop-shadow(...)`（保留 `brightness/contrast` 等正常调色）做可逆降级，关闭开关即原样无损恢复。
+  - **补全 `iframe` 全生命周期自愈**：拦截同源 `iframe` 内的 `document.open()` 重写、`documentElement` 替换、`DOMContentLoaded` 晚加载、`attachShadow` 内部 Shadow DOM、CSS 变量 / 高权重 `!important` 覆盖以及 `<style>` 被重写删除场景；并订阅 `CHAT_LOADED`、`CHARACTER_MESSAGE_RENDERED`、`MESSAGE_UPDATED` 等事件合批补扫，测温启动前也会先行 `rescan()` 核查挂载框架。
+
 ## v1.4.64 (2026-12-26)
 
 - **彻底根治 Chrome 真机实测抓到的 `srcdoc` 骨架竞态导致开场白截断至 ~150px 的真因**：

@@ -348,6 +348,11 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   let patchedHostAnimateProto = null;
   let origHostAttachShadowDesc = null;
   let patchedHostAttachShadowProto = null;
+  let rescanTimer = null;
+  let syncChatScheduled = false;
+  const hostEffectsSavedStyles = [];
+  let patchedHostEffectOwners = new WeakSet();
+  let applyingHostEffects = false;
 
   const listeners = new Set();
   const savedAudioState = new WeakMap();
@@ -469,7 +474,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
     if (prefs.reduceCardEffects) {
       rules.push(
-        `#chat .mes_text,#chat .mes_text *,[${OVERLAY_GUARD_ATTR}],[${OVERLAY_GUARD_ATTR}] *,html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel):not(#freesia_turbo_drawer):not(#ft-update-modal-backdrop):not(#ft-charpf-modal-backdrop),html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel) *{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}`
+        `#chat .mes_text,#chat .mes_text *,#chat .mes_text *::before,#chat .mes_text *::after,[${OVERLAY_GUARD_ATTR}],[${OVERLAY_GUARD_ATTR}] *,[${OVERLAY_GUARD_ATTR}] *::before,[${OVERLAY_GUARD_ATTR}] *::after,html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel):not(#freesia_turbo_drawer):not(#ft-update-modal-backdrop):not(#ft-charpf-modal-backdrop),html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel):not(#freesia_turbo_drawer):not(#ft-update-modal-backdrop):not(#ft-charpf-modal-backdrop) *{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}`
       );
     }
     if (rules.length === 0) {
@@ -482,6 +487,263 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       doc.head.appendChild(style);
     }
     style.textContent = rules.join("\n");
+  }
+
+  function splitTopLevelCss(str, delimiter) {
+    const out = [];
+    const s = String(str || "");
+    let depth = 0;
+    let quote = "";
+    let start = 0;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (quote) {
+        if (ch === "\\" && i + 1 < s.length) {
+          i++;
+          continue;
+        }
+        if (ch === quote) quote = "";
+        continue;
+      }
+      if (ch === "\"" || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === "(") {
+        depth++;
+        continue;
+      }
+      if (ch === ")") {
+        if (depth > 0) depth--;
+        continue;
+      }
+      if (depth === 0) {
+        const isSplit = delimiter === "," ? ch === "," : /\s/.test(ch);
+        if (isSplit) {
+          const part = s.slice(start, i).trim();
+          if (part) out.push(part);
+          start = i + 1;
+        }
+      }
+    }
+    const tail = s.slice(start).trim();
+    if (tail) out.push(tail);
+    return out;
+  }
+
+  function extractShadowLengthsPx(layer) {
+    const stripped = String(layer || "").replace(/\([^)]*\)/g, " ");
+    const lengths = [];
+    const re = /(?:^|\s)(-?\d+(?:\.\d+)?)(px|rem|em|pt|vh|vw|vmin|vmax)?(?=\s|$)/gi;
+    let m;
+    while ((m = re.exec(stripped)) !== null) {
+      const num = Number(m[1]);
+      if (!Number.isFinite(num)) continue;
+      const unit = String(m[2] || "px").toLowerCase();
+      if (num !== 0 && !m[2]) continue;
+      const px = unit === "rem" || unit === "em" ? num * 16 : unit === "pt" ? num * 1.33 : num;
+      lengths.push(px);
+    }
+    return lengths;
+  }
+
+  function downgradeBoxShadowValue(value) {
+    const raw = String(value || "").trim();
+    if (!raw || /^none$/i.test(raw)) return null;
+    const layers = splitTopLevelCss(raw, ",");
+    if (layers.length === 0) return null;
+
+    let anyHeavy = raw.length > 60;
+    const kept = [];
+    for (const layer of layers) {
+      const nums = extractShadowLengthsPx(layer);
+      const ox = Math.abs(nums[0] || 0);
+      const oy = Math.abs(nums[1] || 0);
+      const blur = Math.abs(nums[2] || 0);
+      const spread = Math.abs(nums[3] || 0);
+      const layerHeavy = blur >= 8 || spread >= 6 || (blur > 0 && (ox >= 8 || oy >= 8));
+      if (layerHeavy) {
+        anyHeavy = true;
+      } else if (blur <= 4 && spread <= 2 && ox <= 2 && oy <= 2) {
+        kept.push(layer);
+      }
+    }
+    if (!anyHeavy) return null;
+    if (kept.length > 0) {
+      const candidate = kept.join(", ");
+      return candidate.length <= 60 ? candidate : kept[0];
+    }
+    return "none";
+  }
+
+  function downgradeFilterValue(value) {
+    const raw = String(value || "").trim();
+    if (!raw || /^none$/i.test(raw) || !/(?:blur|drop-shadow)\(/i.test(raw)) return null;
+    const tokens = splitTopLevelCss(raw, "space");
+    if (tokens.length === 0) return null;
+    let changed = false;
+    const kept = [];
+    for (const tok of tokens) {
+      if (/^drop-shadow\(/i.test(tok)) {
+        changed = true;
+        continue;
+      }
+      if (/^blur\(/i.test(tok)) {
+        if (/^blur\(\s*0(?:[a-z%]+)?\s*\)$/i.test(tok)) {
+          kept.push(tok);
+        } else {
+          changed = true;
+        }
+        continue;
+      }
+      kept.push(tok);
+    }
+    if (!changed) return null;
+    return kept.length > 0 ? kept.join(" ") : "none";
+  }
+
+  function patchEffectStyleDecl(style, savedList, patchedSet, ownerKey) {
+    if (!style || (patchedSet && patchedSet.has(ownerKey))) return 0;
+    let changed = 0;
+
+    for (const [prop, cssProp] of [
+      ["backdropFilter", "backdrop-filter"],
+      ["webkitBackdropFilter", "-webkit-backdrop-filter"],
+    ]) {
+      const { value, priority } = readStyleDecl(style, prop, cssProp);
+      if (value && !/^none$/i.test(value.trim())) {
+        savedList.push({ style, prop, cssProp, value, priority });
+        writeStyleDecl(style, prop, cssProp, "none", "important");
+        changed++;
+      }
+    }
+
+    const bs = readStyleDecl(style, "boxShadow", "box-shadow");
+    const nextBs = downgradeBoxShadowValue(bs.value);
+    if (nextBs !== null && nextBs !== bs.value) {
+      savedList.push({ style, prop: "boxShadow", cssProp: "box-shadow", value: bs.value, priority: bs.priority });
+      writeStyleDecl(style, "boxShadow", "box-shadow", nextBs, "important");
+      changed++;
+    }
+
+    const flt = readStyleDecl(style, "filter", "filter");
+    const nextFlt = downgradeFilterValue(flt.value);
+    if (nextFlt !== null && nextFlt !== flt.value) {
+      savedList.push({ style, prop: "filter", cssProp: "filter", value: flt.value, priority: flt.priority });
+      writeStyleDecl(style, "filter", "filter", nextFlt, "important");
+      changed++;
+    }
+
+    if (changed > 0 && patchedSet) patchedSet.add(ownerKey);
+    return changed;
+  }
+
+  function restoreSavedStyleList(savedList) {
+    if (!Array.isArray(savedList) || savedList.length === 0) return;
+    const items = savedList.splice(0);
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      tryCall(() => writeStyleDecl(item.style, item.prop, item.cssProp, item.value, item.priority));
+    }
+  }
+
+  function walkEffectCssRules(rules, savedList, patchedSet) {
+    if (!rules) return;
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      if (!rule) continue;
+      if (rule.style) {
+        patchEffectStyleDecl(rule.style, savedList, patchedSet, rule);
+      }
+      const nested = tryCall(() => rule.cssRules, null);
+      if (nested && nested.length) walkEffectCssRules(nested, savedList, patchedSet);
+    }
+  }
+
+  function patchComputedEffects(rootContainer, viewWin, savedList, patchedSet, maxNodes = 320) {
+    if (!viewWin || typeof viewWin.getComputedStyle !== "function" || !rootContainer || !savedList) return;
+    const targets = [];
+    if (rootContainer.nodeType === 1) targets.push(rootContainer);
+    else if (rootContainer.body) targets.push(rootContainer.body);
+    const sub = collectSubtreeElements(rootContainer.body || rootContainer.documentElement || rootContainer, maxNodes);
+    for (const el of sub) targets.push(el);
+
+    for (const el of targets) {
+      if (!el || el.nodeType !== 1 || !el.style || (patchedSet && patchedSet.has(el))) continue;
+      if (el.hasAttribute?.(FRAME_STYLE_ATTR) || el.id === HOST_STYLE_ID) continue;
+      const cs = tryCall(() => viewWin.getComputedStyle(el), null);
+      if (!cs) continue;
+
+      let changed = 0;
+      const bfVal = String(cs.backdropFilter || cs.webkitBackdropFilter || "none").trim();
+      if (bfVal && !/^none$/i.test(bfVal)) {
+        for (const [prop, cssProp] of [
+          ["backdropFilter", "backdrop-filter"],
+          ["webkitBackdropFilter", "-webkit-backdrop-filter"],
+        ]) {
+          const orig = readStyleDecl(el.style, prop, cssProp);
+          if (orig.value !== "none" || orig.priority !== "important") {
+            savedList.push({ style: el.style, prop, cssProp, value: orig.value, priority: orig.priority });
+            writeStyleDecl(el.style, prop, cssProp, "none", "important");
+            changed++;
+          }
+        }
+      }
+
+      const bsVal = String(cs.boxShadow || "none").trim();
+      const nextBs = downgradeBoxShadowValue(bsVal);
+      if (nextBs !== null && nextBs !== bsVal) {
+        const origBs = readStyleDecl(el.style, "boxShadow", "box-shadow");
+        savedList.push({ style: el.style, prop: "boxShadow", cssProp: "box-shadow", value: origBs.value, priority: origBs.priority });
+        writeStyleDecl(el.style, "boxShadow", "box-shadow", nextBs, "important");
+        changed++;
+      }
+
+      const fltVal = String(cs.filter || "none").trim();
+      const nextFlt = downgradeFilterValue(fltVal);
+      if (nextFlt !== null && nextFlt !== fltVal) {
+        const origFlt = readStyleDecl(el.style, "filter", "filter");
+        savedList.push({ style: el.style, prop: "filter", cssProp: "filter", value: origFlt.value, priority: origFlt.priority });
+        writeStyleDecl(el.style, "filter", "filter", nextFlt, "important");
+        changed++;
+      }
+
+      if (changed > 0 && patchedSet) patchedSet.add(el);
+    }
+  }
+
+  function patchScopedEffects(rootContainer, savedList, patchedSet, extraSheets = null, viewWin = null, maxComputed = 320) {
+    if (!prefs.reduceCardEffects || !rootContainer || !savedList) return;
+    const sheets = [];
+    if (extraSheets) {
+      for (const s of tryCall(() => Array.from(extraSheets), [])) sheets.push(s);
+    }
+    const styleTags = tryCall(() => Array.from(rootContainer.querySelectorAll?.("style") || []), []);
+    for (const tag of styleTags) {
+      if (tag?.hasAttribute?.(FRAME_STYLE_ATTR) || tag?.id === HOST_STYLE_ID) continue;
+      if (tag?.sheet && !sheets.includes(tag.sheet)) sheets.push(tag.sheet);
+    }
+    for (const sheet of sheets) {
+      const ownerNode = tryCall(() => sheet?.ownerNode, null);
+      if (ownerNode?.hasAttribute?.(FRAME_STYLE_ATTR) || ownerNode?.id === HOST_STYLE_ID) continue;
+      const rules = tryCall(() => sheet?.cssRules, null);
+      if (rules) walkEffectCssRules(rules, savedList, patchedSet);
+    }
+
+    const inlineNodes = [];
+    if (rootContainer.nodeType === 1 && rootContainer.style) inlineNodes.push(rootContainer);
+    if (rootContainer.documentElement?.style) inlineNodes.push(rootContainer.documentElement);
+    if (rootContainer.body?.style) inlineNodes.push(rootContainer.body);
+    const styledEls = tryCall(() => Array.from(rootContainer.querySelectorAll?.("[style]") || []), []);
+    for (const el of styledEls) {
+      if (el?.style) inlineNodes.push(el);
+    }
+    for (const el of inlineNodes) {
+      patchEffectStyleDecl(el.style, savedList, patchedSet, el);
+    }
+    if (viewWin) {
+      patchComputedEffects(rootContainer, viewWin, savedList, patchedSet, maxComputed);
+    }
   }
 
   function saveSourceOriginal(sourceEl) {
@@ -1161,16 +1423,24 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
                 (!m.target.hasAttribute?.(AUDIO_BLOCKED_ATTR) || m.target.hasAttribute?.("src") || m.target.hasAttribute?.("autoplay"))
               ) {
                 scanAudioSubtree(m.target, true);
-              } else if (prefs.freezeCardAnimations && (m.attributeName === "class" || m.attributeName === "style")) {
-                needAnim = true;
+              } else {
+                if (prefs.freezeCardAnimations && (m.attributeName === "class" || m.attributeName === "style")) {
+                  needAnim = true;
+                }
+                if (prefs.reduceCardEffects && !applyingHostEffects && m.attributeName === "style" && isInsideMesTextOrShadow(host)) {
+                  st.patchedEffectOwners?.delete?.(m.target);
+                  syncChatShadowState(st);
+                }
               }
               continue;
             }
             for (const add of m.addedNodes) {
               if (add?.nodeType !== 1) continue;
+              if (add.hasAttribute?.(FRAME_STYLE_ATTR)) continue;
               if (prefs.blockCardAudio) scanAudioSubtree(add, true);
               scanShadowRootsInSubtree(add);
               if (prefs.freezeCardAnimations) needAnim = true;
+              if (prefs.reduceCardEffects && isInsideMesTextOrShadow(host)) syncChatShadowState(st);
             }
           }
           if (needAnim) scheduleAnimationScan();
@@ -1190,8 +1460,18 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
     if (prefs.reduceCardEffects && isInsideMesTextOrShadow(host)) {
       rules.push("*,*::before,*::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}");
+      st.effectsSavedStyles ||= [];
+      st.patchedEffectOwners ||= new WeakSet();
+      applyingHostEffects = true;
+      try {
+        patchScopedEffects(sr, st.effectsSavedStyles, st.patchedEffectOwners, sr.styleSheets, win, 160);
+      } finally {
+        applyingHostEffects = false;
+      }
       st.effectsPatched = true;
     } else {
+      restoreSavedStyleList(st.effectsSavedStyles);
+      st.patchedEffectOwners = null;
       st.effectsPatched = false;
     }
 
@@ -1275,6 +1555,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       tryCall(() => st.styleEl.remove?.());
       st.styleEl = null;
     }
+    restoreSavedStyleList(st.effectsSavedStyles);
+    st.patchedEffectOwners = null;
     st.effectsPatched = false;
   }
 
@@ -1363,6 +1645,19 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       tryCall(() => st.styleEl.remove?.());
       st.styleEl = null;
     }
+    if (prefs.reduceCardEffects) {
+      st.effectsSavedStyles ||= [];
+      st.patchedEffectOwners ||= new WeakSet();
+      applyingHostEffects = true;
+      try {
+        patchScopedEffects(sr, st.effectsSavedStyles, st.patchedEffectOwners, sr.styleSheets, win, 120);
+      } finally {
+        applyingHostEffects = false;
+      }
+    } else {
+      restoreSavedStyleList(st.effectsSavedStyles);
+      st.patchedEffectOwners = null;
+    }
     if (prefs.freezeCardAnimations) {
       const sList = tryCall(() => sr.getAnimations?.({ subtree: true }) || [], []);
       for (const anim of sList) {
@@ -1387,6 +1682,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       tryCall(() => st.styleEl.remove?.());
       st.styleEl = null;
     }
+    restoreSavedStyleList(st.effectsSavedStyles);
+    st.patchedEffectOwners = null;
   }
 
   function cleanupAllOverlayShadows() {
@@ -1473,6 +1770,12 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         tryCall(() => el.shadowRoot.appendChild(s));
         shadowEffectStyles.set(el, s);
       }
+      applyingHostEffects = true;
+      try {
+        patchScopedEffects(el, hostEffectsSavedStyles, patchedHostEffectOwners, null, win, 120);
+      } finally {
+        applyingHostEffects = false;
+      }
     } else {
       tryCall(() => el.removeAttribute?.(OVERLAY_GUARD_ATTR));
       const s = shadowEffectStyles.get(el);
@@ -1529,6 +1832,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         tryCall(() => st.styleEl.remove?.());
         st.styleEl = null;
       }
+      restoreSavedStyleList(st.effectsSavedStyles);
+      st.patchedEffectOwners = null;
       if (!prefs.freezeCardAnimations) cleanupOverlayShadowState(sr);
     }
   }
@@ -2269,18 +2574,58 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
 
   function reduceFrameEffects(idoc, st) {
     if (!prefs.reduceCardEffects || !idoc) return;
-    const styleTarget = idoc.head || idoc.documentElement;
-    if (styleTarget && !idoc.querySelector?.(`[${FRAME_STYLE_ATTR}="effects"]`)) {
-      const styleEl = idoc.createElement("style");
-      styleEl.setAttribute(FRAME_STYLE_ATTR, "effects");
-      styleEl.textContent = "*,*::before,*::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}";
-      styleTarget.appendChild(styleEl);
+    st.effectsSavedStyles ||= [];
+    st.patchedEffectOwners ||= new WeakSet();
+    st.frameShadows ||= new Set();
+    st.applyingEffects = true;
+    try {
+      const styleTarget = idoc.head || idoc.documentElement;
+      if (styleTarget) {
+        let styleEl = idoc.querySelector?.(`[${FRAME_STYLE_ATTR}="effects"]`);
+        if (!styleEl) {
+          styleEl = idoc.createElement("style");
+          styleEl.setAttribute(FRAME_STYLE_ATTR, "effects");
+          styleEl.textContent = "*,*::before,*::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}";
+          styleTarget.appendChild(styleEl);
+        } else if (styleEl.parentElement && styleEl.parentElement !== styleTarget) {
+          styleTarget.appendChild(styleEl);
+        }
+      }
+      patchScopedEffects(idoc, st.effectsSavedStyles, st.patchedEffectOwners, idoc.styleSheets, st.win, 320);
+      const frameEls = collectSubtreeElements(idoc.documentElement || idoc, 320);
+      for (const el of frameEls) {
+        if (el?.shadowRoot) {
+          st.frameShadows.add(el.shadowRoot);
+          if (!el.shadowRoot.querySelector?.(`[${FRAME_STYLE_ATTR}="effects"]`)) {
+            const s = idoc.createElement("style");
+            s.setAttribute(FRAME_STYLE_ATTR, "effects");
+            s.textContent = "*,*::before,*::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}";
+            tryCall(() => el.shadowRoot.appendChild(s));
+          }
+          patchScopedEffects(el.shadowRoot, st.effectsSavedStyles, st.patchedEffectOwners, el.shadowRoot.styleSheets, st.win, 160);
+        }
+      }
+      st.effectsPatched = true;
+    } finally {
+      st.applyingEffects = false;
     }
-    st.effectsPatched = true;
     if (!st.unpatchEffects) {
       st.unpatchEffects = () => {
         st.effectsPatched = false;
-        tryCall(() => idoc.querySelectorAll?.(`[${FRAME_STYLE_ATTR}="effects"]`)?.forEach((el) => el.remove()));
+        st.applyingEffects = true;
+        try {
+          restoreSavedStyleList(st.effectsSavedStyles);
+          st.patchedEffectOwners = null;
+          tryCall(() => idoc.querySelectorAll?.(`[${FRAME_STYLE_ATTR}="effects"]`)?.forEach((el) => el.remove()));
+          if (st.frameShadows) {
+            for (const sr of st.frameShadows) {
+              tryCall(() => sr.querySelectorAll?.(`[${FRAME_STYLE_ATTR}="effects"]`)?.forEach((el) => el.remove()));
+            }
+            st.frameShadows.clear();
+          }
+        } finally {
+          st.applyingEffects = false;
+        }
       };
       st.cleanupFns?.push(st.unpatchEffects);
     }
@@ -2298,16 +2643,24 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const iwin = tryCall(() => frame.contentWindow, null);
     if (!idoc || !iwin) return;
 
-    if (st.doc && st.doc !== idoc) {
-      // Document inside iframe navigated/rebuilt (e.g. about:blank -> srcdoc).
+    const rootReplaced = Boolean(
+      st.doc === idoc &&
+      st.observedRoot &&
+      idoc.documentElement &&
+      st.observedRoot !== idoc.documentElement
+    );
+    if ((st.doc && st.doc !== idoc) || rootReplaced) {
+      // Document inside iframe navigated/rebuilt (e.g. about:blank -> srcdoc, or document.open()).
       st.unpatchDoc?.();
       st.doc = null;
       st.win = null;
+      st.observedRoot = null;
     }
 
     const docAlreadyBound = st.doc === idoc && st.win === iwin;
     st.doc = idoc;
     st.win = iwin;
+    st.observedRoot = idoc.documentElement || st.observedRoot || null;
 
     const cleanupFns = docAlreadyBound ? st.cleanupFns : [];
     if (!docAlreadyBound) {
@@ -2319,10 +2672,83 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       }
       idoc.addEventListener?.("animationstart", frameAnimListener, true);
 
+      const onDomReady = () => {
+        if (!disposed && anyEnabled() && frame.isConnected) {
+          patchFrameContext(frame, st);
+        }
+      };
+      if (idoc.readyState === "loading") {
+        idoc.addEventListener?.("DOMContentLoaded", onDomReady, { once: true });
+      }
+
+      const frameProto = iwin.Element?.prototype;
+      const origFrameShadowDesc = frameProto ? Object.getOwnPropertyDescriptor(frameProto, "attachShadow") : null;
+      if (origFrameShadowDesc && typeof origFrameShadowDesc.value === "function" && origFrameShadowDesc.configurable !== false) {
+        const origAttachShadow = origFrameShadowDesc.value;
+        try {
+          Object.defineProperty(frameProto, "attachShadow", {
+            configurable: true,
+            writable: origFrameShadowDesc.writable !== false,
+            enumerable: origFrameShadowDesc.enumerable,
+            value: function guardedFrameAttachShadow(init) {
+              const sr = origAttachShadow.call(this, init);
+              if (sr && !disposed && anyEnabled() && frame.isConnected) {
+                st.frameShadows ||= new Set();
+                st.frameShadows.add(sr);
+                queueMicrotask(() => {
+                  if (disposed || !anyEnabled() || !frame.isConnected) return;
+                  if (prefs.reduceCardEffects) reduceFrameEffects(idoc, st);
+                  if (prefs.blockCardAudio) scanAudioSubtree(sr, true);
+                  if (prefs.freezeCardAnimations) scheduleAnimationScan();
+                });
+              }
+              return sr;
+            },
+          });
+          cleanupFns.push(() => {
+            try { Object.defineProperty(frameProto, "attachShadow", origFrameShadowDesc); } catch {}
+          });
+        } catch {}
+      }
+
+      const origDocOpenDesc = Object.getOwnPropertyDescriptor(idoc, "open");
+      const protoDocOpen = tryCall(() => idoc.open, null);
+      if (typeof protoDocOpen === "function") {
+        try {
+          Object.defineProperty(idoc, "open", {
+            configurable: true,
+            writable: true,
+            value: function guardedDocOpen(...args) {
+              const res = protoDocOpen.apply(this, args);
+              if (!disposed && anyEnabled() && frame.isConnected) {
+                queueMicrotask(() => {
+                  if (!disposed && anyEnabled() && frame.isConnected) patchFrameContext(frame, st);
+                });
+                if (!st.reopenTimer) {
+                  st.reopenTimer = win.setTimeout(() => {
+                    st.reopenTimer = null;
+                    if (!disposed && anyEnabled() && frame.isConnected) patchFrameContext(frame, st);
+                  }, 40);
+                }
+              }
+              return res;
+            },
+          });
+          cleanupFns.push(() => {
+            if (origDocOpenDesc) {
+              try { Object.defineProperty(idoc, "open", origDocOpenDesc); } catch {}
+            } else {
+              try { delete idoc.open; } catch {}
+            }
+          });
+        } catch {}
+      }
+
       const frameMo = win.MutationObserver
         ? new win.MutationObserver((records) => {
             let needAnim = false;
             let needLayout = false;
+            let needEffects = false;
             for (const m of records) {
               if (m.type === "attributes") {
                 if (prefs.blockCardAudio && (m.target.nodeName === "AUDIO" || m.target.nodeName === "SOURCE")) {
@@ -2336,21 +2762,37 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
                   if (prefs.stabilizeCardLayout && m.attributeName === "style") {
                     needLayout = true;
                   }
+                  if (prefs.reduceCardEffects && !st.applyingEffects && (m.attributeName === "style" || m.attributeName === "class")) {
+                    if (m.attributeName === "style") st.patchedEffectOwners?.delete?.(m.target);
+                    needEffects = true;
+                  }
                 }
                 continue;
               }
+              if (prefs.reduceCardEffects && !st.applyingEffects) {
+                for (const rem of m.removedNodes) {
+                  if (rem?.nodeType !== 1) continue;
+                  if (rem.getAttribute?.(FRAME_STYLE_ATTR) === "effects" || rem.querySelector?.(`[${FRAME_STYLE_ATTR}="effects"]`)) {
+                    needEffects = true;
+                    break;
+                  }
+                }
+              }
               for (const n of m.addedNodes) {
                 if (n?.nodeType !== 1) continue;
+                if (n.hasAttribute?.(FRAME_STYLE_ATTR)) continue;
                 if (prefs.blockCardAudio) scanAudioSubtree(n);
                 if (prefs.freezeCardAnimations) {
                   needAnim = true;
                   if (n.nodeName === "STYLE") freezeFrameInfiniteCssRules(idoc, st);
                 }
                 if (prefs.stabilizeCardLayout) needLayout = true;
+                if (prefs.reduceCardEffects && !st.applyingEffects) needEffects = true;
               }
             }
             if (needAnim) scheduleAnimationScan();
             if (needLayout) stabilizeFrameLayout(idoc, st);
+            if (needEffects) reduceFrameEffects(idoc, st);
           })
         : null;
       if (frameMo && (idoc.documentElement || idoc.body)) {
@@ -2363,6 +2805,15 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       }
 
       st.unpatchDoc = () => {
+        if (st.reopenTimer) {
+          win.clearTimeout(st.reopenTimer);
+          st.reopenTimer = null;
+        }
+        if (st.pendingSrcdocTimer) {
+          win.clearTimeout(st.pendingSrcdocTimer);
+          st.pendingSrcdocTimer = null;
+        }
+        idoc.removeEventListener?.("DOMContentLoaded", onDomReady);
         for (const fn of cleanupFns.splice(0)) tryCall(fn);
         for (const ev of ["play", "playing", "loadstart"]) {
           idoc.removeEventListener?.(ev, frameAudioListener, true);
@@ -2511,6 +2962,15 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     } else if (st.unpatchEffects) {
       st.unpatchEffects();
       st.unpatchEffects = null;
+    }
+
+    if (isPendingSrcdocPlaceholder && !st.pendingSrcdocTimer && win?.setTimeout) {
+      st.pendingSrcdocTimer = win.setTimeout(() => {
+        st.pendingSrcdocTimer = null;
+        if (!disposed && anyEnabled() && frame.isConnected) {
+          patchFrameContext(frame, st);
+        }
+      }, 60);
     }
   }
 
@@ -2706,6 +3166,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         if (win.MutationObserver) {
           chatObserver = new win.MutationObserver((records) => {
             let needAnim = false;
+            const effectRoots = new Set();
             for (const m of records) {
               if (m.type === "attributes") {
                 if (m.target?.nodeName === "IFRAME") {
@@ -2724,8 +3185,14 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
                   (!m.target.hasAttribute?.(AUDIO_BLOCKED_ATTR) || m.target.hasAttribute?.("src") || m.target.hasAttribute?.("autoplay"))
                 ) {
                   scanAudioSubtree(m.target);
-                } else if (prefs.freezeCardAnimations && (m.attributeName === "class" || m.attributeName === "style")) {
-                  needAnim = true;
+                } else {
+                  if (prefs.freezeCardAnimations && (m.attributeName === "class" || m.attributeName === "style")) {
+                    needAnim = true;
+                  }
+                  if (prefs.reduceCardEffects && !applyingHostEffects && m.attributeName === "style" && isInsideMesTextOrShadow(m.target)) {
+                    patchedHostEffectOwners.delete(m.target);
+                    effectRoots.add(m.target.closest?.(".mes_text") || m.target);
+                  }
                 }
                 continue;
               }
@@ -2740,13 +3207,27 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
               }
               for (const add of m.addedNodes) {
                 if (add?.nodeType !== 1) continue;
+                if (add.hasAttribute?.(FRAME_STYLE_ATTR) || add.id === HOST_STYLE_ID) continue;
                 scanSubtreeIframes(add);
                 scanShadowRootsInSubtree(add);
                 if (prefs.blockCardAudio) scanAudioSubtree(add);
                 if (prefs.freezeCardAnimations) needAnim = true;
+                if (prefs.reduceCardEffects && !applyingHostEffects && isInsideMesTextOrShadow(add)) {
+                  effectRoots.add(add.closest?.(".mes_text") || add);
+                }
               }
             }
             if (needAnim) scheduleAnimationScan();
+            if (effectRoots.size > 0) {
+              applyingHostEffects = true;
+              try {
+                for (const er of effectRoots) {
+                  patchScopedEffects(er, hostEffectsSavedStyles, patchedHostEffectOwners, null, win, 180);
+                }
+              } finally {
+                applyingHostEffects = false;
+              }
+            }
           });
           chatObserver.observe(chatEl, {
             childList: true,
@@ -2763,6 +3244,17 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       scanShadowRootsInSubtree(chatEl);
       if (prefs.blockCardAudio) scanAudioSubtree(chatEl);
       if (prefs.freezeCardAnimations) scanAnimationsInHost();
+      if (prefs.reduceCardEffects) {
+        applyingHostEffects = true;
+        try {
+          const bodies = tryCall(() => chatEl.querySelectorAll?.(".mes_text") || [], []);
+          for (const body of bodies) {
+            patchScopedEffects(body, hostEffectsSavedStyles, patchedHostEffectOwners, null, win, 180);
+          }
+        } finally {
+          applyingHostEffects = false;
+        }
+      }
     }
     syncAllChatShadows();
   }
@@ -2815,6 +3307,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
     if (!prefs.reduceCardEffects) {
       clearHostOverlayMarkers();
+      restoreSavedStyleList(hostEffectsSavedStyles);
+      patchedHostEffectOwners = new WeakSet();
       for (const [, st] of frameStates) {
         if (st.unpatchEffects) {
           st.unpatchEffects();
@@ -2830,20 +3324,47 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     syncChat();
   }
 
+  function scheduleSyncChat() {
+    if (disposed || !anyEnabled() || syncChatScheduled) return;
+    syncChatScheduled = true;
+    queueMicrotask(() => {
+      syncChatScheduled = false;
+      if (!disposed && anyEnabled()) syncChat();
+    });
+    if (!rescanTimer && win?.setTimeout) {
+      rescanTimer = win.setTimeout(() => {
+        rescanTimer = null;
+        if (!disposed && anyEnabled()) syncChat();
+      }, 120);
+    }
+  }
+
   function ensureEventSubscription() {
     const c = ctx();
     if (!c?.eventSource?.on || eventBus === c.eventSource) return;
     offChatChanged?.();
     eventBus = c.eventSource;
-    const ev = c.eventTypes?.CHAT_CHANGED || c.event_types?.CHAT_CHANGED || "chat_id_changed";
-    const handler = () => {
-      if (!disposed && anyEnabled()) syncChat();
-    };
-    const off = eventBus.on(ev, handler);
+    const et = c.eventTypes || c.event_types || {};
+    const events = [
+      [et.CHAT_CHANGED || "chat_id_changed", () => { if (!disposed && anyEnabled()) { syncChat(); scheduleSyncChat(); } }],
+      [et.CHAT_LOADED || "chatLoaded", scheduleSyncChat],
+      [et.CHARACTER_MESSAGE_RENDERED || "character_message_rendered", scheduleSyncChat],
+      [et.MESSAGE_UPDATED || "message_updated", scheduleSyncChat],
+      [et.MESSAGE_SWIPED || "message_swiped", scheduleSyncChat],
+      [et.MORE_MESSAGES_LOADED || "more_messages_loaded", scheduleSyncChat],
+    ];
+    const cleanups = [];
+    for (const [ev, handler] of events) {
+      if (!ev) continue;
+      const off = eventBus.on(ev, handler);
+      cleanups.push(() => {
+        if (typeof off === "function") off();
+        else if (eventBus?.removeListener) eventBus.removeListener(ev, handler);
+        else eventBus?.off?.(ev, handler);
+      });
+    }
     offChatChanged = () => {
-      if (typeof off === "function") off();
-      else if (eventBus.removeListener) eventBus.removeListener(ev, handler);
-      else eventBus.off?.(ev, handler);
+      for (const fn of cleanups) tryCall(fn);
     };
   }
 
@@ -2896,6 +3417,10 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   function destroy() {
     if (disposed) return;
     disposed = true;
+    if (rescanTimer && win?.clearTimeout) {
+      win.clearTimeout(rescanTimer);
+      rescanTimer = null;
+    }
     prefs.blockCardAudio = false;
     prefs.freezeCardAnimations = false;
     prefs.stabilizeCardLayout = false;

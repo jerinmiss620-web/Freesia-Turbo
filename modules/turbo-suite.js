@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.64)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.65)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -232,7 +232,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.64";
+  const VERSION = "1.4.65";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -16352,7 +16352,7 @@ button.lt-btn.danger {
                 <input type="checkbox" class="lt-cmg-effects-chk">
                 <span>🫥 降级卡片毛玻璃与重阴影（大幅省 GPU 退烧）</span>
               </label>
-              <div class="lt-sub-status">受限说明：开启后将关闭角色卡卡片、气泡与卡内逃逸浮层的 backdrop-filter 实时毛玻璃模糊（内容排版与功能照常，仅变为普通半透明背景），不改动酒馆外层主题皮肤，关闭即恢复。</div>
+              <div class="lt-sub-status">受限说明：开启后将关闭角色卡卡片、气泡与卡内逃逸浮层的 backdrop-filter 实时毛玻璃模糊、超大扩散阴影及 blur/drop-shadow 滤镜（保留边框与正常亮度对比度，关闭即恢复），不改动酒馆外层主题皮肤。</div>
               <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频、动效、自适应高度与毛玻璃特效全部正常加载运行）</div>
             </div>` : ""}
 
@@ -17403,6 +17403,7 @@ button.lt-btn.danger {
           return;
         }
         setStatus(`⏳ 正在静置抓拍 ${idleHeatDurationSec} 秒（已最小化面板让出聊天画面，请勿触碰屏幕）…`, "measuring");
+        try { chatMediaGuard?.rescan?.(); } catch {}
         idleHeatProbe.start({ durationSec: idleHeatDurationSec }).then((rep) => {
           if (state.cleaned || !rep) return;
           const verdictText = rep.verdict?.label || "-";
@@ -17996,7 +17997,10 @@ button.lt-btn.danger {
       buildButlerMarkdown,
       analyzeScriptsWithButler: (opts) => scriptButler.analyze(opts),
       buildShieldLiveScanMarkdown,
-      startIdleHeatProbe: (opts) => idleHeatProbe.start(opts),
+      startIdleHeatProbe: (opts) => {
+        try { chatMediaGuard?.rescan?.(); } catch {}
+        return idleHeatProbe.start(opts);
+      },
       stopIdleHeatProbe: () => idleHeatProbe.stop(),
       getIdleHeatState: () => idleHeatProbe.getState(),
       formatIdleHeatMarkdown: (rep) => formatIdleHeatMarkdown(rep, { version: VERSION }),

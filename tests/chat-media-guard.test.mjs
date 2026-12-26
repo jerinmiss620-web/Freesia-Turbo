@@ -1435,6 +1435,295 @@ test("patchFrameRaf rebinds seamlessly when about:blank transitions to srcdoc be
   env.guard.destroy();
 });
 
+function makeCssStyleDecl(initial = {}) {
+  const map = new Map();
+  const camelToCss = (k) => (k === "webkitBackdropFilter" ? "-webkit-backdrop-filter" : k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`));
+  for (const [k, v] of Object.entries(initial)) {
+    const css = camelToCss(k);
+    const pr = String(v).includes("!important") ? "important" : "";
+    const clean = String(v).replace(/\s*!important\s*$/i, "").trim();
+    map.set(css, { value: clean, priority: pr });
+  }
+  return {
+    getPropertyValue(prop) { return map.get(prop)?.value || ""; },
+    getPropertyPriority(prop) { return map.get(prop)?.priority || ""; },
+    setProperty(prop, val, priority = "") {
+      if (!val) map.delete(prop);
+      else map.set(prop, { value: String(val), priority: String(priority || "") });
+    },
+    removeProperty(prop) { map.delete(prop); },
+  };
+}
+
+test("reduceCardEffects downgrades iframe backdrop-filter, heavy box-shadow, and blur/drop-shadow filter while preserving thin rings and brightness, and restores cleanly", () => {
+  const env = makeEnv();
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  env.chat.appendChild(msg);
+
+  const iframeHead = makeElement("head");
+  const iframeRoot = makeElement("html");
+  iframeRoot.appendChild(iframeHead);
+
+  const courtRule = {
+    selectorText: ".court-container",
+    style: makeCssStyleDecl({
+      backdropFilter: "blur(15px) !important",
+      webkitBackdropFilter: "blur(15px)",
+      boxShadow: "0 40px 100px rgba(0,0,0,0.95)",
+    }),
+  };
+  const cardMultiLayerRule = {
+    selectorText: ".glass-panel",
+    style: makeCssStyleDecl({
+      boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.08), inset 0 0 0 1px rgba(255, 255, 255, 0.3)",
+      filter: "blur(10px) brightness(0.4)",
+    }),
+  };
+  const subtleBtnRule = {
+    selectorText: ".small-btn",
+    style: makeCssStyleDecl({
+      boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
+      filter: "brightness(0.65) contrast(1.1)",
+    }),
+  };
+  const inlineEl = makeElement("div");
+  inlineEl.style = makeCssStyleDecl({
+    backdropFilter: "blur(8px) !important",
+    filter: "drop-shadow(0 6px 14px rgba(0,0,0,0.6))",
+  });
+  iframeRoot.appendChild(inlineEl);
+
+  const iframeDoc = {
+    head: iframeHead,
+    documentElement: iframeRoot,
+    styleSheets: [{ cssRules: [courtRule, cardMultiLayerRule, subtleBtnRule] }],
+    createElement: (tag) => makeElement(tag),
+    querySelector: (sel) => iframeRoot.querySelectorAll(sel)[0] || null,
+    querySelectorAll: (sel) => (sel === "[style]" ? [inlineEl] : iframeRoot.querySelectorAll(sel)),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = {};
+  msg.appendChild(frame);
+
+  env.guard.boot();
+  env.guard.setPref("reduceCardEffects", true);
+
+  assert.equal(courtRule.style.getPropertyValue("backdrop-filter"), "none");
+  assert.equal(courtRule.style.getPropertyPriority("backdrop-filter"), "important");
+  assert.equal(courtRule.style.getPropertyValue("-webkit-backdrop-filter"), "none");
+  assert.equal(courtRule.style.getPropertyValue("box-shadow"), "none");
+
+  assert.equal(
+    cardMultiLayerRule.style.getPropertyValue("box-shadow"),
+    "inset 0 0 0 1px rgba(255, 255, 255, 0.3)"
+  );
+  assert.equal(cardMultiLayerRule.style.getPropertyValue("filter"), "brightness(0.4)");
+
+  // Subtle shadow and pure brightness/contrast filter remain untouched
+  assert.equal(subtleBtnRule.style.getPropertyValue("box-shadow"), "0 1px 2px rgba(0,0,0,0.2)");
+  assert.equal(subtleBtnRule.style.getPropertyValue("filter"), "brightness(0.65) contrast(1.1)");
+
+  assert.equal(inlineEl.style.getPropertyValue("backdrop-filter"), "none");
+  assert.equal(inlineEl.style.getPropertyValue("filter"), "none");
+
+  // Unchecking restores everything verbatim
+  env.guard.setPref("reduceCardEffects", false);
+  assert.equal(courtRule.style.getPropertyValue("backdrop-filter"), "blur(15px)");
+  assert.equal(courtRule.style.getPropertyPriority("backdrop-filter"), "important");
+  assert.equal(courtRule.style.getPropertyValue("box-shadow"), "0 40px 100px rgba(0,0,0,0.95)");
+  assert.equal(
+    cardMultiLayerRule.style.getPropertyValue("box-shadow"),
+    "0 25px 50px -12px rgba(0, 0, 0, 0.08), inset 0 0 0 1px rgba(255, 255, 255, 0.3)"
+  );
+  assert.equal(cardMultiLayerRule.style.getPropertyValue("filter"), "blur(10px) brightness(0.4)");
+  assert.equal(inlineEl.style.getPropertyValue("filter"), "drop-shadow(0 6px 14px rgba(0,0,0,0.6))");
+  env.guard.destroy();
+});
+
+test("reduceCardEffects recovers cleanly after iframe document.open() rewrite and frame MutationObserver style removal", async () => {
+  const settings = new Map();
+  const settingsStore = {
+    get: (k, f) => (settings.has(k) ? settings.get(k) : f),
+    set: (k, v) => settings.set(k, v),
+  };
+  const eventSource = new EventEmitter();
+  const chat = makeElement("div");
+  chat.id = "chat";
+  const head = makeElement("head");
+  const body = makeElement("body");
+  const doc = {
+    head,
+    body,
+    getElementById: (id) => (id === "chat" ? chat : head.children.find((c) => c.id === id) || null),
+    createElement: (tag) => makeElement(tag),
+  };
+
+  const observers = [];
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; this.disconnected = false; observers.push(this); }
+    observe(target) { this.target = target; }
+    disconnect() { this.disconnected = true; }
+  }
+  const win = {
+    innerHeight: 800,
+    location: { origin: "http://localhost:8000" },
+    document: doc,
+    MutationObserver: FakeMutationObserver,
+    setTimeout,
+    clearTimeout,
+  };
+  const guard = createChatMediaGuard({
+    win,
+    context: () => ({
+      eventSource,
+      event_types: {
+        CHAT_CHANGED: "chat_id_changed",
+        CHARACTER_MESSAGE_RENDERED: "character_message_rendered",
+      },
+    }),
+    settingsStore,
+  });
+
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  chat.appendChild(msg);
+
+  let iframeHead = makeElement("head");
+  let iframeRoot = makeElement("html");
+  iframeRoot.appendChild(iframeHead);
+  let openCalls = 0;
+  const iframeDoc = {
+    get head() { return iframeHead; },
+    get documentElement() { return iframeRoot; },
+    styleSheets: [],
+    open() {
+      openCalls++;
+      // Simulate document.open() wiping head and replacing documentElement while keeping same Document ref
+      iframeHead = makeElement("head");
+      iframeRoot = makeElement("html");
+      iframeRoot.appendChild(iframeHead);
+      return iframeDoc;
+    },
+    createElement: (tag) => makeElement(tag),
+    querySelector: (sel) => iframeRoot.querySelectorAll(sel)[0] || null,
+    querySelectorAll: (sel) => iframeRoot.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = {};
+  msg.appendChild(frame);
+
+  guard.boot();
+  guard.setPref("reduceCardEffects", true);
+
+  assert.equal(iframeHead.children.filter((c) => c.getAttribute("data-ft-cmg-style") === "effects").length, 1);
+
+  // Simulate script calling document.open() inside iframe (wipes <style> and replaces documentElement)
+  iframeDoc.open();
+  assert.equal(openCalls, 1);
+  assert.equal(iframeHead.children.length, 0);
+
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(iframeHead.children.filter((c) => c.getAttribute("data-ft-cmg-style") === "effects").length, 1);
+
+  // Simulate frameMo noticing injected <style> removal and restoring it
+  const injected = iframeHead.children.find((c) => c.getAttribute("data-ft-cmg-style") === "effects");
+  injected.remove();
+  const liveFrameMo = observers.find((o) => !o.disconnected && o.target === iframeRoot);
+  assert.ok(liveFrameMo);
+  liveFrameMo.cb([{ type: "childList", removedNodes: [injected], addedNodes: [] }]);
+  assert.equal(iframeHead.children.filter((c) => c.getAttribute("data-ft-cmg-style") === "effects").length, 1);
+
+  // Late iframe added after CHARACTER_MESSAGE_RENDERED is caught automatically
+  const lateHead = makeElement("head");
+  const lateRoot = makeElement("html");
+  lateRoot.appendChild(lateHead);
+  const lateFrame = makeElement("iframe");
+  lateFrame.contentDocument = {
+    head: lateHead,
+    documentElement: lateRoot,
+    styleSheets: [],
+    createElement: (tag) => makeElement(tag),
+    querySelector: (sel) => lateRoot.querySelectorAll(sel)[0] || null,
+    querySelectorAll: (sel) => lateRoot.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  lateFrame.contentWindow = {};
+  msg.appendChild(lateFrame);
+  eventSource.emit("character_message_rendered");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(lateHead.children.filter((c) => c.getAttribute("data-ft-cmg-style") === "effects").length, 1);
+
+  guard.destroy();
+});
+
+test("reduceCardEffects catches CSS-variable or cross-origin backdrop-filter/heavy shadow via getComputedStyle sweep and restores cleanly", () => {
+  const env = makeEnv();
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  env.chat.appendChild(msg);
+
+  const iframeHead = makeElement("head");
+  const iframeRoot = makeElement("html");
+  iframeRoot.appendChild(iframeHead);
+  const cardEl = makeElement("div");
+  cardEl.style = makeCssStyleDecl({});
+  iframeRoot.appendChild(cardEl);
+
+  const inaccessibleSheet = {
+    get cssRules() {
+      throw new Error("SecurityError");
+    },
+  };
+  const iframeDoc = {
+    head: iframeHead,
+    documentElement: iframeRoot,
+    styleSheets: [inaccessibleSheet],
+    createElement: (tag) => makeElement(tag),
+    querySelector: (sel) => iframeRoot.querySelectorAll(sel)[0] || null,
+    querySelectorAll: (sel) => iframeRoot.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const iframeWin = {
+    getComputedStyle(el) {
+      if (el !== cardEl) return { backdropFilter: "none", boxShadow: "none", filter: "none" };
+      return {
+        backdropFilter: el.style.getPropertyValue("backdrop-filter") || "blur(15px)",
+        webkitBackdropFilter: el.style.getPropertyValue("-webkit-backdrop-filter") || "blur(15px)",
+        boxShadow: el.style.getPropertyValue("box-shadow") || "0 40px 100px rgba(0, 0, 0, 0.95)",
+        filter: el.style.getPropertyValue("filter") || "blur(10px) brightness(0.5)",
+      };
+    },
+  };
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = iframeWin;
+  msg.appendChild(frame);
+
+  env.guard.boot();
+  env.guard.setPref("reduceCardEffects", true);
+
+  assert.equal(cardEl.style.getPropertyValue("backdrop-filter"), "none");
+  assert.equal(cardEl.style.getPropertyValue("box-shadow"), "none");
+  assert.equal(cardEl.style.getPropertyValue("filter"), "brightness(0.5)");
+
+  env.guard.setPref("reduceCardEffects", false);
+  assert.equal(cardEl.style.getPropertyValue("backdrop-filter"), "");
+  assert.equal(cardEl.style.getPropertyValue("box-shadow"), "");
+  assert.equal(cardEl.style.getPropertyValue("filter"), "");
+  env.guard.destroy();
+});
+
+
+
 
 
 
