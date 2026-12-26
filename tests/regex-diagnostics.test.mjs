@@ -1,0 +1,156 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { analyzeRegexDiagnostics } from "../modules/regex-shield.js";
+import { regexStaticAssessment, buildRegexProbePairs, runRegexDiagnostic, assessRegexProbeResults, describeRegexScope } from "../modules/regex-diagnostics.js";
+import { inspectRegexEntryRisk } from "../modules/character-card-preflight.js";
+import { formatSingleRegexBlackholeMarkdown } from "../modules/turbo-suite.js";
+import { createBlackholeRadar } from "../modules/blackhole-radar.js";
+import { createDiagnosticRunner } from "./helpers/regex-diagnostic-worker.mjs";
+
+const f = analyzeRegexDiagnostics;
+const rule = (findRegex, extra = {}) => ({findRegex, scriptName: "fixture", markdownOnly: true, ...extra});
+const samples = ["普通正文。".repeat(120), "<status>\n" + "a".repeat(260) + "  \n" + "测试状态栏内容".repeat(40) + "\n（模拟流式未闭合）"];
+const weak = String.raw`/^[ \t]*([^：:\r\n]{1,16})[：:]([^\r\n]+?)\r?\n(?=(?:(?!<mind_log)[\s\S])*?<\/mind_log\s*>)/gim`;
+const sandwich = String.raw`/<(?:mind_log|mind)\b[^>]*>\s*([\s\S]*?)\s*<\/(?:mind_log|mind)\s*>/gi`;
+const anchored = String.raw`/<(?:think|thinking)\b[^>]*>(?=(?:(?:(?!<\/think)[\s\S])*?A)?)(?=(?:(?:(?!<\/think)[\s\S])*?B)?)(?=(?:(?:(?!<\/think)[\s\S])*?C)?)(?:(?!<\/think)[\s\S])*$/gi`;
+const alt = String.raw`/(?:<options>(?:(?!<\/options>)[\s\S])*<\/options>|<other>[\s\S]*?<\/other>|<third>[\s\S]*?<\/third>)/gi`;
+const nested = String.raw`/(a+)+$/`;
+const serial = String.raw`/<a>[\s\S]*?[\s\S]*?[\s\S]*?[\s\S]*?<\/a>/g`;
+
+test("same-path wildcard counts do not sum independent assertions or branches", () => {
+  for (const p of [anchored, alt, String.raw`/<a>(?=[\s\S]*?A)(?=[\s\S]*?B)(?=[\s\S]*?C)[\s\S]*?<\/a>/`]) {
+    assert.equal(regexStaticAssessment(f(p)).redos, null, p);
+    assert.ok(f(p).serialWildcards <= 1);
+  }
+  assert.deepEqual(f(anchored).tags, ["think", "thinking"]);
+  assert.deepEqual(f(alt).tags, ["options", "other", "third"]);
+  assert.equal(f(serial).serialWildcards, 4);
+  const delimited = f(String.raw`/<a>[\s\S]*?<b>[\s\S]*?<c>[\s\S]*?<d>[\s\S]*?<\/a>/g`);
+  assert.equal(delimited.serialWildcards, 4);
+  assert.deepEqual(delimited.serialProbeTokens, ["<b>","<c>","<d>"]);
+  assert.match(buildRegexProbePairs(delimited).find(p=>p.kind==="backtracking").small, /<b><c><d>/);
+  assert.equal(regexStaticAssessment(f(serial)).riskLevel, "high");
+  assert.equal(regexStaticAssessment(f(nested)).riskLevel, "high");
+  assert.equal(regexStaticAssessment(f(String.raw`/((?:(?!<end>)[\s\S])*)+$/`)).riskLevel, "high");
+  assert.ok(f(String.raw`/(?:(?!.*x)[\s\S])*/`).unanchoredTempered);
+});
+
+test("deterministic repeated tag tokens and whitespace sandwich are distinguished", () => {
+  const options = String.raw`/<options>(?:((?:[^<>{}]|<\/?option\s*>|<br\s*\/?>|<\/script\s*>)*?)|(?:(?!<\/options>)[\s\S])*)<\/options>/gi`;
+  assert.equal(regexStaticAssessment(f(options)).redos, null);
+  assert.equal(regexStaticAssessment(f(sandwich)).riskLevel, "low");
+  assert.ok(f(String.raw`/<a>\s*[\s\S]*?\s*<\/a>/`).whitespaceSandwich);
+  assert.ok(!f(String.raw`/<a>\s*([\s\S]*?)|\s*<\/a>/`).whitespaceSandwich);
+  assert.ok(!f(String.raw`/<a>\s*(?=[\s\S]*?)\s*<\/a>/`).whitespaceSandwich);
+  const pairs = buildRegexProbePairs(f(sandwich));
+  assert.ok(pairs.some(p => p.kind === "tag" && p.small.startsWith("<mind_log>")));
+  assert.ok(pairs.some(p => p.kind === "whitespace" && p.small.includes(" ".repeat(200)) && p.large.includes(" ".repeat(400))));
+});
+
+test("weak candidates detect a missing closing tag; single-position and bounded assertions stay separate", () => {
+  assert.ok(f(weak).weakLookahead);
+  assert.deepEqual(f(weak).weakClosingTags, ["mind_log"]);
+  assert.equal(regexStaticAssessment(f(weak)).riskLevel, "medium");
+  assert.match(buildRegexProbePairs(f(weak)).find(p => p.kind === "weak").small, /角色：普通正文内容/);
+  assert.ok(!f(weak.replace("/gim", "/gi")).weakLookahead);
+  assert.ok(!f(String.raw`/<mind_log>角色：(?=(?:(?!<mind_log)[\s\S])*?<\/mind_log>)/gi`).weakLookahead);
+  assert.ok(!f(String.raw`/^(?=[\s\S]*?<\/mind_log>)/i`).weakLookahead);
+  assert.match(describeRegexScope(rule(weak), f(weak)).note, /全楼层生效/);
+  assert.match(describeRegexScope(rule(weak,{maxDepth:0}), f(weak)).note, /仅单楼/);
+  assert.match(describeRegexScope(rule(weak,{markdownOnly:false,promptOnly:true}), f(weak)).note, /仅发送前/);
+  assert.doesNotMatch(describeRegexScope(rule(weak,{maxDepth:0}), f(weak)).note,/全楼层/);
+});
+
+test("classification requires absolute and growth evidence, preserves real static risks and rendering grade", () => {
+  const E = (overrides = {}) => ({normalSamples:1, normalWorstMs:0.2, measuredSamples:3, worstMs:0.8, probes:[], ...overrides});
+  assert.equal(assessRegexProbeResults(f(anchored),rule(anchored),E()).riskLevel,"info");
+  assert.equal(assessRegexProbeResults(f(sandwich),rule(sandwich),E()).riskLevel,"low");
+  const measured = assessRegexProbeResults(f(weak),rule(weak),E({worstMs:6,probes:[{kind:"weak", label:"普通中文冒号长文",smallMs:1.5,largeMs:6}]}));
+  assert.equal(measured.riskLevel,"medium");
+  assert.match(measured.reasons.join(),/符合平方级/);
+  assert.equal(assessRegexProbeResults(f(nested),rule(nested),E()).riskLevel,"high");
+  assert.equal(assessRegexProbeResults(f(anchored),rule(anchored),E({timedOut:true,timeoutLabel:"未闭合 <think>"})).riskLevel,"high");
+  assert.doesNotMatch(assessRegexProbeResults(f(anchored),rule(anchored),E({incomplete:true})).reasons.join(),/均低耗时/);
+  const rendered = inspectRegexEntryRisk(rule(anchored,{replaceString:'<!doctype html><iframe></iframe><audio></audio>'}),"预设",0,E({riskLevel:"info",tags:[],reasons:["压测通过"]}));
+  assert.equal(rendered.riskLevel,"high");
+  assert.equal(rendered.regexRiskLevel,"info");
+  assert.equal(rendered.renderRiskLevel,"high");
+  assert.match(formatSingleRegexBlackholeMarkdown({...measured,name:"测试"}), /作用范围.*全楼层/);
+  assert.match(formatSingleRegexBlackholeMarkdown({...measured,name:"测试"}), /定向探针/);
+});
+
+test("no false passed result when Worker is unavailable, macro-substituted, cold or truncated", async () => {
+  for (const result of [{ok:false,unavailable:true},{ok:false,timeout:true,coldStartTimeout:true,budgetMs:140},{ok:true,ms:0.1,truncated:true}]) {
+    const r = await runRegexDiagnostic(f(anchored), rule(anchored), samples, async()=>result);
+    assert.ok(r.incomplete); assert.equal(r.timedOut,false); assert.doesNotMatch(r.reasons.join(),/均低耗时/);
+  }
+  const macro = await runRegexDiagnostic(f(anchored),rule(anchored,{substituteRegex:1}),samples,async()=>assert.fail("macro must not be executed"));
+  assert.ok(macro.incomplete); assert.equal(macro.measuredSamples,0);
+});
+
+test("actual Worker: catastrophic input is fused, global scans include subsequent failures", async () => {
+  const runner = createDiagnosticRunner();
+  try {
+    const result = await runRegexDiagnostic(f(nested),rule(nested),samples,runner.run);
+    assert.equal(result.riskLevel,"high");
+    assert.ok(result.timedOut || result.worstMs >= 40);
+    const chain = await runRegexDiagnostic(f(serial),rule(serial),samples,runner.run);
+    assert.equal(chain.riskLevel,"high");
+    assert.ok(chain.timedOut || chain.worstMs >= 40 || chain.probes.some(p=>p.growth>=3));
+    // An early match should not stop a global benchmark before a late bomb.
+    const late = await runner.run("ok|(a+)+$", "g", "ok " + "a".repeat(28) + "!", 140, false);
+    assert.ok(late.timeout || late.ms >= 40);
+    const good = await runRegexDiagnostic(f(anchored),rule(anchored),samples,runner.run);
+    assert.equal(good.riskLevel,"info");
+    assert.equal(good.timedOut,false);
+    assert.equal(good.probes.length,2);
+  } finally { runner.close(); }
+});
+
+test("manual Radar scan joins exact Worker evidence; automatic static scans never launch tests", async () => {
+  const old = globalThis.SillyTavern;
+  const entry = rule(weak);
+  let invoked = 0;
+  const evidence = assessRegexProbeResults(f(weak),entry,{normalSamples:1,normalWorstMs:0.1,measuredSamples:3,worstMs:4,probes:[{kind:"weak",label:"普通中文冒号正文",n:400,smallMs:1,largeMs:4,growth:4}]});
+  try {
+    globalThis.SillyTavern = {getContext:()=>({extensionSettings:{regex:[entry]}})};
+    const radar = createBlackholeRadar({regexShield:{measureRegexDiagnostics:async rules=>{assert.equal(rules[0],entry);invoked++;},getDiagnosticEvidence:r=>invoked && r===entry ? evidence:null}});
+    let rep = await radar.scanBlackholes();
+    assert.equal(invoked,0);
+    assert.equal(rep.regexHtmlRisks[0].measuredSamples,undefined);
+    rep = await radar.scanBlackholes({measureRegex:true});
+    assert.equal(invoked,1);
+    assert.equal(rep.regexHtmlRisks[0].worstMs,4);
+    assert.equal(rep.regexHtmlRisks[0].regexRiskLevel,"medium");
+  } finally { if(old)globalThis.SillyTavern=old;else delete globalThis.SillyTavern; }
+});
+
+test("optional private Hemini fixture: all 25 rules use actual Worker and classified scope", {skip:!process.env.FREESIA_HEMINI_FIXTURE}, async () => {
+  const rows=JSON.parse(fs.readFileSync(process.env.FREESIA_HEMINI_FIXTURE,"utf8"));
+  assert.equal(rows.length,25);
+  const runner=createDiagnosticRunner();
+  const results=[];
+  try {
+    for(const r of rows) {
+      const features=f(r.findRegex);
+      const measured=await runRegexDiagnostic(features,r,samples,runner.run);
+      const report=inspectRegexEntryRisk(r,"预设",0,measured);
+      results.push({name:r.scriptName,disabled:r.disabled,features,measured,report});
+      if(/流式思考防闪屏|历史选项对AI隐藏|引导行动选项面板|历史楼层选项（只读）|流式标签防闪屏/.test(r.scriptName)) {
+        assert.equal(measured.redos,null,r.scriptName);
+        assert.equal(measured.riskLevel,"info",r.scriptName);
+      }
+      if(/独白分行|思维链分栏/.test(r.scriptName)) {
+        assert.ok(features.weakLookahead,r.scriptName);
+        assert.match(measured.scopeContext.note,/全楼层/);
+        assert.ok(measured.probes.some(p=>p.kind==="weak" && p.growth>=3),r.scriptName);
+      }
+      if(/思维链折叠查看|人物内心：|外文底稿隐藏/.test(r.scriptName)) {
+        assert.ok(features.whitespaceSandwich,r.scriptName);
+        assert.match(measured.reasons.join(),/连续大量空白/);
+      }
+    }
+    if(process.env.FREESIA_HEMINI_REPORT)fs.writeFileSync(process.env.FREESIA_HEMINI_REPORT,JSON.stringify(results,null,2));
+  } finally {runner.close();}
+});

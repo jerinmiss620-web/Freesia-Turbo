@@ -17,7 +17,8 @@ import {
 } from "./blackhole-risk-classifier.js";
 import { sourceCache, readSource, analysisPass } from "./static-analysis.js";
 import { helperStreaming, managedChat, isTT } from "./mobile-guard.js";
-import { analyzeRegexPatternReDoS } from "./regex-shield.js";
+import { analyzeRegexDiagnostics } from "./regex-shield.js";
+import { regexStaticAssessment, describeRegexScope, maxRegexRisk } from "./regex-diagnostics.js";
 
 export const HEAVY_REPLACE_TAG_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
 
@@ -38,29 +39,6 @@ function unwrapRegexSource(findStr) {
   return m ? m[1] : raw;
 }
 
-function detectOverlappingWideWhitespaceHazard(source) {
-  const s = String(source || "");
-  if (!s) return null;
-  if (/\\s[*+]\??(?:\((?:\?:)?)?(?:\[\\s\\S\]|\[\\S\\s\]|\.)[*+]\??\)?\\s[*+]\??/.test(s)) {
-    return {
-      kind: "adjacent_wildcards",
-      reason: "空白通配 \\s* 与全字符通配相邻重叠，流式或长文本易产生高回溯",
-      reasons: ["相邻可重叠通配(\\s*与通配符)"],
-    };
-  }
-  const wideWsHits = (
-    s.match(/(?:\((?:\?:)?)?\[\^[^\]]*(?:\\r\\n|\\n\\r|\\n)[^\]]*\][*+]\??\)?\\s[*+]\??/g) || []
-  ).length;
-  if (wideWsHits >= 2) {
-    return {
-      kind: "adjacent_wildcards",
-      reason: `存在 ${wideWsHits} 处宽行类 [^\\r\\n]+ 与 \\s* 相邻可重叠匹配，跨行或长文本时易产生高回溯`,
-      reasons: [`相邻可重叠宽字符集(${wideWsHits}处)`],
-    };
-  }
-  return null;
-}
-
 function joinReasons(list, sep = "；") {
   if (!Array.isArray(list)) return "";
   return list
@@ -70,13 +48,7 @@ function joinReasons(list, sep = "；") {
 }
 
 export function detectRegexPatternReDoS(findStr) {
-  const raw = String(findStr || "");
-  if (!raw) return null;
-  const base = analyzeRegexPatternReDoS(raw);
-  if (base && base.kind !== "oversized") {
-    return base;
-  }
-  return detectOverlappingWideWhitespaceHazard(unwrapRegexSource(raw));
+  return regexStaticAssessment(analyzeRegexDiagnostics(findStr)).redos;
 }
 
 export function extractInlineScriptsText(html) {
@@ -96,7 +68,7 @@ const regexCache = sourceCache(128, 1024 * 1024);
 /**
  * 静态体检单条正则（兼顾 findRegex 回溯风险 与 replaceString HTML/JS 渲染炸弹）。
  */
-export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", index = 0) {
+function inspectRegexEntryRiskStatic(entry, scopeLabel = "角色卡自带", index = 0) {
   if (!entry || typeof entry !== "object") return null;
   const disabled = Boolean(entry.disabled);
   const promptOnly = Boolean(entry.promptOnly);
@@ -105,10 +77,13 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
   const findStr = String(entry.findRegex || "");
   const repStr = String(entry.replaceString || "");
   const wideDepth = entry.maxDepth == null || entry.maxDepth === "" || Number(entry.maxDepth) >= 50;
-  const key = [findStr, repStr, disabled, promptOnly, runOnEdit, Boolean(entry.markdownOnly), wideDepth];
+  const key = [findStr, repStr, disabled, promptOnly, runOnEdit, Boolean(entry.markdownOnly), entry.minDepth ?? null, entry.maxDepth ?? null];
   const previous = regexCache.get(key);
   if (previous) return { ...previous, name, scope: scopeLabel };
-  const redos = detectRegexPatternReDoS(findStr);
+  const features = analyzeRegexDiagnostics(findStr);
+  const regexDiagnostic = regexStaticAssessment(features);
+  const redos = regexDiagnostic.redos;
+  const scopeContext = describeRegexScope(entry, features);
 
   if (disabled || promptOnly) {
     return regexCache.put(key, {
@@ -117,13 +92,16 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
       disabled,
       promptOnly,
       runOnEdit,
+      source: features.source, flags: features.flags,
       findLength: findStr.length,
       replaceLength: repStr.length,
       redos,
       heavyHtml: null,
-      riskLevel: "none",
-      reasons: [],
-      tags: [],
+      riskLevel: disabled ? "none" : regexDiagnostic.riskLevel,
+      renderRiskLevel: "none", regexRiskLevel: regexDiagnostic.riskLevel,
+      scopeContext, renderReasons: [], renderTags: [],
+      reasons: disabled ? [] : regexDiagnostic.reasons,
+      tags: disabled ? [] : regexDiagnostic.tags,
     });
   }
 
@@ -252,28 +230,25 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
     reasons.push("引入外部 CDN 字体资源");
   }
   const sourceLen = unwrapRegexSource(findStr).length;
+  let renderRiskLevel = "none";
+  if (score >= 4) renderRiskLevel = "high";
+  else if (score >= 2 || hasCanvas || backdrop.declaredCount > 0 || (hasScript && repStr.length >= 15000)) {
+    renderRiskLevel = "medium";
+  }
+  const renderReasons = reasons.slice(), renderTags = tags.slice();
+  const regexRiskLevel = regexDiagnostic.riskLevel;
   if (redos) {
-    score += runOnEdit ? 2 : 1;
-    tags.push("正则高回溯线索");
-    reasons.push(redos.reason);
+    if (regexRiskLevel === "medium" || regexRiskLevel === "high") tags.push("正则高回溯线索");
+    tags.push(...regexDiagnostic.tags);
+    reasons.push(...regexDiagnostic.reasons);
   } else if (sourceLen > 420) {
     tags.push(`长正则表达式(${sourceLen}字符)`);
-    reasons.push(`查找表达式较长（${sourceLen} 字符），未见嵌套量词或高回溯重叠特征，仅作常规信息提示`);
+    reasons.push(`查找表达式较长（${sourceLen} 字符），未见明确高回溯结构，仅作常规信息提示；尚未压测`);
+  } else if (regexRiskLevel === "info") {
+    tags.push(...regexDiagnostic.tags);
+    reasons.push(...regexDiagnostic.reasons);
   }
-
-  let riskLevel = "none";
-  if (score >= 4) riskLevel = "high";
-  else if (
-    score >= 2 ||
-    redos ||
-    hasCanvas ||
-    backdrop.declaredCount > 0 ||
-    (hasScript && repStr.length >= 15000)
-  ) {
-    riskLevel = "medium";
-  } else if (sourceLen > 420) {
-    riskLevel = "info";
-  }
+  const riskLevel = maxRegexRisk(renderRiskLevel, regexRiskLevel);
 
   const heavyHtml =
     broadHtml || heavyTagMatch || repStr.length >= 15000 || score >= 2
@@ -302,22 +277,38 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
     disabled,
     promptOnly,
     runOnEdit,
+    source: features.source, flags: features.flags,
     findLength: findStr.length,
     replaceLength: repStr.length,
     redos,
     heavyHtml,
     riskLevel,
-    score,
+    renderRiskLevel, regexRiskLevel, scopeContext, renderReasons, renderTags,
+    score: score + (redos ? (runOnEdit ? 2 : 1) : 0),
     reasons,
     tags,
   });
 }
 
-export function inspectRegexEntriesList(entries, scopeLabel = "角色卡自带") {
+// A measured regex grade replaces only the regex component. HTML/JS rendering
+// evidence is independent, including when matching is linear and cheap.
+export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", index = 0, evidence = null) {
+  const base = inspectRegexEntryRiskStatic(entry, scopeLabel, index);
+  if (!base || !evidence || base.disabled) return base;
+  return {
+    ...base, ...evidence,
+    riskLevel: maxRegexRisk(base.renderRiskLevel, evidence.riskLevel),
+    regexRiskLevel: evidence.riskLevel,
+    reasons: [...base.renderReasons, ...evidence.reasons],
+    tags: [...base.renderTags, ...evidence.tags],
+  };
+}
+
+export function inspectRegexEntriesList(entries, scopeLabel = "角色卡自带", getEvidence = () => null) {
   const results = [];
   if (!Array.isArray(entries)) return results;
   for (let i = 0; i < entries.length; i++) {
-    const r = inspectRegexEntryRisk(entries[i], scopeLabel, i);
+    const r = inspectRegexEntryRisk(entries[i], scopeLabel, i, getEvidence(entries[i]));
     if (r && r.riskLevel !== "none") results.push(r);
   }
   return results;
@@ -471,7 +462,7 @@ function* cardScan(ctx, { resolvedRemoteMap = null, managed = false, tt = false,
       level: r.riskLevel,
       title: `正则「${r.name}」· 替换模板 ${r.replaceLength} 字符`,
       tags: r.tags,
-      detail: joinReasons(r.reasons) || "含有重型前端渲染或回溯线索",
+      detail: [joinReasons(r.reasons), r.scopeContext?.note].filter(Boolean).join("；") || "含有重型前端渲染或回溯线索",
     });
   }
 

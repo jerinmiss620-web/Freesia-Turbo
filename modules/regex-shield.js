@@ -1,3 +1,4 @@
+import { regexStaticAssessment, runRegexDiagnostic, REGEX_RISK_RANK } from "./regex-diagnostics.js";
 // Freesia Turbo · modules/regex-shield.js (v1.0.0)
 // 正则防卡死与加速盾：AST 字面量快筛 + 纯函数跨度 LRU 缓存 + 内置 PikeVM 线性引擎 + Rust WASM 热插拔 + Worker 隔离排毒 + 批量防烧心开关
 
@@ -810,48 +811,316 @@ function parseRuleRegexParts(findRegexStr) {
   return { source: raw, flags: "g" };
 }
 
-/**
- * Pure static ReDoS analyzer shared by Regex Shield and Character Card Preflight.
- * Unwraps `/pattern/flags`, runs AST analysis (`analyzeReDoSHazard`), and also checks
- * multi-wildcard chains such as `.*?(.+?)-(.+?)` where `.+?` sits inside capture groups.
- * @param {string} findStr
- * @returns {{ kind: string, reason: string, reasons: string[] } | null}
- */
-export function analyzeRegexPatternReDoS(findStr) {
-  const raw = String(findStr || "");
-  if (!raw) return null;
-  const { source, flags } = parseRuleRegexParts(raw);
-  if (!source) return null;
-  try {
-    const ast = parseRegexAST(source, flags);
-    const hazard = analyzeReDoSHazard(ast, source);
-    if (hazard && hazard.hazardous) {
-      const first = hazard.reasons[0] || "高危正则回溯风险";
-      const kind = first.includes("相邻") || first.includes("多段")
-        ? "adjacent_wildcards"
-        : first.includes("超长")
-          ? "oversized"
-          : "nested_quantifier";
-      return {
-        kind,
-        reason: hazard.reasons.join("；"),
-        reasons: hazard.reasons,
-      };
+// Radar diagnostics intentionally do not replace analyzeReDoSHazard: the live
+// shield keeps its conservative dispatch/fuse criteria even when a report is LOW.
+function diagnosticGroup(node) {
+  return node?.type === "group" && ["capture", "noncapture"].includes(node.kind);
+}
+function unwrapDiagnosticGroup(node) {
+  while (diagnosticGroup(node)) node = node.child;
+  return node;
+}
+function diagnosticItems(node) {
+  node = unwrapDiagnosticGroup(node);
+  return node?.type === "seq" ? node.items : node ? [node] : [];
+}
+function isAssertion(node) {
+  return node?.type === "group" && /lookahead|lookbehind/i.test(node.kind);
+}
+function unboundedQuant(node) {
+  node = unwrapDiagnosticGroup(node);
+  return node?.type === "quant" && !Number.isFinite(node.max) ? node : null;
+}
+function wideDiagnosticQuant(node) {
+  const q = unboundedQuant(node);
+  const atom = unwrapDiagnosticGroup(q?.child);
+  return q && (atom?.type === "any" || atom?.type === "class" && atom.isAll);
+}
+function whitespaceDiagnosticQuant(node) {
+  const q = unboundedQuant(node);
+  return q && isWhitespaceOnlyClass(unwrapDiagnosticGroup(q.child));
+}
+function literalChoices(node, limit = 24) {
+  node = unwrapDiagnosticGroup(node);
+  if (node?.type === "char") return [node.value];
+  if (node?.type === "alt") {
+    const out = [];
+    for (const b of node.branches) {
+      const choices = literalChoices(b, limit);
+      if (!choices || out.length + choices.length > limit) return null;
+      out.push(...choices);
     }
-  } catch (_) {
-    // Fall through to wildcard count check if AST parsing encounters exotic syntax
+    return out;
   }
-  const unanchoredWildcardHits = (
-    source.match(/(?:\.\*\??|\.\+\??|\[\\s\\S\][*+]\??|\[\\S\\s\][*+]\??)/g) || []
-  ).length;
-  if (unanchoredWildcardHits >= 3) {
-    return {
-      kind: "adjacent_wildcards",
-      reason: `多段非锚定通配 (${unanchoredWildcardHits} 处 .*?/.+? 并存，流式未闭合易高回溯)`,
-      reasons: [`多段无限通配(${unanchoredWildcardHits}处)`],
-    };
+  if (node?.type === "seq") {
+    let out = [""];
+    for (const it of node.items) {
+      const choices = literalChoices(it, limit);
+      if (!choices || out.length * choices.length > limit) return null;
+      out = out.flatMap(a => choices.map(b => a + b));
+    }
+    return out;
   }
   return null;
+}
+function readTagAt(items, i, closing = false) {
+  if (items[i]?.type !== "char" || items[i].value !== "<") return [];
+  let j = i + 1;
+  if (closing) {
+    if (items[j]?.type !== "char" || items[j].value !== "/") return [];
+    j++;
+  }
+  let names = [];
+  const first = literalChoices(items[j]);
+  if (!first || !first.every(s => /^[a-zA-Z][\w-]*$/.test(s))) return [];
+  names = first;
+  for (j++; j < items.length; j++) {
+    const part = items[j];
+    if (part.type !== "char" || !/^[\w-]$/.test(part.value)) break;
+    names = names.map(n => n + part.value);
+  }
+  return names.filter(n => n.length <= 64);
+}
+function leadingDiagnosticTags(node) {
+  node = unwrapDiagnosticGroup(node);
+  if (!node) return { tags: [], strong: false };
+  if (node.type === "alt") {
+    const branches = node.branches.map(leadingDiagnosticTags);
+    return { tags: [...new Set(branches.flatMap(b => b.tags))], strong: branches.every(b => b.strong) };
+  }
+  const items = diagnosticItems(node);
+  let fence = false;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it.type === "char" && it.value === "<") {
+      const tags = readTagAt(items, i);
+      return { tags, strong: tags.length > 0 };
+    }
+    if (it.type === "anchor" || isAssertion(it)) continue;
+    if (it.type === "char" && it.value === "`") { fence = true; continue; }
+    if (it.type === "char" && /\s/.test(it.value)) continue;
+    if (it.type === "quant" && (isWhitespaceOnlyClass(it.child) ||
+        (fence && it.child.type === "class" && !it.child.negated))) continue;
+    if (diagnosticGroup(it) || it.type === "alt") {
+      const nested = leadingDiagnosticTags(it);
+      if (nested.strong) return nested;
+      if (nested.tags.length) return nested;
+    }
+    // Optional fence wrapper is harmless for anchor discovery; an optional tag
+    // alone is not a strong anchor, so only skip optional prefix wrappers.
+    if (it.type === "quant" && it.min === 0 && it.max === 1) {
+      const inner = diagnosticItems(it.child);
+      if (inner[0]?.type === "char" && inner[0].value === "`") continue;
+    }
+    break;
+  }
+  return { tags: [], strong: false };
+}
+function closingDiagnosticTags(node, out = new Set()) {
+  if (!node || node.type === "group" && /negLook/.test(node.kind)) return out;
+  if (node.type === "seq") {
+    for (let i = 0; i < node.items.length; i++) {
+      for (const tag of readTagAt(node.items, i, true)) out.add(tag);
+      closingDiagnosticTags(node.items[i], out);
+    }
+  } else if (node.type === "alt") {
+    node.branches.forEach(b => closingDiagnosticTags(b, out));
+  } else if (node.child) closingDiagnosticTags(node.child, out);
+  return out;
+}
+function hasUnboundedCrossLine(node, flags) {
+  if (!node) return false;
+  const q = unboundedQuant(node);
+  if (q) {
+    const atom = unwrapDiagnosticGroup(q.child);
+    if (atom?.type === "class" && atom.isAll || atom?.type === "any" && flags.includes("s")) return true;
+    if (isTemperedGreedyQuant(q)) {
+      const body = q.child.child.items[1];
+      if (body.type === "class" && body.isAll || body.type === "any" && flags.includes("s")) return true;
+    }
+  }
+  if (node.type === "seq") return node.items.some(n => hasUnboundedCrossLine(n, flags));
+  if (node.type === "alt") return node.branches.some(n => hasUnboundedCrossLine(n, flags));
+  return !!node.child && hasUnboundedCrossLine(node.child, flags);
+}
+// A repeated token is deterministic when each alternative is a single
+// non-tag character or a distinct literal tag with only local whitespace
+// before its mandatory >. No quantifier can repartition token boundaries.
+function isDelimitedTagTokenLoop(node) {
+  const inner = unwrapDiagnosticGroup(node.child);
+  if (inner?.type !== "alt") return false;
+  const prefixes = [];
+  let chars = null;
+  for (const branch of inner.branches) {
+    const items = diagnosticItems(branch);
+    if (items.length === 1 && items[0].type === "class" && classExcludesAllTriggers(items[0], new Set(["<"]))) {
+      if (chars) return false;
+      chars = items[0];
+      continue;
+    }
+    if (items[0]?.value !== "<" || items.at(-1)?.value !== ">") return false;
+    let names = [""];
+    let j = 1;
+    if (items[j]?.type === "quant" && items[j].max === 1 && items[j].child?.value === "/") {
+      names = ["", "/"]; j++;
+    } else if (items[j]?.value === "/") { names = ["/"]; j++; }
+    let letters = "";
+    while (items[j]?.type === "char" && /^[a-zA-Z0-9_-]$/.test(items[j].value)) letters += items[j++].value;
+    if (!letters) return false;
+    if (items[j]?.type === "quant" && isWhitespaceOnlyClass(items[j].child)) j++;
+    if (items[j]?.type === "quant" && items[j].max === 1 && items[j].child?.value === "/") j++;
+    if (j !== items.length - 1) return false;
+    for (const p of names) prefixes.push((p + letters).toLowerCase());
+  }
+  return prefixes.length > 0 && new Set(prefixes).size === prefixes.length;
+}
+
+function isDelimitedLineTokenLoop(node) {
+  const items = diagnosticItems(node.child);
+  let i = 0;
+  if (items[i]?.type === "quant" && items[i].max === 1 && items[i].child?.value === "\r") i++;
+  if (items[i++]?.value !== "\n") return false;
+  while (isAssertion(items[i])) i++;
+  if (i !== items.length - 1) return false;
+  const q = unboundedQuant(items[i]);
+  if (!q) return false;
+  const atom = isTemperedGreedyQuant(q) ? q.child.child.items[1] : unwrapDiagnosticGroup(q.child);
+  return classExcludesAllTriggers(atom, new Set(["\r", "\n"]));
+}
+function hasLeadingTerminator(node) {
+  node = unwrapDiagnosticGroup(node);
+  if (node?.type === "alt") return node.branches.every(hasLeadingTerminator);
+  const first = diagnosticItems(node)[0];
+  return first?.type === "char" || first?.type === "quant" && first.min > 0 && first.child?.type === "char";
+}
+
+// Summarize only consuming paths. Groups are transparent, alternatives take
+// max rather than sum, and assertions are inspected independently (zero width).
+function wildcardPaths(node, memo) {
+  node = unwrapDiagnosticGroup(node);
+  if (!node || isAssertion(node)) return 0;
+  if (memo.has(node)) return memo.get(node);
+  let count = 0;
+  if (wideDiagnosticQuant(node)) count = 1;
+  else if (node.type === "seq") count = node.items.reduce((sum, it) => sum + wildcardPaths(it, memo), 0);
+  else if (node.type === "alt") count = node.branches.reduce((max, b) => Math.max(max, wildcardPaths(b, memo)), 0);
+  else if (node.type === "quant" && node.max === 1) count = wildcardPaths(node.child, memo);
+  memo.set(node, count);
+  return count;
+}
+
+export function analyzeRegexDiagnostics(findStr) {
+  const { source, flags } = parseRuleRegexParts(findStr);
+  const features = { source, flags, tags: [], closingTags: [], strongAnchor: false, whitespaceSandwich: false,
+    weakLookahead: false, weakClosingTags: [], tempered: false, unanchoredTempered: false,
+    serialWildcards: 0, serialProbeTokens: [], adjacentWildcards: false, nested: false, delimitedNested: false,
+    overlappingBranches: false, wideWhitespace: false, complex: source.length > 420, parseFailed: false };
+  if (!source) return features;
+  try {
+    const ast = parseRegexAST(source, flags);
+    const leading = leadingDiagnosticTags(ast.root);
+    features.tags = leading.tags;
+    features.strongAnchor = leading.strong;
+    features.closingTags = [...closingDiagnosticTags(ast.root)];
+    const pathCounts = new WeakMap();
+    function inspectAssertions(node) {
+      if (!node) return;
+      if (isAssertion(node)) { walk(node.child, false, false, true); return; }
+      if (node.type === "seq") node.items.forEach(inspectAssertions);
+      else if (node.type === "alt") node.branches.forEach(inspectAssertions);
+      else if (node.child) inspectAssertions(node.child);
+    }
+    function walk(node, repeated = false, outerDelimiter = false, anchored = false, candidate = false) {
+      node = unwrapDiagnosticGroup(node);
+      if (!node) return;
+      features.serialWildcards = Math.max(features.serialWildcards, wildcardPaths(node, pathCounts));
+      if (node.type === "alt") {
+        for (const b of node.branches) walk(b, repeated, outerDelimiter, anchored, candidate);
+      } else if (node.type === "seq") {
+        const items = node.items;
+        let prefixAnchored = anchored;
+        let consuming = candidate;
+        let onePosition = false;
+        let lineOverlap = 0;
+        // Literal delimiters *between* wide segments are useful poison
+        // sample ingredients; omit the terminal suffix to force failure.
+        const wideIndices = items.map((it, i) => wideDiagnosticQuant(it) ? i : -1).filter(i => i >= 0);
+        for (let k = 1; k < wideIndices.length && features.serialProbeTokens.length < 8; k++) {
+          let token = "";
+          for (const it of items.slice(wideIndices[k-1]+1, wideIndices[k])) {
+            const literal = literalChoices(it, 4)?.[0];
+            if (literal == null) break;
+            token += literal;
+            if (token.length > 64) break;
+          }
+          if (token && token.length <= 64 && !features.serialProbeTokens.includes(token)) features.serialProbeTokens.push(token);
+        }
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i], n = unwrapDiagnosticGroup(it);
+          if (n.type === "anchor" && n.kind === "^" && !flags.includes("m")) onePosition = true;
+          if (readTagAt(items, i).length || leadingDiagnosticTags(it).strong) prefixAnchored = true;
+          if (whitespaceDiagnosticQuant(it) && wideDiagnosticQuant(items[i+1]) && whitespaceDiagnosticQuant(items[i+2])) features.whitespaceSandwich = true;
+          if (wideDiagnosticQuant(it) && wideDiagnosticQuant(items[i+1])) features.adjacentWildcards = true;
+          const q = unboundedQuant(it);
+          if (q && unwrapDiagnosticGroup(q.child)?.type === "class" && unwrapDiagnosticGroup(q.child).negated &&
+              unwrapDiagnosticGroup(q.child).parts.some(p => p.value === "\n") && whitespaceDiagnosticQuant(items[i+1])) lineOverlap++;
+          if (lineOverlap >= 2) features.wideWhitespace = true;
+          walk(it, repeated, outerDelimiter, prefixAnchored || onePosition, consuming);
+          if (!isAssertion(n) && n.type !== "anchor" && !canMatchEmpty(n)) consuming = true;
+        }
+      } else if (node.type === "quant") {
+        const repeating = !Number.isFinite(node.max) || node.max - node.min >= 2;
+        const unbounded = !Number.isFinite(node.max) || node.max - node.min >= 4;
+        if (isTemperedGreedyQuant(node)) {
+          features.tempered = true;
+          const assertion = node.child.child.items[0];
+          if (!hasLeadingTerminator(assertion.child)) features.unanchoredTempered = true;
+          if (repeated && unbounded) features.nested = true;
+          // The assertion consumes no characters; nested quantifiers within
+          // it are independent, not repeats of the outer token.
+          walk(assertion.child, false, false, true);
+          return;
+        }
+        if (!repeated && unbounded && (isSafeUnrolledLoopGroup(node) || isDelimitedTagTokenLoop(node) || isDelimitedLineTokenLoop(node))) {
+          inspectAssertions(node.child);
+          return;
+        }
+        if (repeated && unbounded) {
+          if (outerDelimiter) features.delimitedNested = true;
+          else features.nested = true;
+        }
+        if (unbounded && canMatchEmpty(node.child)) features.nested = true;
+        const inner = unwrapDiagnosticGroup(node.child);
+        if (repeating && inner?.type === "alt") {
+          const lead = inner.branches.map(collectLeadingDisjointTriggerChars);
+          if (lead.every(a => a?.length) && new Set(lead.flat()).size !== lead.flat().length ||
+              inner.branches.some(b => wideDiagnosticQuant(b) || isWildcardAtom(b)) && !lead.every(a => a?.length)) features.overlappingBranches = true;
+        }
+        walk(node.child, repeated || repeating, outerDelimiter || hasMandatoryDelimiterLiteral(node.child), anchored, candidate);
+      } else if (isAssertion(node)) {
+        if (node.kind === "posLookahead" && candidate && !anchored && hasUnboundedCrossLine(node.child, flags)) {
+          const tags = [...closingDiagnosticTags(node.child)];
+          if (tags.length) {
+            features.weakLookahead = true;
+            features.weakClosingTags.push(...tags);
+          }
+        }
+        walk(node.child, false, false, true);
+      }
+    }
+    walk(ast.root);
+    features.weakClosingTags = [...new Set(features.weakClosingTags)];
+    // Delimited line loops preceding a weak lookahead are a separate scanning
+    // issue, not evidence of exponential backtracking by themselves.
+    features.complex ||= features.tempered || features.serialWildcards >= 2;
+  } catch (_) { features.parseFailed = true; }
+  return features;
+}
+
+export function analyzeRegexPatternReDoS(findStr) {
+  const f = analyzeRegexDiagnostics(findStr);
+  const clues = regexStaticAssessment(f);
+  return clues.redos;
 }
 
 export function createRegexShield({ settingsStore, baseUrl } = {}) {
@@ -2456,11 +2725,50 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     return Array.from(new Set(out)).filter(Boolean);
   }
 
+  const diagnosticEvidence = new Map();
+  function diagnosticKey(rule) {
+    return JSON.stringify([rule.findRegex, rule.substituteRegex, !!rule.markdownOnly, !!rule.promptOnly,
+      rule.minDepth ?? null, rule.maxDepth ?? null, !!rule.disabled]);
+  }
+  function rememberDiagnostic(rule, result) {
+    const key = diagnosticKey(rule);
+    diagnosticEvidence.delete(key);
+    diagnosticEvidence.set(key, result);
+    if (diagnosticEvidence.size > 512) diagnosticEvidence.delete(diagnosticEvidence.keys().next().value);
+  }
+  function getDiagnosticEvidence(rule) { return rule ? diagnosticEvidence.get(diagnosticKey(rule)) || null : null; }
+  let radarDiagnosticRunning = false;
+  async function measureRegexDiagnostics(rules, checkContext = () => {}) {
+    if (state.cleaned || state.scanRunning || radarDiagnosticRunning) return;
+    radarDiagnosticRunning = true;
+    try {
+      const samples = collectTestSamples("");
+      const seen = new Set();
+      for (const rule of rules) {
+        checkContext();
+        if (state.cleaned) break;
+        if (!rule || rule.disabled) continue;
+        const key = diagnosticKey(rule);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const f = analyzeRegexDiagnostics(rule.findRegex);
+        // Explicit Radar scan only: no new background work. Simple rules
+        // still receive the ordinary + generic double-size sample.
+        const result = await runRegexDiagnostic(f, rule, samples, runInWorkerIsolated, () => state.cleaned);
+        checkContext();
+        if (!state.cleaned) rememberDiagnostic(rule, result);
+      }
+    } finally {
+      radarDiagnosticRunning = false;
+      if (!state.workerBusy && !state.workerQueue.length) killWorker();
+    }
+  }
+
   async function runDetoxScan(customText, includeDisabled) {
-    if (state.scanRunning) return;
+    if (state.scanRunning || radarDiagnosticRunning) { toast("info", "已有正则压测正在进行"); return; }
     if (!state.engine && onTT()) {
       try { state.engine = await import(resolveRegexEngineUrl()); } catch {}
-      if (state.cleaned || state.scanRunning) return;
+      if (state.cleaned || state.scanRunning || radarDiagnosticRunning) return;
     }
     if (!state.engine?.getScriptsByType || !state.engine?.SCRIPT_TYPES) {
       toast("error", "未连接到酒馆正则模块，无法读取规则清单");
@@ -2499,69 +2807,46 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
         const { source, flags } = parseRuleRegexParts(b.rule.findRegex);
         if (!source) continue;
 
-        let ast, hazard, lits;
-        try {
-          ast = parseRegexAST(source, flags);
-          hazard = analyzeReDoSHazard(ast, source);
-          lits = extractRequiredLiterals(ast, flags.includes("i"));
-        } catch (_) {
-          continue;
-        }
+        const features = analyzeRegexDiagnostics(b.rule.findRegex);
+        const assessed = await runRegexDiagnostic(features, b.rule, samples, runInWorkerIsolated,
+          () => state.scanAbort.signal.aborted);
+        if (state.scanAbort.signal.aborted) break;
+        let ast = {}, lits = [];
+        try { ast = parseRegexAST(source, flags); lits = extractRequiredLiterals(ast, flags.includes("i")); } catch (_) {}
+        const item = {
+          ...assessed,
+          type: b.type,
+          scopeName: b.scopeName,
+          id: b.rule.id,
+          name: b.rule.scriptName || "未命名正则",
+          disabled: Boolean(b.rule.disabled),
+          source, flags,
+          hazardous: Boolean(assessed.redos),
+          hasPrefilter: lits.length > 0,
+          prefilterPreview: lits.slice(0, 2).map((c) => c.join("|")).join(" & "),
+          vmProtected: ast.vmSupported,
+          hasLookaroundOrBackref: ast.hasLookaround || ast.hasBackref,
+        };
+        rememberDiagnostic(b.rule, assessed);
+        if (item.timedOut) dangerCount++;
+        else if (item.riskLevel === "high" || item.riskLevel === "medium") slowCount++;
+        if (item.riskLevel !== "none" || item.incomplete) state.scanResults.push(item);
 
-        let worstMs = 0, measuredSamples = 0;
-        let timedOut = false;
-        if (!Number(b.rule.substituteRegex)) {
-          for (let i = 0; i < samples.length; i++) {
-            if (state.scanAbort.signal.aborted) break;
-            const res = await runInWorkerIsolated(source, flags, samples[i], 140, false);
-            if (res.timeout) {
-              timedOut = true;
-              worstMs = res.budgetMs;
-              break;
-            }
-            if (Number.isFinite(res.ms) && !res.error) {
-              measuredSamples++;
-              worstMs = Math.max(worstMs, res.ms);
-            }
-          }
-        }
-
-        if (timedOut || worstMs >= 40 || hazard.hazardous) {
-          if (timedOut) dangerCount += 1;
-          else if (worstMs >= 40 || hazard.hazardous) slowCount += 1;
-
-          state.scanResults.push({
-            type: b.type,
-            scopeName: b.scopeName,
-            id: b.rule.id,
-            name: b.rule.scriptName || "未命名正则",
-            disabled: Boolean(b.rule.disabled),
-            source,
-            flags,
-            timedOut,
-            measuredSamples,
-            worstMs: Number(worstMs.toFixed(1)),
-            hazardous: hazard.hazardous,
-            reasons: hazard.reasons,
-            hasPrefilter: lits.length > 0,
-            prefilterPreview: lits.slice(0, 2).map((c) => c.join("|")).join(" & "),
-            vmProtected: ast.vmSupported,
-            hasLookaroundOrBackref: ast.hasLookaround || ast.hasBackref,
-          });
-        }
       }
 
       state.scanResults.sort((a, b) => {
         if (a.timedOut !== b.timedOut) return a.timedOut ? -1 : 1;
+        if (REGEX_RISK_RANK[b.riskLevel] !== REGEX_RISK_RANK[a.riskLevel]) return REGEX_RISK_RANK[b.riskLevel] - REGEX_RISK_RANK[a.riskLevel];
+        if (b.scopeContext.exposureWeight !== a.scopeContext.exposureWeight) return b.scopeContext.exposureWeight - a.scopeContext.exposureWeight;
         if (b.worstMs !== a.worstMs) return b.worstMs - a.worstMs;
         return (b.hazardous ? 1 : 0) - (a.hazardous ? 1 : 0);
       });
 
-      state.scanSummary = `${state.scanAbort.signal.aborted ? "已取消" : "扫描完成"}：共查 ${checked}/${total} 条 · 超时毒正则 ${dangerCount} 条 · 静态高危/偏慢 ${slowCount} 条`;
+      state.scanSummary = `${state.scanAbort.signal.aborted ? "已取消" : "扫描完成"}：共查 ${checked}/${total} 条 · 超时毒正则 ${dangerCount} 条 · 高/中风险 ${slowCount} 条 · 其余线索/信息 ${state.scanResults.length - dangerCount - slowCount} 条`;
     } finally {
       state.scanRunning = false;
       state.scanAbort = null;
-      killWorker();
+      if (!state.workerBusy && !state.workerQueue.length) killWorker();
       notifyChange();
     }
   }
@@ -2668,6 +2953,8 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
   function destroy() {
     if (state.cleaned) return;
     state.cleaned = true;
+    diagnosticEvidence.clear();
+    state.scanAbort?.abort();
     ++hookEpoch;
     sampleTarget = null;
     state.booted = false;
@@ -2793,7 +3080,9 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     resetTrips,
     untrip,
     runDetoxScan,
-    stopDetoxScan: () => { state.scanAbort?.abort(); killWorker(); },
+    measureRegexDiagnostics,
+    getDiagnosticEvidence,
+    stopDetoxScan: () => { state.scanAbort?.abort(); },
     disableRuleById,
     importWasmBuffer,
     removeWasm,
