@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.66)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.67)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -232,7 +232,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.66";
+  const VERSION = "1.4.67";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -16342,11 +16342,11 @@ button.lt-btn.danger {
                 <span>🔇 禁止角色卡音乐加载与发声（含宿主页逃逸播放器）</span>
               </label>
               <div class="lt-sub-status">受限说明：开启后将彻底阻止角色卡正文、同源内嵌卡片以及逃逸到外层主页面的卡内播放器加载与出声（点播放也无声；酒馆自带消息提示音不受影响，纯跨域外链网页弹窗受浏览器隔离限制）。若需要听卡内音乐或音效，请勿开启此项。</div>
-              <label class="lt-switch-label" title="暂停当前屏幕及历史消息（含同源内嵌卡片与逃逸浮层）里正在无限循环的 CSS 与 WAAPI(.animate) 动画，并冻结持续空转的 requestAnimationFrame 帧循环，不影响一次性淡入和点击交互">
+              <label class="lt-switch-label" title="暂停当前屏幕及历史消息（含同源内嵌卡片与逃逸浮层）里正在无限循环的 CSS 与 WAAPI(.animate) 动画，冻结持续空转的 requestAnimationFrame 帧循环，并让静置卡片内状态栏等 setInterval 轮询定时刷新进入省电休眠（点击卡片或收到新回复立即唤醒），不影响一次性淡入和点击交互">
                 <input type="checkbox" class="lt-cmg-anim-chk">
-                <span>🧊 冻结消息内无限循环动画与帧循环（含 CSS / WAAPI / rAF）</span>
+                <span>🧊 冻结消息内无限循环动画与帧循环（含 CSS / WAAPI / rAF / 静置定时刷新）</span>
               </label>
-              <div class="lt-sub-status">受限说明：开启后当前楼、历史楼与逃逸浮层中的飘雪、转圈、WAAPI .animate() 无限循环及 JS requestAnimationFrame 都会在首屏过渡后冻结省电（点击卡片会短暂放行交互）；一次性淡入动效不受影响。</div>
+              <div class="lt-sub-status">受限说明：开启后当前楼、历史楼与逃逸浮层中的飘雪、转圈、WAAPI .animate() 无限循环及 JS requestAnimationFrame 都会在首屏过渡后冻结省电；卡片内状态栏等后台 setInterval 定时轮询在静置超过 2.5 秒后也会自动休眠（点击卡片交互或收到 AI 新回复立即唤醒同步）；一次性淡入动效不受影响。</div>
               <label class="lt-switch-label" title="固化同源内嵌卡片中的 100vh 高度并熔断无休止撑高循环，防止手机端开场白卡片无限拉长与持续重排发烫">
                 <input type="checkbox" class="lt-cmg-layout-chk">
                 <span>📐 阻止卡片无限撑高（防 100vh 死循环）</span>

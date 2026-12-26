@@ -1722,6 +1722,135 @@ test("reduceCardEffects catches CSS-variable or cross-origin backdrop-filter/hea
   env.guard.destroy();
 });
 
+test("freezeCardAnimations sleeps idle card-iframe setInterval polling after grace, wakes on interaction or MESSAGE_UPDATED, and restores cleanly", () => {
+  const settings = new Map();
+  const settingsStore = {
+    get: (k, f) => (settings.has(k) ? settings.get(k) : f),
+    set: (k, v) => settings.set(k, v),
+  };
+  const eventSource = new EventEmitter();
+  const chat = makeElement("div");
+  chat.id = "chat";
+  const head = makeElement("head");
+  const body = makeElement("body");
+  const doc = {
+    head,
+    body,
+    getElementById: (id) => (id === "chat" ? chat : null),
+    createElement: (tag) => makeElement(tag),
+  };
+  const win = {
+    innerHeight: 800,
+    location: { origin: "http://localhost:8000" },
+    document: doc,
+    MutationObserver: null,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout() {},
+  };
+
+  let nextId = 1;
+  const intervals = new Map();
+  const iframeListeners = new Map();
+  const iframeDoc = {
+    hidden: false,
+    documentElement: makeElement("html"),
+    getAnimations: () => [],
+    addEventListener(ev, fn) {
+      if (!iframeListeners.has(ev)) iframeListeners.set(ev, new Set());
+      iframeListeners.get(ev).add(fn);
+    },
+    removeEventListener(ev, fn) { iframeListeners.get(ev)?.delete(fn); },
+  };
+  const iframeWin = {
+    setInterval(fn, delay) {
+      const id = nextId++;
+      intervals.set(id, { fn, delay });
+      return id;
+    },
+    clearInterval(id) {
+      intervals.delete(id);
+    },
+  };
+
+  const msg = makeElement("div");
+  msg.className = "mes_text";
+  const frame = makeElement("iframe");
+  frame.contentDocument = iframeDoc;
+  frame.contentWindow = iframeWin;
+  msg.appendChild(frame);
+  chat.appendChild(msg);
+
+  const origNow = Date.now;
+  let fakeNow = 10000;
+  Date.now = () => fakeNow;
+  try {
+    const guard = createChatMediaGuard({
+      win,
+      context: () => ({
+        eventSource,
+        event_types: {
+          CHAT_CHANGED: "chat_id_changed",
+          MESSAGE_UPDATED: "message_updated",
+        },
+      }),
+      settingsStore,
+    });
+    guard.boot();
+    guard.setPref("freezeCardAnimations", true);
+
+    let uiTicks = 0;
+    const vid = iframeWin.setInterval(() => { uiTicks++; }, 2000);
+    assert.equal(intervals.size, 1);
+
+    // Within 2.5s grace window, interval fires normally
+    fakeNow = 11500;
+    for (const item of Array.from(intervals.values())) item.fn();
+    assert.equal(uiTicks, 1);
+    assert.equal(guard.getUiSnapshot().stats.frozenAnimationCount, 0);
+
+    // Past 2.5s idle grace window, next tick puts interval to sleep and cancels native timer
+    fakeNow = 14000;
+    for (const item of Array.from(intervals.values())) item.fn();
+    assert.equal(uiTicks, 1);
+    assert.equal(intervals.size, 0);
+    assert.equal(guard.getUiSnapshot().stats.frozenAnimationCount, 1);
+
+    // MESSAGE_UPDATED wakes the paused status-bar timer and runs one catch-up tick
+    eventSource.emit("message_updated");
+    assert.equal(uiTicks, 2);
+    assert.equal(intervals.size, 1);
+    assert.equal(guard.getUiSnapshot().stats.frozenAnimationCount, 0);
+
+    // After another 4s idle, pauses again; clicking wakes it without losing timer registration
+    fakeNow = 20000;
+    for (const item of Array.from(intervals.values())) item.fn();
+    assert.equal(intervals.size, 0);
+    assert.equal(guard.getUiSnapshot().stats.frozenAnimationCount, 1);
+
+    for (const fn of iframeListeners.get("click") || []) fn();
+    assert.equal(intervals.size, 1);
+    assert.equal(guard.getUiSnapshot().stats.frozenAnimationCount, 0);
+
+    // Toggling off restores native interval cleanly
+    guard.setPref("freezeCardAnimations", false);
+    assert.equal(intervals.size, 1);
+    for (const item of Array.from(intervals.values())) item.fn();
+    assert.equal(uiTicks, 3);
+
+    // clearInterval on virtual ID while enabled cleans up cleanly
+    guard.setPref("freezeCardAnimations", true);
+    const beforeClear = intervals.size;
+    const vid2 = iframeWin.setInterval(() => {}, 2000);
+    assert.equal(intervals.size, beforeClear + 1);
+    iframeWin.clearInterval(vid2);
+    assert.equal(intervals.size, beforeClear);
+    guard.destroy();
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+
 
 
 

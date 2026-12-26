@@ -421,8 +421,9 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       }
     }
     for (const [frame, st] of frameStates) {
-      if (frame?.isConnected !== false && st?.heldRafCount > 0) {
-        active += st.heldRafCount;
+      if (frame?.isConnected !== false) {
+        if (st?.heldRafCount > 0) active += st.heldRafCount;
+        if (st?.heldTimerCount > 0) active += st.heldTimerCount;
       }
     }
     return active;
@@ -2468,6 +2469,211 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     st.cleanupFns?.push(st.unpatchRaf);
   }
 
+  function patchFrameTimers(frame, iwin, idoc, st) {
+    if (!prefs.freezeCardAnimations) {
+      if (st.unpatchTimers) {
+        st.unpatchTimers();
+        st.unpatchTimers = null;
+      }
+      return;
+    }
+    if (st.timersPatched || !iwin || !idoc) return;
+
+    const origSiDesc = Object.getOwnPropertyDescriptor(iwin, "setInterval");
+    const origCiDesc = Object.getOwnPropertyDescriptor(iwin, "clearInterval");
+    const rawSi = typeof iwin.setInterval === "function" ? iwin.setInterval : null;
+    const rawCi = typeof iwin.clearInterval === "function" ? iwin.clearInterval : null;
+    if (!rawSi || !rawCi) return;
+    if (origSiDesc && origSiDesc.configurable === false) return;
+    if (origCiDesc && origCiDesc.configurable === false) return;
+
+    const origSi = rawSi.bind(iwin);
+    const origCi = rawCi.bind(iwin);
+    const FAST_INTERVAL_THRESHOLD_MS = 180;
+    const FAST_MAX_IDLE_TICKS = 120;
+    const SLOW_GRACE_MS = 2500;
+    const INTERACT_GRACE_MS = 4000;
+
+    let activeUntil = Date.now() + SLOW_GRACE_MS;
+    let nextVirtualId = 1073741824;
+    const entries = new Map();
+
+    const syncHeldTimers = () => {
+      let n = 0;
+      for (const e of entries.values()) {
+        if (e.paused && !e.cleared) n++;
+      }
+      st.heldTimerCount = n;
+    };
+
+    const pauseEntry = (e) => {
+      if (!e || e.cleared || e.paused) return;
+      if (e.realId !== null) {
+        tryCall(() => origCi(e.realId));
+        e.realId = null;
+      }
+      e.paused = true;
+      syncHeldTimers();
+    };
+
+    const startEntry = (e) => {
+      if (!e || e.cleared) return;
+      e.paused = false;
+      if (e.realId === null) {
+        e.realId = origSi(e.runner, e.delay);
+      }
+      syncHeldTimers();
+    };
+
+    const wakeTimers = (runCatchup = false) => {
+      activeUntil = Math.max(activeUntil, Date.now() + INTERACT_GRACE_MS);
+      if (idoc.hidden) return;
+      for (const e of entries.values()) {
+        if (e.cleared) continue;
+        e.idleTicks = 0;
+        if (e.paused) {
+          startEntry(e);
+          if (runCatchup && typeof e.fn === "function") {
+            tryCall(() => e.fn(...e.args));
+          }
+        }
+      }
+    };
+
+    const onInteract = () => wakeTimers(false);
+    const onVisChange = () => {
+      if (!idoc.hidden) {
+        wakeTimers(true);
+      } else {
+        for (const e of entries.values()) pauseEntry(e);
+      }
+    };
+
+    for (const ev of ["pointerdown", "click", "keydown", "touchstart"]) {
+      idoc.addEventListener?.(ev, onInteract, true);
+    }
+    idoc.addEventListener?.("visibilitychange", onVisChange);
+
+    try {
+      Object.defineProperty(iwin, "setInterval", {
+        configurable: true,
+        writable: true,
+        value: function guardedSetInterval(fn, delay, ...args) {
+          if (!prefs.freezeCardAnimations || typeof fn !== "function") {
+            return origSi(fn, delay, ...args);
+          }
+          const ms = Math.max(0, Number(delay) || 0);
+          activeUntil = Math.max(activeUntil, Date.now() + SLOW_GRACE_MS);
+          const entry = {
+            id: ++nextVirtualId,
+            fn,
+            args,
+            delay: ms,
+            realId: null,
+            paused: false,
+            cleared: false,
+            totalTicks: 0,
+            idleTicks: 0,
+            runner: null,
+          };
+          entry.runner = () => {
+            if (entry.cleared) return;
+            if (!prefs.freezeCardAnimations || disposed || !frame.isConnected) {
+              if (!prefs.freezeCardAnimations && entry.paused) startEntry(entry);
+              return;
+            }
+            if (idoc.hidden) {
+              pauseEntry(entry);
+              return;
+            }
+            const now = Date.now();
+            entry.totalTicks++;
+            const isFast = entry.delay < FAST_INTERVAL_THRESHOLD_MS;
+            const withinGrace = now <= activeUntil;
+            const allowIdleFast = isFast && entry.idleTicks < FAST_MAX_IDLE_TICKS;
+            if (!withinGrace && entry.totalTicks > 1 && !allowIdleFast) {
+              pauseEntry(entry);
+              return;
+            }
+            if (withinGrace) entry.idleTicks = 0;
+            else entry.idleTicks++;
+            tryCall(() => entry.fn(...entry.args));
+            if (
+              prefs.freezeCardAnimations &&
+              !entry.cleared &&
+              Date.now() > activeUntil &&
+              (!isFast || entry.idleTicks >= FAST_MAX_IDLE_TICKS)
+            ) {
+              pauseEntry(entry);
+            }
+          };
+          entry.realId = origSi(entry.runner, ms);
+          entries.set(entry.id, entry);
+          return entry.id;
+        },
+      });
+
+      Object.defineProperty(iwin, "clearInterval", {
+        configurable: true,
+        writable: true,
+        value: function guardedClearInterval(id) {
+          const e = entries.get(id);
+          if (e) {
+            e.cleared = true;
+            if (e.realId !== null) {
+              tryCall(() => origCi(e.realId));
+              e.realId = null;
+            }
+            entries.delete(id);
+            syncHeldTimers();
+            return;
+          }
+          return origCi(id);
+        },
+      });
+    } catch {
+      for (const ev of ["pointerdown", "click", "keydown", "touchstart"]) {
+        idoc.removeEventListener?.(ev, onInteract, true);
+      }
+      idoc.removeEventListener?.("visibilitychange", onVisChange);
+      return;
+    }
+
+    st.timersPatched = true;
+    st.heldTimerCount = 0;
+    st.wakeTimers = wakeTimers;
+    st.unpatchTimers = () => {
+      st.timersPatched = false;
+      st.wakeTimers = null;
+      st.heldTimerCount = 0;
+      for (const ev of ["pointerdown", "click", "keydown", "touchstart"]) {
+        idoc.removeEventListener?.(ev, onInteract, true);
+      }
+      idoc.removeEventListener?.("visibilitychange", onVisChange);
+      if (origSiDesc) {
+        try { Object.defineProperty(iwin, "setInterval", origSiDesc); } catch {}
+      } else {
+        try { delete iwin.setInterval; } catch {}
+      }
+      if (origCiDesc) {
+        try { Object.defineProperty(iwin, "clearInterval", origCiDesc); } catch {}
+      } else {
+        try { delete iwin.clearInterval; } catch {}
+      }
+      for (const e of entries.values()) {
+        if (e.realId !== null) {
+          tryCall(() => origCi(e.realId));
+          e.realId = null;
+        }
+        if (!e.cleared && !disposed && frame.isConnected && !prefs.freezeCardAnimations && typeof e.fn === "function") {
+          tryCall(() => origSi(e.fn, e.delay, ...e.args));
+        }
+      }
+      entries.clear();
+    };
+    st.cleanupFns?.push(st.unpatchTimers);
+  }
+
   function patchFrameWaapi(iwin, st) {
     if (!prefs.freezeCardAnimations) {
       if (st.unpatchWaapi) {
@@ -2933,6 +3139,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
 
     if (prefs.freezeCardAnimations && !isPendingSrcdocPlaceholder) {
       patchFrameRaf(frame, iwin, idoc, st);
+      patchFrameTimers(frame, iwin, idoc, st);
       patchFrameWaapi(iwin, st);
       freezeFrameInfiniteCssRules(idoc, st);
       scanAnimationsInFrameDoc(idoc);
@@ -2940,6 +3147,10 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       if (st.unpatchRaf) {
         st.unpatchRaf();
         st.unpatchRaf = null;
+      }
+      if (st.unpatchTimers) {
+        st.unpatchTimers();
+        st.unpatchTimers = null;
       }
       if (st.unpatchWaapi) {
         st.unpatchWaapi();
@@ -2991,13 +3202,17 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         win: null,
         audioPatched: false,
         rafPatched: false,
+        timersPatched: false,
         waapiPatched: false,
         effectsPatched: false,
         heldRafCount: 0,
+        heldTimerCount: 0,
+        wakeTimers: null,
         layoutFixCount: 0,
         layoutBreakerTripped: false,
         unpatchAudio: null,
         unpatchRaf: null,
+        unpatchTimers: null,
         unpatchWaapi: null,
         unpatchLayout: null,
         unpatchEffects: null,
@@ -3284,6 +3499,10 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
           st.unpatchRaf();
           st.unpatchRaf = null;
         }
+        if (st.unpatchTimers) {
+          st.unpatchTimers();
+          st.unpatchTimers = null;
+        }
         if (st.unpatchWaapi) {
           st.unpatchWaapi();
           st.unpatchWaapi = null;
@@ -3325,6 +3544,15 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     syncChat();
   }
 
+  function wakeAllFrameTimers(runCatchup = true) {
+    if (disposed || !prefs.freezeCardAnimations) return;
+    for (const [frame, st] of frameStates) {
+      if (frame?.isConnected !== false && typeof st?.wakeTimers === "function") {
+        tryCall(() => st.wakeTimers(runCatchup));
+      }
+    }
+  }
+
   function scheduleSyncChat() {
     if (disposed || !anyEnabled() || syncChatScheduled) return;
     syncChatScheduled = true;
@@ -3346,12 +3574,20 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     offChatChanged?.();
     eventBus = c.eventSource;
     const et = c.eventTypes || c.event_types || {};
+    const onMessageOrGenWake = () => {
+      scheduleSyncChat();
+      if (prefs.freezeCardAnimations && win?.setTimeout) {
+        win.setTimeout(() => wakeAllFrameTimers(true), 100);
+      }
+    };
     const events = [
-      [et.CHAT_CHANGED || "chat_id_changed", () => { if (!disposed && anyEnabled()) { syncChat(); scheduleSyncChat(); } }],
-      [et.CHAT_LOADED || "chatLoaded", scheduleSyncChat],
-      [et.CHARACTER_MESSAGE_RENDERED || "character_message_rendered", scheduleSyncChat],
-      [et.MESSAGE_UPDATED || "message_updated", scheduleSyncChat],
-      [et.MESSAGE_SWIPED || "message_swiped", scheduleSyncChat],
+      [et.CHAT_CHANGED || "chat_id_changed", () => { if (!disposed && anyEnabled()) { syncChat(); scheduleSyncChat(); wakeAllFrameTimers(true); } }],
+      [et.CHAT_LOADED || "chatLoaded", onMessageOrGenWake],
+      [et.CHARACTER_MESSAGE_RENDERED || "character_message_rendered", onMessageOrGenWake],
+      [et.MESSAGE_RECEIVED || "message_received", onMessageOrGenWake],
+      [et.MESSAGE_UPDATED || "message_updated", onMessageOrGenWake],
+      [et.MESSAGE_SWIPED || "message_swiped", onMessageOrGenWake],
+      [et.GENERATION_ENDED || "generation_ended", onMessageOrGenWake],
       [et.MORE_MESSAGES_LOADED || "more_messages_loaded", scheduleSyncChat],
     ];
     const cleanups = [];
