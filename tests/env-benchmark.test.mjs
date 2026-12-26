@@ -898,3 +898,85 @@ test("createEnvBenchmark handles in-chat 3-step panel switch (persona -> charact
   bench.destroy();
   idleHeatProbe.destroy();
 });
+
+test("computeEnvBenchmarkScore calibrates 30Hz iPhone pacing fairly while still catching 60Hz drops", () => {
+  const ios30Hz = computeEnvBenchmarkScore({
+    staticAudit: {
+      floorCount: 65,
+      renderSettings: { managed: true, helper: true, streaming: false },
+      buckets: {
+        card: { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0 },
+        theme: { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0, styleAudit: { disabledOrNeutralDecls: 25 } },
+      },
+      regexStats: { redosCount: 0 },
+    },
+    idleReport: {
+      durationMs: 5000,
+      frames: { avgFps: 29.9, totalFrames: 150, slowFrames: 1, jankFrames: 0, freezeFrames: 0, maxGapMs: 42, budgetMs: 33.3, nominalHz: 30 },
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      animations: { peakCssInfinite: 0, peakWaapiInfinite: 0 },
+      domMutations: { totalRecords: 0, chatRecords: 0, frameRecords: 0, hostOverlayRecords: 0 },
+      framesGrowth: { maxDeltaPx: 0 },
+      media: { peakPlayingAudio: 0, peakPlayingVideo: 0 },
+    },
+    scrollResult: {
+      status: "ok",
+      durationMs: 8000,
+      avgFps: 29.7,
+      totalFrames: 238,
+      slowFrames: 4,
+      jankFrames: 0,
+      freezeFrames: 0,
+      maxGapMs: 71,
+      budgetMs: 33.3,
+      nominalHz: 30,
+      scrollEvents: 776,
+      scrollDomMutations: 0,
+      scrollIframeLoads: 0,
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      loafScripts: [],
+    },
+  });
+  assert.equal(ios30Hz.dimensions.find((d) => d.key === "idle").score, 25);
+  assert.equal(ios30Hz.dimensions.find((d) => d.key === "scroll").score, 30);
+  assert.equal(ios30Hz.totalScore, 100);
+
+  const lagging60Hz = computeEnvBenchmarkScore({
+    staticAudit: {
+      floorCount: 65,
+      renderSettings: { managed: true, helper: true, streaming: false },
+      buckets: {
+        card: { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0 },
+        theme: { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0, styleAudit: { disabledOrNeutralDecls: 0 } },
+      },
+      regexStats: { redosCount: 0 },
+    },
+    idleReport: {
+      durationMs: 5000,
+      frames: { avgFps: 59.8, totalFrames: 299, slowFrames: 0, jankFrames: 0, freezeFrames: 0, maxGapMs: 20, budgetMs: 16.7, nominalHz: 60 },
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      animations: { peakCssInfinite: 0, peakWaapiInfinite: 0 },
+      domMutations: { totalRecords: 0, chatRecords: 0, frameRecords: 0, hostOverlayRecords: 0 },
+      framesGrowth: { maxDeltaPx: 0 },
+      media: { peakPlayingAudio: 0, peakPlayingVideo: 0 },
+    },
+    scrollResult: {
+      status: "ok",
+      durationMs: 8000,
+      avgFps: 29.7,
+      totalFrames: 238,
+      slowFrames: 200,
+      jankFrames: 12,
+      freezeFrames: 0,
+      maxGapMs: 71,
+      budgetMs: 16.7,
+      nominalHz: 60,
+      scrollEvents: 776,
+      scrollDomMutations: 0,
+      scrollIframeLoads: 0,
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      loafScripts: [],
+    },
+  });
+  assert.ok(lagging60Hz.dimensions.find((d) => d.key === "scroll").score <= 12);
+});

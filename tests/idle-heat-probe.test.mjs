@@ -556,3 +556,64 @@ test("createIdleHeatProbe stays cool on 5s when hostOverlay only emits a one-tim
 
 
 
+
+test("createIdleHeatProbe adapts frame thresholds for 30Hz iOS WKWebView pacing without false-flagging 33ms frames as hot", async () => {
+  const callbacks = new Map();
+  let nextId = 1;
+  let fakeNow = 1000;
+  const hostBody = { nodeType: 1, nodeName: "BODY", children: [] };
+
+  const win = {
+    innerWidth: 390,
+    innerHeight: 763,
+    performance: { now: () => fakeNow },
+    requestAnimationFrame: (cb) => {
+      const id = nextId++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => callbacks.delete(id),
+    setInterval,
+    clearInterval,
+    setTimeout,
+    clearTimeout,
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", backdropFilter: "none", filter: "none", boxShadow: "none" }),
+    document: {
+      documentElement: { nodeType: 1, nodeName: "HTML", children: [hostBody] },
+      head: { nodeType: 1, nodeName: "HEAD" },
+      body: hostBody,
+      getElementById: () => null,
+      getAnimations: () => [],
+      querySelectorAll: () => [],
+    },
+  };
+
+  const probe = createIdleHeatProbe({ win, context: () => ({ characterId: 0, chat: [{}], characters: { 0: { name: "花语境", data: {} } } }) });
+  const promise = probe.start({ durationSec: 20 });
+
+  let ts = 1000;
+  for (let i = 0; i < 600; i++) {
+    const gap = i > 0 && i % 110 === 0 ? 58 : i === 300 ? 62 : 33.4;
+    ts += gap;
+    fakeNow += gap;
+    for (const [id, fn] of Array.from(callbacks.entries())) {
+      callbacks.delete(id);
+      fn(ts);
+    }
+  }
+
+  assert.equal(probe.stop(), true);
+  const report = await promise;
+  assert.equal(report.frames.nominalHz, 30);
+  assert.equal(report.frames.slowThresholdMs, 45);
+  assert.equal(report.frames.jankThresholdMs, 83);
+  assert.equal(report.frames.jankFrames, 0);
+  assert.ok(report.frames.slowFrames <= 6);
+  assert.equal(report.verdict.level, "cool");
+  assert.match(formatIdleHeatMarkdown(report, { version: "1.4.77" }), /基准约 30Hz\/33\.3ms/);
+  probe.destroy();
+});

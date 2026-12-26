@@ -565,6 +565,56 @@ function summarizeCharacterContext(ctx) {
   };
 }
 
+export function estimateFrameBudgetMs(gaps = []) {
+  if (!Array.isArray(gaps) || gaps.length < 10) return 16.67;
+  const sorted = gaps.filter((g) => Number.isFinite(g) && g > 0).sort((a, b) => a - b);
+  if (sorted.length < 10) return 16.67;
+  const p20 = sorted[Math.floor((sorted.length - 1) * 0.2)];
+  if (p20 >= 28 && p20 <= 40) return 33.33;
+  if (p20 > 6 && p20 < 24) return 16.67;
+  return Math.max(16.67, Math.min(40, p20));
+}
+
+export function summarizeAdaptiveFrames(gaps = [], elapsedMs = 1000, overrideBudgetMs = null) {
+  const totalFrames = Array.isArray(gaps) ? gaps.length : 0;
+  const rawBudget =
+    Number.isFinite(overrideBudgetMs) && overrideBudgetMs > 0
+      ? overrideBudgetMs
+      : estimateFrameBudgetMs(gaps);
+  const budgetMs = rawBudget >= 28 && rawBudget <= 40 ? 33.33 : Math.max(16.67, Math.min(40, rawBudget));
+  const nominalHz = budgetMs >= 28 ? Math.max(24, Math.round(1000 / budgetMs)) : 60;
+  const slowThresholdMs = budgetMs <= 20 ? 20 : Math.round(budgetMs * 1.35);
+  const jankThresholdMs = budgetMs <= 20 ? 50 : Math.round(budgetMs * 2.5);
+  const freezeThresholdMs = budgetMs <= 22 ? 100 : Math.round(budgetMs * 4.0);
+
+  let slowFrames = 0;
+  let jankFrames = 0;
+  let freezeFrames = 0;
+  let maxGapMs = 0;
+  for (let i = 0; i < totalFrames; i++) {
+    const g = gaps[i];
+    if (!Number.isFinite(g) || g <= 0) continue;
+    if (g > maxGapMs) maxGapMs = g;
+    if (g > slowThresholdMs) slowFrames++;
+    if (g > jankThresholdMs) jankFrames++;
+    if (g > freezeThresholdMs) freezeFrames++;
+  }
+  const avgFps = totalFrames > 0 ? Number(((totalFrames * 1000) / Math.max(100, elapsedMs)).toFixed(1)) : 0;
+  return {
+    totalFrames,
+    slowFrames,
+    jankFrames,
+    freezeFrames,
+    maxGapMs,
+    avgFps,
+    budgetMs: Number(budgetMs.toFixed(1)),
+    nominalHz,
+    slowThresholdMs,
+    jankThresholdMs,
+    freezeThresholdMs,
+  };
+}
+
 function gradeVerdict(report, guardPrefs = null) {
   const findings = [];
   const recKeys = new Set();
@@ -741,7 +791,7 @@ export function formatIdleHeatMarkdown(report, { version = "" } = {}) {
       : "当前未进入具体角色聊天。",
     "",
     "## 📊 实测硬指标（用户静置未操作期间）",
-    `- 帧率与掉帧：平均 **${report.frames.avgFps} FPS**（总帧数 ${report.frames.totalFrames} · 慢帧 >20ms: ${report.frames.slowFrames} · 掉帧 >50ms: ${report.frames.jankFrames} · 冻帧 >100ms: ${report.frames.freezeFrames} · 最大帧间隔 ${Math.round(report.frames.maxGapMs)}ms）`,
+    `- 帧率与掉帧：平均 **${report.frames.avgFps} FPS**（${(report.frames.nominalHz && report.frames.nominalHz !== 60) ? `基准约 ${report.frames.nominalHz}Hz/${report.frames.budgetMs}ms · ` : ""}总帧数 ${report.frames.totalFrames} · 慢帧 >${report.frames.slowThresholdMs ?? 20}ms: ${report.frames.slowFrames} · 掉帧 >${report.frames.jankThresholdMs ?? 50}ms: ${report.frames.jankFrames} · 冻帧 >${report.frames.freezeThresholdMs ?? 100}ms: ${report.frames.freezeFrames} · 最大帧间隔 ${Math.round(report.frames.maxGapMs)}ms）`,
     `- 主线程长任务（LongTask）：**${report.longTasks.count} 次**（阻塞累计 TBT ${Math.round(report.longTasks.tbtMs)}ms · 最长单次 ${Math.round(report.longTasks.maxDurationMs)}ms${report.longTasks.supported ? "" : " · 当前浏览器不支持 PerformanceObserver longtask"}）`,
     `- 后台无限循环动画峰值：CSS @keyframes **${report.animations.peakCssInfinite}** 个 · WAAPI \`.animate()\` **${report.animations.peakWaapiInfinite}** 个（另有有限动画 ${report.animations.peakFiniteRunning} 个）`,
     `- GPU 合成模糊/特效峰值：\`backdrop-filter\` **${report.compositor.peakBackdropCount}** 处（累计模糊面积约 **${Math.round(report.compositor.peakBackdropViewportRatio * 100)}% 视口** / ${report.compositor.peakBackdropAreaPx} px²）· \`blur/drop-shadow\` **${report.compositor.peakFilterBlurCount}** 处 · 重阴影 **${report.compositor.peakHeavyShadowCount}** 处 · \`<canvas>\` **${report.compositor.peakCanvasCount}** 个`,
@@ -928,7 +978,7 @@ export function createIdleHeatProbe({
     const warmupEndTs = startTs + warmupMs;
     const isInWarmup = () => warmupMs > 0 && nowFn() < warmupEndTs;
 
-    const frameMetrics = { totalFrames: 0, slowFrames: 0, jankFrames: 0, freezeFrames: 0, maxGapMs: 0 };
+    const frameGaps = [];
     const longTaskMetrics = { supported: false, count: 0, totalDurationMs: 0, tbtMs: 0, maxDurationMs: 0 };
     const domStats = {
       totalRecords: 0,
@@ -1093,11 +1143,7 @@ export function createIdleHeatProbe({
         lastRafTs = curTs;
       } else if (lastRafTs > 0) {
         const gap = Math.max(0, curTs - lastRafTs);
-        frameMetrics.totalFrames++;
-        if (gap > frameMetrics.maxGapMs) frameMetrics.maxGapMs = gap;
-        if (gap > 20) frameMetrics.slowFrames++;
-        if (gap > 50) frameMetrics.jankFrames++;
-        if (gap > 100) frameMetrics.freezeFrames++;
+        if (frameGaps.length < 4000) frameGaps.push(gap);
       }
       lastRafTs = curTs;
       if (typeof win?.requestAnimationFrame === "function") {
@@ -1148,9 +1194,7 @@ export function createIdleHeatProbe({
         const nowEnd = nowFn();
         const measureBaseTs = warmupMs > 0 && nowEnd >= warmupEndTs ? warmupEndTs : startTs;
         const elapsedMs = Math.max(100, Math.round(nowEnd - measureBaseTs));
-        const avgFps = frameMetrics.totalFrames > 0
-          ? Number(((frameMetrics.totalFrames * 1000) / elapsedMs).toFixed(1))
-          : 0;
+        const framesSummary = summarizeAdaptiveFrames(frameGaps, elapsedMs);
 
         const hotTargets = Array.from(domStats.targetCounts.values())
           .sort((a, b) => b.count - a.count)
@@ -1165,7 +1209,7 @@ export function createIdleHeatProbe({
           cancelled,
           startedAt: startWall,
           finishedAt: new Date().toISOString(),
-          frames: { ...frameMetrics, avgFps },
+          frames: framesSummary,
           longTasks: { ...longTaskMetrics },
           animations: {
             peakCssInfinite: peaks.cssInfinite,

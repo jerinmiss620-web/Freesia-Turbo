@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.76)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.77)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -233,7 +233,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.76";
+  const VERSION = "1.4.77";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -15118,7 +15118,7 @@ button.lt-btn.danger {
         <div style="margin-top:6px;padding:7px 9px;border-radius:6px;background:${levelBg};font-size:12px;line-height:1.5;">
           <div><b>${esc(rep.verdict.label)}</b>${rep.characterContext?.hasCharacter ? ` · 角色「${esc(rep.characterContext.charName || "未知")}」(${rep.characterContext.floorCount}楼)` : ""}</div>
           <div style="margin-top:3px;opacity:.9;">
-            帧率 <b>${rep.frames.avgFps} FPS</b>（掉帧 ${rep.frames.jankFrames} · 冻帧 ${rep.frames.freezeFrames} · 最高间隔 ${Math.round(rep.frames.maxGapMs)}ms）｜
+            帧率 <b>${rep.frames.avgFps} FPS</b>${rep.frames.nominalHz && rep.frames.nominalHz !== 60 ? ` (${rep.frames.nominalHz}Hz 基准)` : ""}（掉帧 ${rep.frames.jankFrames} · 冻帧 ${rep.frames.freezeFrames} · 最高间隔 ${Math.round(rep.frames.maxGapMs)}ms）｜
             长任务 <b>${rep.longTasks.count}</b>（${Math.round(rep.longTasks.tbtMs)}ms）｜
             无限动画 <b>CSS ${rep.animations.peakCssInfinite} + WAAPI ${rep.animations.peakWaapiInfinite}</b>｜
             毛玻璃 <b>${rep.compositor.peakBackdropCount} 处(${Math.round(rep.compositor.peakBackdropViewportRatio * 100)}% 视口)</b>｜

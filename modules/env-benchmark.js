@@ -6,7 +6,7 @@
 //   4. 切聊开关回合响应测试（可选 · 支持关→开 / 开→关双向回合，悬浮胶囊可跳过）
 //   5. 面板切换响应测试（可选 · 打开 User 人设管理 → 切换到角色卡管理面板，悬浮胶囊可跳过）
 
-import { scanCompositorBuckets } from "./idle-heat-probe.js";
+import { scanCompositorBuckets, summarizeAdaptiveFrames } from "./idle-heat-probe.js";
 import { inspectRegexEntriesList, extractCharacterTavernHelperScripts } from "./character-card-preflight.js";
 import { renderSettings } from "./tt-profile.js";
 
@@ -203,9 +203,11 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
     const sfRatio = tf > 0 ? (idleReport.frames?.slowFrames || 0) / tf : 0;
     if (sfRatio >= 0.05) pts -= 2;
 
-    const fps = idleReport.frames?.avgFps || 60;
-    if (fps < 45) pts -= 4;
-    else if (fps < 55) pts -= 2;
+    const idleNominalHz = idleReport.frames?.nominalHz || 60;
+    const fps = idleReport.frames?.avgFps ?? idleNominalHz;
+    const fpsRatio = idleNominalHz > 0 ? fps / idleNominalHz : 1;
+    if (fpsRatio < 0.75) pts -= 4;
+    else if (fpsRatio < 0.91) pts -= 2;
 
     idleScore = clamp(Math.round(pts), 0, 25);
   }
@@ -214,10 +216,12 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
   let scrollStatus = scrollResult?.status || "skipped";
   if (scrollStatus === "ok") {
     let pts = 30;
-    const fps = scrollResult.avgFps ?? 60;
-    if (fps < 35) pts -= 12;
-    else if (fps < 45) pts -= 8;
-    else if (fps < 54) pts -= 4;
+    const scrollNominalHz = scrollResult.nominalHz || idleReport?.frames?.nominalHz || 60;
+    const fps = scrollResult.avgFps ?? scrollNominalHz;
+    const fpsRatio = scrollNominalHz > 0 ? fps / scrollNominalHz : 1;
+    if (fpsRatio < 0.58) pts -= 12;
+    else if (fpsRatio < 0.75) pts -= 8;
+    else if (fpsRatio < 0.90) pts -= 4;
 
     const tf = Math.max(1, scrollResult.totalFrames || 1);
     const jankRatio = (scrollResult.jankFrames || 0) / tf;
@@ -229,9 +233,10 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
     if (freezes >= 3) pts -= 8;
     else if (freezes >= 1) pts -= 4;
 
+    const scrollBudget = scrollResult.budgetMs || idleReport?.frames?.budgetMs || 16.67;
     const maxGap = scrollResult.maxGapMs || 0;
-    if (maxGap >= 250) pts -= 5;
-    else if (maxGap >= 120) pts -= 2;
+    if (maxGap >= Math.max(250, Math.round(scrollBudget * 10))) pts -= 5;
+    else if (maxGap >= Math.max(120, Math.round(scrollBudget * 5))) pts -= 2;
 
     const lt = scrollResult.longTasks?.count || 0;
     if (lt >= 3) pts -= 6;
@@ -470,7 +475,10 @@ function diagnoseThreeBucketAttribution({
     const vName = staticAudit?.turboVList?.active ? "加速侠 DOM 虚拟化" : "TT 原生虚拟化";
     const domBurst = iframeLoads > 0 || (isVirtualized ? scrollDom >= 160 : scrollDom >= 20);
 
-    if (scrollResult.avgFps < 54 || jank >= 2 || (scrollResult.maxGapMs || 0) >= 100) {
+    const scrollNominalHz = scrollResult.nominalHz || 60;
+    const scrollFpsRatio = scrollNominalHz > 0 ? (scrollResult.avgFps ?? scrollNominalHz) / scrollNominalHz : 1;
+    const scrollMaxGapWarn = Math.max(100, Math.round((scrollResult.budgetMs || 16.67) * 5));
+    if (scrollFpsRatio < 0.90 || jank >= 2 || (scrollResult.maxGapMs || 0) >= scrollMaxGapWarn) {
       if (hasLoaf) {
         scriptNotes.push(
           `滚动掉帧期间捕获到 JS 长动画帧来源：${scrollResult.loafScripts.map((s) => `${s.name}(${s.totalMs}ms)`).join("、")}。`
@@ -617,15 +625,17 @@ export function formatEnvBenchmarkMarkdown(report, { version = "" } = {}) {
 
   if (report.idleReport) {
     const ir = report.idleReport;
+    const hzNote = ir.frames?.nominalHz && ir.frames.nominalHz !== 60 ? `（${ir.frames.nominalHz}Hz 基准）` : "";
     lines.push(
-      `- **静置基线 (${(ir.durationMs / 1000).toFixed(1)}s)**：平均 **${ir.frames.avgFps} FPS** · LongTask ${ir.longTasks.count} 次 · 无限动画 ${(ir.animations.peakCssInfinite || 0) + (ir.animations.peakWaapiInfinite || 0)} 个 · DOM 改动 ${ir.domMutations.totalRecords} 次（正文 ${ir.domMutations.chatRecords} / iframe ${ir.domMutations.frameRecords} / 外层浮窗 ${ir.domMutations.hostOverlayRecords}）`
+      `- **静置基线 (${(ir.durationMs / 1000).toFixed(1)}s)**：平均 **${ir.frames.avgFps} FPS**${hzNote} · LongTask ${ir.longTasks.count} 次 · 无限动画 ${(ir.animations.peakCssInfinite || 0) + (ir.animations.peakWaapiInfinite || 0)} 个 · DOM 改动 ${ir.domMutations.totalRecords} 次（正文 ${ir.domMutations.chatRecords} / iframe ${ir.domMutations.frameRecords} / 外层浮窗 ${ir.domMutations.hostOverlayRecords}）`
     );
   }
   if (report.scrollResult) {
     const sr = report.scrollResult;
+    const srHzNote = sr.nominalHz && sr.nominalHz !== 60 ? `（${sr.nominalHz}Hz 基准）` : "";
     lines.push(
       sr.status === "ok"
-        ? `- **手滑滚动 (${(sr.durationMs / 1000).toFixed(1)}s)**：平均 **${sr.avgFps} FPS** · 掉帧 ${sr.jankFrames} 次 · 冻帧 ${sr.freezeFrames} 次 · 最长间隔 ${Math.round(sr.maxGapMs)}ms · 滚动事件 ${sr.scrollEvents} 次 · LongTask ${sr.longTasks?.count ?? 0} 次 · DOM/iframe 新挂 ${sr.scrollDomMutations}/${sr.scrollIframeLoads}`
+        ? `- **手滑滚动 (${(sr.durationMs / 1000).toFixed(1)}s)**：平均 **${sr.avgFps} FPS**${srHzNote} · 掉帧 ${sr.jankFrames} 次 · 冻帧 ${sr.freezeFrames} 次 · 最长间隔 ${Math.round(sr.maxGapMs)}ms · 滚动事件 ${sr.scrollEvents} 次 · LongTask ${sr.longTasks?.count ?? 0} 次 · DOM/iframe 新挂 ${sr.scrollDomMutations}/${sr.scrollIframeLoads}`
         : `- **手滑滚动**：${sr.status === "unmoved" ? "未检测到手动滑动" : "已跳过"}`
     );
   }
@@ -744,7 +754,7 @@ export function createEnvBenchmark({
     });
   }
 
-  function measureScrollPhase(token) {
+  function measureScrollPhase(token, overrideBudgetMs = null) {
     return new Promise((resolve) => {
       const durMs = Math.max(1000, scrollDurationSec * 1000);
       stage = "scroll";
@@ -756,7 +766,7 @@ export function createEnvBenchmark({
 
       const perfMon = createPerfMonitors(win);
       const startAt = safeNow(win);
-      const frames = { totalFrames: 0, slowFrames: 0, jankFrames: 0, freezeFrames: 0, maxGapMs: 0 };
+      const frameGaps = [];
       let lastTs = 0;
       let rafId = 0;
       let scrollEvents = 0;
@@ -789,11 +799,7 @@ export function createEnvBenchmark({
         const cur = typeof ts === "number" && ts > 0 ? ts : safeNow(win);
         if (lastTs > 0) {
           const gap = Math.max(0, cur - lastTs);
-          frames.totalFrames++;
-          if (gap > frames.maxGapMs) frames.maxGapMs = gap;
-          if (gap > 20) frames.slowFrames++;
-          if (gap > 50) frames.jankFrames++;
-          if (gap > 100) frames.freezeFrames++;
+          if (frameGaps.length < 4000) frameGaps.push(gap);
         }
         lastTs = cur;
         if (typeof win?.requestAnimationFrame === "function") rafId = win.requestAnimationFrame(step);
@@ -815,7 +821,8 @@ export function createEnvBenchmark({
         activeSkipFn = null;
 
         const elapsedMs = Math.max(1, safeNow(win) - startAt);
-        const avgFps = frames.totalFrames > 0 ? Number(((frames.totalFrames * 1000) / elapsedMs).toFixed(1)) : 60;
+        const framesSummary = summarizeAdaptiveFrames(frameGaps, elapsedMs, overrideBudgetMs);
+        if (framesSummary.totalFrames === 0) framesSummary.avgFps = framesSummary.nominalHz;
         if (aborted) {
           resolve({ status: "aborted" });
           return;
@@ -828,8 +835,7 @@ export function createEnvBenchmark({
         resolve({
           status,
           durationMs: Math.round(elapsedMs),
-          avgFps,
-          ...frames,
+          ...framesSummary,
           scrollEvents,
           scrollDomMutations: domMutations,
           scrollIframeLoads: iframeLoads,
@@ -1450,7 +1456,8 @@ export function createEnvBenchmark({
       );
       if (scrollGate === "abort" || token !== runToken || !running) return null;
       if (scrollGate === "go") {
-        scrollResult = await measureScrollPhase(token);
+        const idleBudget = idleReport?.frames?.totalFrames >= 10 ? idleReport.frames.budgetMs : null;
+        scrollResult = await measureScrollPhase(token, idleBudget);
         if (token !== runToken || !running || scrollResult.status === "aborted") return null;
       }
 
