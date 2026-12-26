@@ -1,0 +1,375 @@
+diff --git a/src/managed_depth_refresh.ts b/src/managed_depth_refresh.ts
+new file mode 100644
+index 0000000..caa347e
+--- /dev/null
++++ b/src/managed_depth_refresh.ts
+@@ -0,0 +1,82 @@
++// A renderer eligibility change is not a request to rebuild the projection.
++// This planner deliberately fails closed if a mounted content commit cannot
++// be associated with the current message, renderer settings or macro state.
++export interface DepthMessage {
++  mes?: unknown;
++  name?: unknown;
++  is_user?: unknown;
++  is_system?: unknown;
++  role?: unknown;
++  swipe_id?: unknown;
++  extra?: { display_text?: unknown };
++}
++export interface DepthConfig {
++  enabled: boolean;
++  depth: number;
++  ignoreHidden: boolean;
++  signature: string;
++  macroRegistry: readonly unknown[];
++  macroEnabled: boolean;
++}
++export interface DepthCommit {
++  message: DepthMessage;
++  version: readonly unknown[];
++  config: DepthConfig;
++  eligible: boolean;
++  formatDepth: number | undefined | null;
++  macroUsed: boolean;
++}
++export function messageVersion(message: DepthMessage): readonly unknown[] {
++  return [message.mes, message.name, message.is_user, message.is_system, message.role,
++    message.swipe_id, message.extra?.display_text];
++}
++function equal(a: readonly unknown[], b: readonly unknown[]) {
++  return a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
++}
++export function eligibleAt(messages: readonly DepthMessage[], id: number, config: DepthConfig): boolean {
++  if (!config.enabled || !messages[id] || (config.ignoreHidden && messages[id].is_system)) return false;
++  if (config.depth === 0) return true;
++  let remaining = config.depth;
++  for (let i = messages.length - 1; i >= id; i--) {
++    if (config.ignoreHidden && messages[i]?.is_system) continue;
++    if (i === id) return remaining > 0;
++    if (--remaining === 0) return false;
++  }
++  return false;
++}
++// TT display regexes can have min/max depth. A row leaving or entering a
++// regex depth must be reformatted even if its helper eligibility did not change.
++export function formatDepthAt(messages: readonly DepthMessage[], id: number): number | undefined | null {
++  if (!messages[id] || messages[id].is_system) return undefined;
++  // This is a tail optimization, never scan a whole archive on each commit.
++  if (messages.length - id > 128) return null;
++  let depth = 0;
++  for (let i = messages.length - 1; i > id; i--) if (!messages[i]?.is_system) depth++;
++  return depth;
++}
++
++export function planDepthRefresh(
++  messages: readonly DepthMessage[],
++  rows: readonly { id: number; committed?: DepthCommit }[],
++  config: DepthConfig,
++): number[] | null {
++  if (!Number.isSafeInteger(config.depth) || config.depth <= 0 || rows.length > 64) return null;
++  const ids = new Set<number>();
++  const changed: number[] = [];
++  for (const { id, committed } of rows) {
++    const message = messages[id];
++    if (!Number.isSafeInteger(id) || id < 0 || ids.has(id) || !message ||
++        !committed || committed.message !== message ||
++        !equal(committed.version, messageVersion(message)) ||
++        committed.config.signature !== config.signature ||
++        committed.formatDepth === null || formatDepthAt(messages, id) === null ||
++        !equal(committed.config.macroRegistry, config.macroRegistry) ||
++        // Macro output can depend on variables changed by other listeners.
++        // Retain the original full refresh whenever that dependency exists.
++        (config.macroEnabled && committed.macroUsed)) return null;
++    ids.add(id);
++    if (committed.eligible !== eligibleAt(messages, id, config) ||
++        committed.formatDepth !== formatDepthAt(messages, id)) changed.push(id);
++  }
++  return changed;
++}
+diff --git a/src/panel/Render.vue b/src/panel/Render.vue
+index 453921e..477dfa7 100644
+--- a/src/panel/Render.vue
++++ b/src/panel/Render.vue
+@@ -112,7 +112,7 @@ import { useOptimizeHljs } from '@/panel/render/optimize_hljs';
+ import { useCollapseCodeBlock } from '@/panel/render/use_collapse_code_block';
+ import { useMessageIframeRuntimesStore } from '@/store/iframe_runtimes';
+ import { useGlobalSettingsStore } from '@/store/settings';
+-import { refreshManagedChatSurface, usesManagedChatSurface } from '@/tauritavern_chat_surface';
++import { refreshManagedChatSurface, refreshManagedRenderDepth, usesManagedChatSurface } from '@/tauritavern_chat_surface';
+ import { event_types } from '@sillytavern/script';
+ import { useModal } from 'vue-final-modal';
+ 
+@@ -184,13 +184,12 @@ if (usesManagedChatSurface) {
+     refreshManagedChatSurface,
+   );
+   useEventSourceOn(
+-    [event_types.CHARACTER_MESSAGE_RENDERED, event_types.USER_MESSAGE_RENDERED, event_types.MESSAGE_DELETED],
+-    async () => {
+-      if (depth.value > 0) {
+-        await refreshManagedChatSurface();
+-      }
+-    },
++    [event_types.CHARACTER_MESSAGE_RENDERED, event_types.USER_MESSAGE_RENDERED],
++    refreshManagedRenderDepth,
+   );
++  useEventSourceOn(event_types.MESSAGE_DELETED, async () => {
++    if (depth.value > 0) await refreshManagedChatSurface();
++  });
+ }
+ 
+ const { open: openStreamingConfirm } = useModal({
+diff --git a/src/panel/render/macro_like.ts b/src/panel/render/macro_like.ts
+index 4fe583c..1beda13 100644
+--- a/src/panel/render/macro_like.ts
++++ b/src/panel/render/macro_like.ts
+@@ -5,10 +5,13 @@ import { highlight_code, reloadAndRenderChatWithoutEvents, version } from '@/uti
+ import { event_types, eventSource } from '@sillytavern/script';
+ import { compare } from 'compare-versions';
+ 
+-export function replaceMacroLike(text: string, context: MacroLikeContext) {
++export function replaceMacroLike(text: string, context: MacroLikeContext, onMatch?: () => void) {
+   for (const macro of macros) {
+     macro.regex.lastIndex = 0;
+-    text = text.replace(macro.regex, (substring: string, ...args: any[]) => macro.replace(context, substring, ...args));
++    text = text.replace(macro.regex, (substring: string, ...args: any[]) => {
++      onMatch?.();
++      return macro.replace(context, substring, ...args);
++    });
+   }
+   return text;
+ }
+diff --git a/src/tauritavern_chat_surface.ts b/src/tauritavern_chat_surface.ts
+index 6f22d42..075b3d4 100644
+--- a/src/tauritavern_chat_surface.ts
++++ b/src/tauritavern_chat_surface.ts
+@@ -1,5 +1,7 @@
+ import Iframe from '@/panel/render/Iframe.vue';
+ import { replaceMacroLike } from '@/panel/render/macro_like';
++import { macros } from '@/function/macro_like';
++import { eligibleAt, formatDepthAt, messageVersion, planDepthRefresh, type DepthCommit, type DepthConfig } from '@/managed_depth_refresh';
+ import { collapseCodeBlocksInContent } from '@/panel/render/use_collapse_code_block';
+ import { useGlobalSettingsStore } from '@/store/settings';
+ import { isFrontend } from '@/util/is_frontend';
+@@ -10,6 +12,7 @@ import { h, render } from 'vue';
+ 
+ type DetachedContext = { mesid: number; content: HTMLElement };
+ type RuntimeContext = DetachedContext & { source: Element };
++type MountedContext = DetachedContext & { element: HTMLElement; signal: AbortSignal };
+ type RuntimeClaims = { claim(source: Element, activate: (context: RuntimeContext) => () => void): void };
+ type Registration = { fault(error: unknown): void };
+ 
+@@ -44,27 +47,44 @@ function settings() {
+   return value;
+ }
+ 
++// Facts are created during the existing preparation/commit hooks and released
++// with the native content lease. No observer or additional event registration.
++const preparedDepth = new WeakMap<object, DepthCommit>();
++const committedDepth = new WeakMap<HTMLElement, { content: HTMLElement; fact: DepthCommit }>();
++function depthConfig(value = settings()): DepthConfig {
++  const r = value.render;
++  return {
++    enabled: r.enabled, depth: r.depth, ignoreHidden: r.depth_ignore_hidden,
++    macroEnabled: value.macro.enabled,
++    signature: JSON.stringify([r.enabled, r.depth, r.depth_ignore_hidden, r.allow_streaming,
++      r.use_blob_url, r.collapse_code_block, r.optimize_hljs, value.macro.enabled]),
++    macroRegistry: value.macro.enabled ? macros.flatMap(macro => [macro.regex, macro.replace]) : [],
++  };
++}
++
+ function prepareContent({ mesid, content }: DetachedContext, claims: RuntimeClaims) {
+   const value = settings();
++  const config = depthConfig(value);
++  const message = chat[mesid];
++  let macroUsed = false;
+   if (value.macro.enabled) {
+-    const message = chat[mesid];
+     const html = content.innerHTML;
+     // Match the static renderer: ChatSurface must not change macro scope.
+     const replaced = replaceMacroLike(html, {
+       role: message?.is_user ? 'user' : 'assistant',
+-    });
++    }, () => { macroUsed = true; });
+     if (replaced !== html) {
+       content.innerHTML = replaced;
+     }
+   }
+ 
+   const { render: render_settings } = value;
+-  if (
+-    !render_settings.enabled ||
+-    !isEligibleMessage(mesid, render_settings.depth, render_settings.depth_ignore_hidden)
+-  ) {
+-    return;
+-  }
++  const eligible = eligibleAt(chat, mesid, config);
++  if (message) preparedDepth.set(message, {
++    message, version: messageVersion(message), config, eligible, macroUsed,
++    formatDepth: formatDepthAt(chat, mesid),
++  });
++  if (!eligible) return;
+ 
+   for (const pre of content.querySelectorAll<HTMLPreElement>('pre')) {
+     if (!isFrontend(pre.textContent ?? '')) {
+@@ -75,29 +95,6 @@ function prepareContent({ mesid, content }: DetachedContext, claims: RuntimeClai
+   }
+ }
+ 
+-function isEligibleMessage(mesid: number, depth: number, ignore_hidden: boolean) {
+-  if (ignore_hidden && chat[mesid]?.is_system) {
+-    return false;
+-  }
+-  if (depth === 0) {
+-    return true;
+-  }
+-  let remaining = depth;
+-  for (let index = chat.length - 1; index >= 0; index--) {
+-    if (ignore_hidden && chat[index]?.is_system) {
+-      continue;
+-    }
+-    if (index === mesid) {
+-      return remaining > 0;
+-    }
+-    remaining--;
+-    if (remaining === 0) {
+-      return false;
+-    }
+-  }
+-  return false;
+-}
+-
+ function runtimeContainer(pre: HTMLPreElement) {
+   const parent = pre.parentElement;
+   if (parent?.matches('div.TH-render') && parent.querySelectorAll('pre').length === 1) {
+@@ -173,12 +170,67 @@ function mountRuntime({ source, mesid, content }: RuntimeContext, useBlobUrl: bo
+   };
+ }
+ 
+-function didCommitContent({ content }: DetachedContext) {
++function didCommitContent({ mesid, element, content }: MountedContext) {
++  const message = chat[mesid];
++  const fact = message && preparedDepth.get(message);
++  const entry = fact && { content, fact };
++  if (message) preparedDepth.delete(message);
++  if (entry) committedDepth.set(element, entry);
+   const { render: render_settings } = settings();
+-  if (!render_settings.enabled || render_settings.collapse_code_block === 'none') {
++  if (render_settings.enabled && render_settings.collapse_code_block !== 'none') {
++    collapseCodeBlocksInContent(content, render_settings.collapse_code_block);
++  }
++  return () => {
++    if (entry && committedDepth.get(element) === entry) committedDepth.delete(element);
++  };
++}
++
++// Only the existing depth-maintenance callback uses this path. Explicit
++// script refreshes, settings changes and deletion keep their full semantics.
++export async function refreshManagedRenderDepth(messageId: number, type?: string): Promise<void> {
++  if (!usesManagedChatSurface || settings().render.depth <= 0) return;
++  const ownerChat = chat;
++  const ownerMessage = chat[messageId];
++  // Non-tail edits, synthetic events and uncertain host versions retain the
++  // old behavior; native rendered events are awaited after content commit.
++  if (!Number.isSafeInteger(messageId) || !ownerMessage || messageId !== chat.length - 1 ||
++      (type !== 'normal' && !(ownerMessage.is_user === true && type === undefined))) {
++    await refreshManagedChatSurface();
++    return;
++  }
++  const host = await import('@sillytavern/script') as unknown as {
++    refreshChatMessageContents?: (ids: number[]) => Promise<void>;
++  };
++  if (chat !== ownerChat || chat[messageId] !== ownerMessage) return;
++  const config = depthConfig();
++  const elements = Array.from(document.querySelectorAll<HTMLElement>('#chat > .mes[mesid]'));
++  if (elements.length === 0) {
++    await refreshManagedChatSurface();
+     return;
+   }
+-  collapseCodeBlocksInContent(content, render_settings.collapse_code_block);
++  const rows = elements.map(element => {
++    const id = Number(element.getAttribute('mesid'));
++    const entry = committedDepth.get(element);
++    // Transient/editor/unknown content is not a safe scoped refresh decision.
++    const content = element.querySelector('.mes_text');
++    const committed = entry && entry.content === content && !element.querySelector('.edit_textarea, .reasoning_edit_textarea, .mes_text[aria-busy="true"]')
++      ? entry.fact : undefined;
++    return { id, committed };
++  });
++  const changed = planDepthRefresh(chat, rows, config);
++  if (changed === null || (changed.length > 0 && typeof host.refreshChatMessageContents !== 'function')) {
++    // TT 2.5.1 has no awaited scoped batch formatter. Do not use its
++    // synchronous rerenderChatMessage: that bypasses the async regex path.
++    await refreshManagedChatSurface();
++    return;
++  }
++  if (changed.length === 0) return; // the native/earlier explicit refresh already did the work
++  try {
++    await host.refreshChatMessageContents!(changed);
++  } catch (error) {
++    registration?.fault(error);
++    throw error;
++  }
+ }
+ 
+ let registration: Registration | undefined;
+diff --git a/tests/managed-depth-refresh.test.mjs b/tests/managed-depth-refresh.test.mjs
+new file mode 100644
+index 0000000..38a97c1
+--- /dev/null
++++ b/tests/managed-depth-refresh.test.mjs
+@@ -0,0 +1,55 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { eligibleAt, formatDepthAt, messageVersion, planDepthRefresh } from '../src/managed_depth_refresh.ts';
++
++const config = { enabled: true, depth: 2, ignoreHidden: true, signature: 'depth2', macroEnabled: true, macroRegistry: [] };
++const message = mes => ({ mes, is_system: false, swipe_id: 0 });
++function commit(messages, id, c = config, macroUsed = false) {
++  return { id, committed: { message: messages[id], version: messageVersion(messages[id]), config: c,
++    eligible: eligibleAt(messages, id, c), formatDepth: formatDepthAt(messages, id), macroUsed } };
++}
++
++test('earlier full refresh plus native final commit: no second projection refresh', () => {
++  const chat = ['history', 'user', 'final'].map(message);
++  const rows = chat.map((_, id) => commit(chat, id));
++  assert.deepEqual(planDepthRefresh(chat, rows, config), []);
++});
++
++test('no earlier full refresh: refresh old depth-dependent rows, not the already committed final reply', () => {
++  const chat = ['history', 'user'].map(message);
++  const rows = chat.map((_, id) => commit(chat, id));
++  chat.push(message('final'));
++  rows.push(commit(chat, 2));
++  assert.deepEqual(planDepthRefresh(chat, rows, config), [0, 1]);
++});
++
++test('depth and hidden eligibility use the same message scope; system rows do not shift regex depth', () => {
++  const chat = [message('a'), { mes:'hidden', is_system:true }, message('b')];
++  const rows = chat.map((_, id) => commit(chat, id));
++  chat.push({ mes:'new hidden', is_system:true });
++  rows.push(commit(chat, 3));
++  assert.deepEqual(planDepthRefresh(chat, rows, config), []);
++  assert.equal(eligibleAt(chat, 1, config), false);
++  assert.equal(formatDepthAt(chat, 1), undefined);
++  assert.equal(eligibleAt(chat, 0, config), true);
++});
++
++test('macro/unknown/transient content, modified swipe, settings and changed chat use full refresh', () => {
++  const chat = ['old','new'].map(message);
++  const rows = chat.map((_, id) => commit(chat,id));
++  assert.equal(planDepthRefresh(chat, [rows[0], commit(chat,1,config,true)], config), null);
++  assert.equal(planDepthRefresh(chat, [rows[0], {id:1}], config), null);
++  assert.equal(planDepthRefresh(chat, [rows[0], rows[0]], config), null);
++  assert.equal(planDepthRefresh(chat, rows, {...config, signature:'depth1'}), null);
++  assert.equal(planDepthRefresh(chat, rows, {...config, macroRegistry:[/x/]}), null);
++  assert.equal(planDepthRefresh(chat.map(m => ({...m})), rows, config), null);
++  chat[0].swipe_id++;
++  assert.equal(planDepthRefresh(chat, rows, config), null);
++});
++
++test('old history cannot trigger an unbounded chat scan; only mounted rows are planned', () => {
++  const chat = Array.from({length:2000}, (_, id) => message(String(id)));
++  assert.equal(formatDepthAt(chat,0), null);
++  assert.equal(planDepthRefresh(chat,[commit(chat,0)],config), null);
++  assert.deepEqual(planDepthRefresh(chat,[commit(chat,1998),commit(chat,1999)],config), []);
++});

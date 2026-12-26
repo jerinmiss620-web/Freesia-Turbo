@@ -1,0 +1,262 @@
+diff --git a/docs/API/ChatSurface.md b/docs/API/ChatSurface.md
+index 7301cbc..88372fc 100644
+--- a/docs/API/ChatSurface.md
++++ b/docs/API/ChatSurface.md
+@@ -96,6 +96,7 @@ await registration.refresh();
+ - 编辑与流式中间内容不执行处理器或启动 runtime。核心生成路径在 `MESSAGE_RECEIVED` 处理完成后提交最终内容，再发送 rendered 事件；同步 `addOneMessage()` / `updateMessageBlock()` 仍同步返回，异步显示完成以 `didCommitContent` 为准。
+ - 消息编辑器打开期间，正文更新（包括 `updateMessageBlock()`）不替换它；完成或取消编辑时按消息数据重新渲染。
+ - `refresh()` 更新已挂载的正文与 reasoning，保留 root 和 mount lease；流式内容与正在编辑的 reasoning 延至结束后更新。reasoning 不进入正文异步处理链。
++- Renderer 若能确定仅部分楼层的显示资格或内容失效，可 feature-detect `script.js` 的 `refreshChatMessageContents(messageIds)`，等待同一异步批格式化和 content lease 事务；只处理指定且已挂载的楼层。旧宿主缺少此导出时保留完整刷新。不能用于替代业务上的全局刷新。
+ - 内容被替代、处理中消息被删除或重编号、聊天切换时，signal abort，旧结果不得回写。扩展需要配合取消自己的异步操作；宿主无法回滚模板已经产生的业务副作用。
+ - 注册必须早于首次投影；重复 id、非法返回值与处理异常立即报错，处理异常带处理器 id 和消息位置并 fault 当前 epoch。`refresh()` 返回的 Promise 等待当前挂载消息完成准备并传播错误。
+ 
+diff --git a/src/script.js b/src/script.js
+index 4512f7c..0233e14 100644
+--- a/src/script.js
++++ b/src/script.js
+@@ -790,6 +790,17 @@ const chatSurface = installChatSurfaceRuntime({
+ export const finalizeMessageContent = chatSurface.finishContent;
+ export const refreshChatContent = chatSurface.refreshContent;
+ 
++/** Refresh only changed mounted messages through the same async formatting
++ * and content-lease transaction as refreshChatContent (no root remount).
++ * @param {number[]} messageIds
++ */
++export function refreshChatMessageContents(messageIds) {
++    if (!Array.isArray(messageIds)) {
++        throw new TypeError('Expected explicit message IDs for scoped refresh');
++    }
++    return chatSurface.refreshContent({ messageIds });
++}
++
+ let dialogueResolve = null;
+ let dialogueCloseStop = false;
+ /** @type {ChatMetadata} */
+diff --git a/src/tauri/main/services/chat-surface/install.js b/src/tauri/main/services/chat-surface/install.js
+index 74f1b5e..caeca06 100644
+--- a/src/tauri/main/services/chat-surface/install.js
++++ b/src/tauri/main/services/chat-surface/install.js
+@@ -10,6 +10,7 @@ import { createBoundedChatSurface } from './bounded-chat-surface.js';
+ import { createChatSurfaceController } from './chat-surface-controller.js';
+ import { isChatVirtualizationEnabled } from './chat-virtualization-state.js';
+ import { createContentPreparation } from './content-preparation.js';
++import { createMountedContentRefresher } from './mounted-content-refresh.js';
+ import {
+     getChatSurfaceParticipantRegistry,
+     installChatSurfaceController,
+@@ -110,24 +111,14 @@ export function installChatSurfaceRuntime({
+         }
+     }
+ 
+-    async function refreshContent() {
+-        const messages = getMessages();
+-        const canRefresh = (/** @type {any} */ message, /** @type {HTMLElement | null} */ element) => element
+-            && !contentPreparation.isTransient(message)
+-            && !element.querySelector('.reasoning_edit_textarea');
+-        const entries = activeController.getMountedMessageIds()
+-            .map(messageId => ({ messageId, message: messages[messageId] }))
+-            .filter(({ messageId, message }) => canRefresh(message, activeController.getMessageElement(messageId)));
+-        const messageIds = entries.map(entry => entry.messageId);
+-        const contents = await prepareMaterializeOptions({ messages, messageIds });
+-        for (const { messageId, message } of entries) {
+-            const element = activeController.getMessageElement(messageId);
+-            // A display refresh never replaces an editor or a superseded message.
+-            if (getMessages()[messageId] !== message || !canRefresh(message, element)) continue;
+-            activeController.updateContent(element, prepareContentTransaction(element, contents.get(messageId).messageHtml));
+-            refreshMessageDetails(element);
+-        }
+-        await contentPreparation.ready(messageIds);
++    const refreshMountedContent = createMountedContentRefresher({
++        getMessages, controller: activeController, contentPreparation,
++        prepareMaterializeOptions, prepareContentTransaction, refreshMessageDetails,
++    });
++
++    /** @param {{ messageIds?: number[] }} [options] */
++    function refreshContent(options) {
++        return refreshMountedContent(options);
+     }
+ 
+     /** @param {number} messageId @param {string | null} [event] @param {...any} args */
+diff --git a/src/tauri/main/services/chat-surface/mounted-content-refresh.js b/src/tauri/main/services/chat-surface/mounted-content-refresh.js
+new file mode 100644
+index 0000000..7404484
+--- /dev/null
++++ b/src/tauri/main/services/chat-surface/mounted-content-refresh.js
+@@ -0,0 +1,62 @@
++// @ts-check
++
++/** The same async formatting/lease commit for global and explicitly scoped
++ * display refreshes; scopes never materialize unmounted messages.
++ * @param {{
++ *   getMessages: () => any[];
++ *   controller: Pick<ReturnType<import('./chat-surface-controller.js').createChatSurfaceController>, 'getMountedMessageIds'|'getMessageElement'|'updateContent'>;
++ *   contentPreparation: Pick<ReturnType<import('./content-preparation.js').createContentPreparation>, 'isTransient'|'ready'>;
++ *   prepareMaterializeOptions: (input: { messages: any[]; messageIds: number[] }) => Promise<Map<number, any>>;
++ *   prepareContentTransaction: (element: HTMLElement, html: string) => { content: HTMLElement; commit: () => unknown };
++ *   refreshMessageDetails: (element: HTMLElement) => void;
++ * }} deps
++ */
++export function createMountedContentRefresher({
++    getMessages, controller, contentPreparation, prepareMaterializeOptions,
++    prepareContentTransaction, refreshMessageDetails,
++}) {
++    /** @param {any} message @param {HTMLElement | null} element */
++    const canRefresh = (message, element) => element
++        && !contentPreparation.isTransient(message)
++        && !element.querySelector('.reasoning_edit_textarea');
++    /** @param {any} message */
++    const version = message => [message.mes, message.swipe_id, message.name, message.is_user,
++        message.is_system, message.role, message.extra?.display_text, message.extra?.type];
++
++    /** @param {{ messageIds?: number[] }} [options] */
++    async function refreshContent({ messageIds: requestedIds } = {}) {
++        if (requestedIds !== undefined && (!Array.isArray(requestedIds) || requestedIds.some(id => !Number.isSafeInteger(id) || id < 0))) {
++            throw new TypeError('ChatSurface scoped refresh requires nonnegative message IDs');
++        }
++        const requested = requestedIds === undefined ? null : new Set(requestedIds);
++        const messages = getMessages();
++        const length = messages.length;
++        const entries = controller.getMountedMessageIds()
++            .filter(messageId => requested === null || requested.has(messageId))
++            .map(messageId => ({ messageId, message: messages[messageId] }))
++            .filter(({ messageId, message }) => canRefresh(message, controller.getMessageElement(messageId)))
++            .map(entry => ({ ...entry, version: requested === null ? null : version(entry.message) }));
++        const messageIds = entries.map(entry => entry.messageId);
++        if (messageIds.length === 0) return;
++        const contents = await prepareMaterializeOptions({ messages, messageIds });
++        if (getMessages() !== messages || (requested !== null && messages.length !== length)) return;
++        // An awaited batch may have outlived the row or its source. Never
++        // commit stale scoped output. For changed in-place text, fall back
++        // once to the existing global refresh instead of guessing a scope.
++        if (requested !== null) {
++            if (entries.some(({ messageId, message }) => messages[messageId] !== message)) return;
++            if (entries.some(entry => entry.version?.some((value, i) => !Object.is(value, version(entry.message)[i])))) {
++                await refreshContent();
++                return;
++            }
++        }
++        for (const { messageId, message } of entries) {
++            const element = controller.getMessageElement(messageId);
++            if (getMessages()[messageId] !== message || !canRefresh(message, element)) continue;
++            controller.updateContent(element, prepareContentTransaction(element, contents.get(messageId).messageHtml));
++            refreshMessageDetails(element);
++        }
++        await contentPreparation.ready(messageIds);
++    }
++    return refreshContent;
++}
+diff --git a/tests/chat-surface-scoped-refresh.test.mjs b/tests/chat-surface-scoped-refresh.test.mjs
+new file mode 100644
+index 0000000..54b2899
+--- /dev/null
++++ b/tests/chat-surface-scoped-refresh.test.mjs
+@@ -0,0 +1,75 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { createMountedContentRefresher } from '../src/tauri/main/services/chat-surface/mounted-content-refresh.js';
++
++function fixture() {
++    let messages = ['a','b','c'].map(mes => ({ mes }));
++    const roots = messages.map((message, id) => ({ id, html: message.mes, editing: false, querySelector() { return this.editing ? {} : null; } }));
++    const transient = new Set();
++    const batches = [], commits = [], waits = [], details = [];
++    let beforeResolve = () => {};
++    const refresh = createMountedContentRefresher({
++        getMessages: () => messages,
++        controller: {
++            getMountedMessageIds: () => [0,1,2],
++            getMessageElement: id => roots[id] || null,
++            updateContent: (element, transaction) => { commits.push(element.id); element.html = transaction.html; },
++        },
++        contentPreparation: { isTransient: message => transient.has(message), ready: async ids => waits.push(ids) },
++        prepareMaterializeOptions: async ({ messages, messageIds }) => {
++            batches.push(messageIds);
++            const result = new Map(messageIds.map(id => [id, { messageHtml: messages[id].mes }]));
++            await beforeResolve();
++            return result;
++        },
++        prepareContentTransaction: (_element, html) => ({ html }),
++        refreshMessageDetails: element => details.push(element.id),
++    });
++    return { refresh, roots, messages, transient, batches, commits, waits, details,
++        beforeResolve: callback => { beforeResolve = callback; },
++        switchChat: () => { messages = [{mes:'new chat'}]; } };
++}
++
++test('async scoped refresh formats and commits each requested mounted ID once; no untouched root/content refresh', async () => {
++    const f = fixture();
++    f.messages[1].mes = 'updated';
++    await f.refresh({messageIds:[1,1,99]});
++    assert.deepEqual(f.batches, [[1]]);
++    assert.deepEqual(f.commits,[1]);
++    assert.deepEqual(f.details,[1]);
++    assert.deepEqual(f.waits,[[1]]);
++    assert.equal(f.roots[1].html,'updated');
++    await f.refresh({messageIds:[]});
++    assert.deepEqual(f.batches, [[1]]);
++    await assert.rejects(f.refresh({messageIds:[-1]}),/nonnegative message IDs/);
++});
++
++test('scoped editor and transient content are preserved; global refresh is unchanged', async () => {
++    const f = fixture();
++    f.roots[0].editing = true;
++    f.transient.add(f.messages[2]);
++    await f.refresh({messageIds:[0,1,2]});
++    assert.deepEqual(f.commits,[1]);
++    f.roots[0].editing = false;
++    f.transient.clear();
++    await f.refresh();
++    assert.deepEqual(f.commits,[1,0,1,2]);
++});
++
++test('chat switch and replacement during formatting never commit stale scoped results', async () => {
++    for (const mutate of [f => f.switchChat(), f => { f.messages[1] = {mes:'replacement'}; }]) {
++        const f = fixture();
++        f.beforeResolve(() => mutate(f));
++        await f.refresh({messageIds:[1]});
++        assert.deepEqual(f.commits,[]);
++    }
++});
++
++test('in-place message mutation during scoped formatting falls back once to fresh global formatting', async () => {
++    const f = fixture();
++    f.beforeResolve(() => { f.messages[1].mes = 'new'; f.beforeResolve(() => {}); });
++    await f.refresh({messageIds:[1]});
++    assert.deepEqual(f.batches,[[1],[0,1,2]]);
++    assert.deepEqual(f.commits,[0,1,2]);
++    assert.equal(f.roots[1].html,'new');
++});
+diff --git a/tests/webview/chat-surface-content-preparation.test.mjs b/tests/webview/chat-surface-content-preparation.test.mjs
+index 818609c..55dbeb1 100644
+--- a/tests/webview/chat-surface-content-preparation.test.mjs
++++ b/tests/webview/chat-surface-content-preparation.test.mjs
+@@ -271,6 +271,29 @@ test('prepared content survives projection changes and commits before runtime cl
+         expect(controller.getFault()).toBeNull();
+     }
+ 
++    // Scoped refresh retains untouched content/runtime sources and all roots.
++    {
++        messages.push({ mes: 'last' });
++        await surface.render();
++        const firstRoot = surface.getMessageElement(0);
++        const firstSource = firstRoot.querySelector('pre');
++        const lastRoot = surface.getMessageElement(1);
++        const lastSource = lastRoot.querySelector('pre');
++        const eventCount = events.length;
++        messages[0].mes = 'changed first';
++        await surface.refreshContent({ messageIds: [0, 0, 99] });
++        expect(surface.getMessageElement(0)).toBe(firstRoot);
++        expect(surface.getMessageElement(1)).toBe(lastRoot);
++        expect(text(0)).toBe('changed first');
++        expect(firstRoot.querySelector('pre')).not.toBe(firstSource);
++        expect(lastRoot.querySelector('pre')).toBe(lastSource);
++        expect(events.length).toBe(eventCount);
++        // Empty scoped list must not be treated as a request to refresh all.
++        await surface.refreshContent({ messageIds: [] });
++        expect(lastRoot.querySelector('pre')).toBe(lastSource);
++        await expect(surface.refreshContent({ messageIds: [-1] })).rejects.toThrow(/nonnegative message IDs/);
++    }
++
+     // Preparation errors propagate without exposing unprocessed runtime sources.
+     {
+         prepare = async () => { throw new Error('template failure'); };
