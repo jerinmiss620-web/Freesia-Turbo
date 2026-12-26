@@ -89,6 +89,39 @@ export function buildRegexProbePairs(f) {
   return pairs;
 }
 
+// A zero-duration reading is not a measured zero-cost execution. Never
+// replace an unmeasurable denominator with an invented positive duration.
+export function probeGrowth(smallMs, largeMs) {
+  return Number.isFinite(smallMs) && Number.isFinite(largeMs) &&
+    smallMs >= 0.05 && largeMs > 0 ? largeMs / smallMs : null;
+}
+
+function significantProbeGrowth(smallMs, largeMs) {
+  const ratio = probeGrowth(smallMs, largeMs);
+  if (ratio == null || ratio < 3 || largeMs < 2) return false;
+  // TT may report integer milliseconds. Allow for one tick of uncertainty
+  // on each reading rather than treating 1 -> 3ms as conclusive evidence.
+  if (Number.isInteger(smallMs) && Number.isInteger(largeMs)) {
+    return (largeMs - 1) / (smallMs + 1) >= 3;
+  }
+  return true;
+}
+
+export function formatRegexMs(value, digits = 3) {
+  if (!Number.isFinite(value)) return "未测";
+  if (value === 0) return "低于计时分辨率";
+  if (value > 0 && Number(value.toFixed(digits)) === 0) return "<" + (10 ** -digits).toFixed(digits) + "ms";
+  return value.toFixed(digits) + "ms";
+}
+
+export function formatProbeGrowth(p) {
+  const ratio = probeGrowth(p.smallMs, p.largeMs);
+  if (ratio != null) return " · 约 " + ratio.toFixed(2) + "x" +
+    (Number.isInteger(p.smallMs) && Number.isInteger(p.largeMs) ? "（整数毫秒读数，倍率为估算）" : "");
+  return Number.isFinite(p.smallMs) && Number.isFinite(p.largeMs)
+    ? " · 倍率不可可靠计算（计时读数过低）" : "";
+}
+
 export function assessRegexProbeResults(f, rule, evidence = null) {
   const staticResult = regexStaticAssessment(f);
   const scope = describeRegexScope(rule, f);
@@ -96,8 +129,7 @@ export function assessRegexProbeResults(f, rule, evidence = null) {
   const { normalWorstMs = 0, worstMs = 0, measuredSamples = 0, timedOut = false, timeoutLabel,
     probes = [], incomplete = false, timeoutKind } = evidence;
   const complete = !incomplete && measuredSamples > 0;
-  const nonlinear = probes.filter(p => Number.isFinite(p.smallMs) && Number.isFinite(p.largeMs) &&
-    p.largeMs >= 2 && p.largeMs >= Math.max(p.smallMs, 0.05) * 3);
+  const nonlinear = probes.filter(p => significantProbeGrowth(p.smallMs, p.largeMs));
   const slow = probes.filter(p => p.largeMs >= 40 || p.smallMs >= 40);
   const hot = [...new Set([...nonlinear, ...slow])].sort((a,b) =>
     Math.max(b.smallMs || 0,b.largeMs || 0) - Math.max(a.smallMs || 0,a.largeMs || 0));
@@ -120,7 +152,7 @@ export function assessRegexProbeResults(f, rule, evidence = null) {
       : "弱锚点长文探针超时，已终止扩大规模；按平方级扫描线索标 MEDIUM，不等同指数级回溯");
   } else if (worstMs >= 40 || nonlinear.length) {
     riskLevel = maxRegexRisk(worstMs >= 40 && !weakSlow ? "high" : "medium", riskLevel);
-    for (const p of hot.slice(0, 3)) reasons.push(`${p.label}：${p.smallMs?.toFixed(2) ?? "未测"} → ${p.largeMs?.toFixed(2) ?? "未测"}ms${nonlinear.includes(p) ? `，增长 ${(p.largeMs / Math.max(p.smallMs, 0.05)).toFixed(1)}x（显著非线性${p.kind === "weak" ? "，符合平方级重复扫描" : ""}）` : "，耗时偏高"}`);
+    for (const p of hot.slice(0, 3)) reasons.push(`${p.label}：${formatRegexMs(p.smallMs, 2)} → ${formatRegexMs(p.largeMs, 2)}${nonlinear.includes(p) ? `，增长约 ${probeGrowth(p.smallMs, p.largeMs).toFixed(1)}x（显著非线性线索${p.kind === "weak" ? "，符合平方级重复扫描特征" : ""}）` : "，耗时偏高" }`);
     if (normalWorstMs >= 40) reasons.push(`常规正文样本耗时偏高：${normalWorstMs.toFixed(2)}ms`);
     if (weakSlow && worstMs >= 40) reasons.push("弱锚点重复扫描耗时较高，仍按平方级扫描线索标 MEDIUM；不凭单次绝对耗时升级为灾难性回溯");
   } else if (complete) {
@@ -137,8 +169,11 @@ export function assessRegexProbeResults(f, rule, evidence = null) {
     }
   }
   if (f.whitespaceSandwich) {
-    const ordinary = evidence.normalSamples > 0 && normalWorstMs <= 1 ? "常规正文低耗时（≤1ms）" : "常规正文与极端输入应分别判断";
+    const ordinary = evidence.normalSamples > 0 && normalWorstMs <= 1 ? "常规正文低耗时（计时读数≤1ms，含低于计时分辨率）" : "常规正文与极端输入应分别判断";
     reasons.push(`${ordinary}；空白与通配重叠（\\s*[\\s\\S]*?\\s*），缺闭合标签且出现连续大量空白时易触发回溯`);
+  }
+  for (const p of probes.filter(p => Number.isFinite(p.smallMs) && p.largeMs >= 2 && probeGrowth(p.smallMs, p.largeMs) == null).slice(0, 3)) {
+    reasons.push(`${p.label}：N ${formatRegexMs(p.smallMs, 2)}，2N ${formatRegexMs(p.largeMs, 2)}；基准读数过低，倍率不可可靠计算，仅记录绝对耗时及静态线索`);
   }
   if (probes.some(p => p.capped)) reasons.push("弱锚点小规模探针已偏慢，停止扩大规模；未完成的 2N 不作通过判定");
   if (f.weakLookahead) {
@@ -195,11 +230,11 @@ export async function runRegexDiagnostic(f, rule, samples, run, aborted = () => 
         const capped = pair.kind === "weak" && smallMs != null && smallMs >= 12;
         const largeMs = !capped && !evidence.timedOut && !evidence.incomplete
           ? await measure(largeText, pair.label + ` 2N=${n*2}`, ordinary, pair.kind) : null;
-        const growth = smallMs != null && largeMs != null ? largeMs / Math.max(smallMs, 0.05) : null;
+        const growth = probeGrowth(smallMs, largeMs);
         evidence.probes.push({ ...pair, n, smallSize: smallText.length, largeSize: largeText.length, smallMs, largeMs,
           growth, capped });
         if (capped || evidence.timedOut || evidence.incomplete || pair.kind !== "weak" || largeMs == null ||
-            n >= 400 || largeMs >= 12 || (largeMs >= 2 && growth >= 3)) break;
+            n >= 400 || largeMs >= 12 || significantProbeGrowth(smallMs, largeMs)) break;
         n *= 2; smallText = largeText; smallMs = largeMs; largeText = largeText.repeat(2);
       }
       if (evidence.timedOut || evidence.incomplete) break;

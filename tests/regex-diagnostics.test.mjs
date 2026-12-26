@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { analyzeRegexDiagnostics } from "../modules/regex-shield.js";
-import { regexStaticAssessment, buildRegexProbePairs, runRegexDiagnostic, assessRegexProbeResults, describeRegexScope } from "../modules/regex-diagnostics.js";
+import { regexStaticAssessment, buildRegexProbePairs, runRegexDiagnostic, assessRegexProbeResults, describeRegexScope, probeGrowth } from "../modules/regex-diagnostics.js";
 import { inspectRegexEntryRisk } from "../modules/character-card-preflight.js";
 import { formatSingleRegexBlackholeMarkdown, formatDetoxReportMarkdown } from "../modules/turbo-suite.js";
 import { createBlackholeRadar } from "../modules/blackhole-radar.js";
@@ -109,6 +109,41 @@ test("weak-only quadratic scans remain MEDIUM on slow devices, independent hazar
   assert.equal(capped.measuredSamples,1);
   assert.ok(capped.probes[0].capped);
   assert.equal(capped.riskLevel,"medium");
+});
+
+test("TT integer timing: zero baselines never fabricate growth or confirm nonlinearity", async () => {
+  const features = f(weak);
+  assert.equal(probeGrowth(0, 10), null);
+  assert.equal(probeGrowth(0, 0), null);
+  assert.equal(probeGrowth(.001, 10), null);
+  assert.equal(probeGrowth(10, 40), 4);
+  const base = {normalSamples:1, normalWorstMs:0, measuredSamples:3, worstMs:10,
+    probes:[{kind:"weak",label:"普通中文冒号多行正文",n:100,smallMs:0,largeMs:10,growth:200}]};
+  const measured = assessRegexProbeResults(features,rule(weak),base);
+  assert.equal(measured.riskLevel,"medium");
+  assert.match(measured.reasons.join(),/倍率不可可靠计算/);
+  assert.doesNotMatch(measured.reasons.join(),/定向压测符合平方级/);
+  const borderline = assessRegexProbeResults(features,rule(weak),{...base,worstMs:3,
+    probes:[{kind:"weak",label:"普通中文冒号多行正文",n:50,smallMs:1,largeMs:3}]});
+  assert.doesNotMatch(borderline.reasons.join(),/定向压测符合平方级/);
+  for (const md of [formatSingleRegexBlackholeMarkdown(measured),formatDetoxReportMarkdown({results:[measured]})]) {
+    assert.match(md,/低于计时分辨率/);
+    assert.match(md,/倍率不可可靠计算/);
+    assert.doesNotMatch(md,/200\.00x|200x/);
+  }
+  const calls=[];
+  const result = await runRegexDiagnostic(features,rule(weak),[],async(_p,_f,input,budget)=>{
+    assert.equal(budget,140);
+    const n=input.split("\n").length-1;
+    calls.push(n);
+    return {ok:true,ms:({50:0,100:0,200:10,400:40})[n]};
+  });
+  assert.deepEqual(calls,[50,100,200,400]);
+  assert.deepEqual(result.probes.map(p=>p.growth),[null,null,4]);
+  assert.equal(result.riskLevel,"medium");
+  assert.match(result.reasons.join(),/增长约 4\.0x/);
+  const allZero = formatDetoxReportMarkdown({results:[{...measured,probes:[{kind:"weak",label:"弱锚点",n:50,smallMs:0,largeMs:0}]}]});
+  assert.doesNotMatch(allZero,/0\.00x/);
 });
 
 test("one-click complete detox report keeps all entries, NONE, timeout detail and full regex",()=>{

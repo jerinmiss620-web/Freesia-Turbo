@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.80)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.81)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -11,6 +11,7 @@ import { localRegistrationHint } from "./mobile-timeline.js";
 import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar, RADAR_VERSION } from "./blackhole-radar.js";
+import { formatRegexMs, formatProbeGrowth } from "./regex-diagnostics.js";
 import { createScriptButler, buildButlerMarkdown } from "./script-butler.js";
 import { extractCharacterTavernHelperScripts, inspectRegexEntryRisk, inspectRegexEntriesList } from "./character-card-preflight.js";
 import { createIdleHeatProbe, formatIdleHeatMarkdown } from "./idle-heat-probe.js";
@@ -91,9 +92,9 @@ export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
   } else if (rx?.measuredSamples === 0 && !rx.timedOut) {
     lines.push("- 无有效计时样本，仅作静态提示。");
   } else if (rx?.worstMs !== undefined) {
-    lines.push(`- 排毒压力测试：最坏样本耗时 ${Number(rx.worstMs).toFixed(2)}ms（每样本最多三次取中位数）${rx.timedOut ? "（隔离 Worker 压测已超时终止，不是运行期自动熔断记录）" : ""}`);
-    if (rx.normalSamples > 0) lines.push(`- 常规/近期正文最坏耗时：${rx.normalWorstMs.toFixed(2)}ms`);
-    for (const p of rx.probes || []) lines.push(`- 定向探针：${p.label} · N=${p.n} / 2N=${2*p.n} · ${p.smallMs?.toFixed(3) ?? "未完成"} → ${p.largeMs?.toFixed(3) ?? (p.capped ? "未测（主动限幅）" : "未完成")}ms${p.growth == null ? "" : " · " + p.growth.toFixed(2) + "x（低于计时分辨率时仅供参考）"}`);
+    lines.push(`- 排毒压力测试：最坏样本耗时 ${formatRegexMs(rx.worstMs, 2)}（每样本最多三次取中位数）${rx.timedOut ? "（隔离 Worker 压测已超时终止，不是运行期自动熔断记录）" : ""}`);
+    if (rx.normalSamples > 0) lines.push(`- 常规/近期正文最坏耗时：${formatRegexMs(rx.normalWorstMs, 2)}`);
+    for (const p of rx.probes || []) lines.push(`- 定向探针：${p.label} · N=${p.n} / 2N=${2*p.n} · ${formatRegexMs(p.smallMs)} → ${p.capped ? "未测（主动限幅）" : formatRegexMs(p.largeMs)}${formatProbeGrowth(p)}`);
   }
   if (lowRegexCost(rx)) lines.push("- 本轮样本耗时低。压测不含 HTML 渲染，不代表所有其他输入均安全。");
   else if (rx?.measuredSamples > 0) lines.push("- 匹配压测不含 HTML 渲染。");
@@ -130,7 +131,7 @@ export function formatDetoxReportMarkdown(report, meta = {}) {
   const rows = Array.isArray(report?.results) ? report.results : [];
   const counts = { high: 0, medium: 0, low: 0, info: 0, none: 0 };
   for (const r of rows) if (Object.hasOwn(counts, r.riskLevel)) counts[r.riskLevel]++;
-  const ms = value => Number.isFinite(value) ? value.toFixed(3) + "ms" : "未测";
+  const ms = formatRegexMs;
   const lines = [
     `# Freesia Turbo 全库排毒体检完整报告 (v${meta.version || "未知"} · Radar ${meta.radarVersion || RADAR_VERSION})`,
     `- 宿主：${report?.host || "未知"} · ${report?.cancelled ? "已取消（部分结果）" : report?.scanRunning ? "扫描中（部分结果）" : "已完成"}`,
@@ -149,7 +150,7 @@ export function formatDetoxReportMarkdown(report, meta = {}) {
     if (r.timedOut) lines.push(`- Worker 超时：${r.timeoutLabel || "未知样本"}（${r.timeoutKind || "未知类型"}）`);
     if (r.incomplete) lines.push("- 压测未完整完成");
     if (r.tags?.length) lines.push(`- 特征：${r.tags.join("、")}`);
-    for (const p of r.probes || []) lines.push(`- 探针：${p.label} · N=${p.n}(${p.smallSize ?? "?"}字符) / 2N=${p.n*2}(${p.largeSize ?? "?"}字符) · ${ms(p.smallMs)} → ${ms(p.largeMs)}${p.growth == null ? "" : ` · ${p.growth.toFixed(2)}x`}${p.capped ? " · 主动限幅" : ""}`);
+    for (const p of r.probes || []) lines.push(`- 探针：${p.label} · N=${p.n}(${p.smallSize ?? "?"}字符) / 2N=${p.n*2}(${p.largeSize ?? "?"}字符) · ${ms(p.smallMs)} → ${ms(p.largeMs)}${formatProbeGrowth(p)}${p.capped ? " · 主动限幅" : ""}`);
     for (const reason of r.reasons || []) lines.push(`- 说明：${reason}`);
   }
   return lines.join("\n");
@@ -270,7 +271,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.80";
+  const VERSION = "1.4.81";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -4514,7 +4515,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
             .map((it) => {
               const grade = String(it.riskLevel || "none").toUpperCase();
               const timing = it.timedOut ? `超时 ≥${it.worstMs}ms` : it.measuredSamples
-                ? `实测 ${Number(it.worstMs).toFixed(2)}ms` : "未计时";
+                ? `实测 ${formatRegexMs(it.worstMs, 2)}` : "未计时";
               const tag = `<span class="lt-badge-pill${["HIGH", "MEDIUM"].includes(grade) ? " warn" : ""}">[${esc(grade)}] ${esc(timing)}</span>`;
               const copyIdx = resPayloads.length;
               resPayloads.push(formatSingleRegexBlackholeMarkdown(it, { version: VERSION }));
@@ -13824,7 +13825,7 @@ button.lt-btn.danger {
       for (const rx of rxHtmlRisks) {
         const cleanReasons = (rx.reasons || []).map((s) => String(s || "").trim().replace(/[。；;]+$/, "")).filter(Boolean);
         lines.push(
-          `- **[${String(rx.riskLevel || "medium").toUpperCase()}] ${rx.scope} → ${rx.name}**（${(rx.replaceLength / 1024).toFixed(1)}KB${rx.runOnEdit ? " · runOnEdit" : ""}）| 特征：${(rx.tags || []).join("、")}${cleanReasons.length ? ` | 说明：${cleanReasons.join("；")}` : ""}${rx.scopeContext?.note ? " | 作用范围：" + rx.scopeContext.note : ""}${rx.measuredSamples > 0 ? " | 匹配最坏 " + Number(rx.worstMs).toFixed(2) + "ms" : " | 未完成匹配压测"}${rx.regexRiskLevel && rx.renderRiskLevel ? " | 匹配 [" + rx.regexRiskLevel.toUpperCase() + "] / 渲染 [" + rx.renderRiskLevel.toUpperCase() + "]" : ""}`
+          `- **[${String(rx.riskLevel || "medium").toUpperCase()}] ${rx.scope} → ${rx.name}**（${(rx.replaceLength / 1024).toFixed(1)}KB${rx.runOnEdit ? " · runOnEdit" : ""}）| 特征：${(rx.tags || []).join("、")}${cleanReasons.length ? ` | 说明：${cleanReasons.join("；")}` : ""}${rx.scopeContext?.note ? " | 作用范围：" + rx.scopeContext.note : ""}${rx.measuredSamples > 0 ? " | 匹配最坏 " + formatRegexMs(rx.worstMs, 2) : " | 未完成匹配压测"}${rx.regexRiskLevel && rx.renderRiskLevel ? " | 匹配 [" + rx.regexRiskLevel.toUpperCase() + "] / 渲染 [" + rx.renderRiskLevel.toUpperCase() + "]" : ""}`
         );
       }
       lines.push("");
