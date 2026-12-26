@@ -201,6 +201,61 @@ test("computeEnvBenchmarkScore isolates pure-GPU outer theme scroll drops from c
   assert.equal(cleanScored.totalScore, 100);
   assert.equal(cleanScored.grade, "S");
   assert.ok(cleanScored.attribution.theme.some((n) => n.includes("已自动剔除 12 条主动关闭")));
+
+  // Mega 1800-floor chat switching in ~2.2s should score >=20/25 (not penalized like a 10-floor chat)
+  const megaSwitchScored = computeEnvBenchmarkScore({
+    staticAudit: {
+      floorCount: 1800,
+      buckets: {
+        card: { backdropCount: 0, backdropViewportRatio: 0, heavyShadowCount: 0, filterBlurCount: 0 },
+        theme: {
+          backdropCount: 0,
+          backdropViewportRatio: 0,
+          heavyShadowCount: 0,
+          filterBlurCount: 0,
+          styleAudit: { activeEffectDecls: 0, disabledOrNeutralDecls: 10, customCssActiveDecls: 0 },
+        },
+      },
+      regexStats: { redosCount: 0 },
+      renderSettings: { helper: true, streaming: false, managed: true },
+    },
+    idleReport: {
+      durationMs: 5000,
+      frames: { avgFps: 115, totalFrames: 575, slowFrames: 0, jankFrames: 0, freezeFrames: 0, maxGapMs: 16 },
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      animations: { peakCssInfinite: 0, peakWaapiInfinite: 0 },
+      domMutations: { totalRecords: 0, chatRecords: 0, frameRecords: 0, hostOverlayRecords: 0 },
+      framesGrowth: { maxDeltaPx: 0 },
+      media: { peakPlayingAudio: 0, peakPlayingVideo: 0 },
+    },
+    scrollResult: {
+      status: "ok",
+      durationMs: 8000,
+      avgFps: 118,
+      totalFrames: 944,
+      slowFrames: 0,
+      jankFrames: 0,
+      freezeFrames: 0,
+      maxGapMs: 20,
+      scrollEvents: 100,
+      scrollDomMutations: 0,
+      scrollIframeLoads: 0,
+      longTasks: { count: 0, tbtMs: 0, maxDurationMs: 0 },
+      loafScripts: [],
+    },
+    switchResult: {
+      status: "ok",
+      kind: "chat",
+      targetFloors: 1800,
+      durationMs: 2270,
+      maxGapMs: 1301,
+      longTasks: { count: 1 },
+    },
+  });
+  const megaSwitchDim = megaSwitchScored.dimensions.find((d) => d.key === "switch");
+  assert.ok(megaSwitchDim.score >= 22, `1800-floor 2.27s switch should score >=22/25, got ${megaSwitchDim.score}`);
+  assert.ok(megaSwitchScored.totalScore >= 90, `1800-floor fast switch total score should reach S, got ${megaSwitchScored.totalScore}`);
+  assert.ok(megaSwitchScored.attribution.scripts.some((s) => s.includes("表现优秀") && s.includes("1800")));
 });
 
 test("createEnvBenchmark executes full 4-stage pipeline, supports skipStep, and tracks previousScore delta", async () => {

@@ -241,6 +241,11 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
 
   let switchScore = null;
   let switchStatus = switchResult?.status || "skipped";
+  const switchEffectiveFloors = Math.max(
+    0,
+    Number(switchResult?.targetFloors) || 0,
+    Number(staticAudit?.floorCount) || 0
+  );
   if (switchStatus === "ok") {
     const ms = Number(switchResult.durationMs) || 0;
     let pts = 25;
@@ -249,13 +254,36 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
       else if (ms > 900) pts = 9;
       else if (ms > 500) pts = 14;
       else if (ms > 220) pts = 20;
+      if ((switchResult.maxGapMs || 0) >= 250 || (switchResult.longTasks?.count || 0) >= 2) pts -= 4;
+    } else if (switchEffectiveFloors >= 1500) {
+      // 1500+ 楼超大聊天（原生未虚拟化通常 ~8s+）：3.2s 内已属明显提速的优秀表现
+      if (ms > 6800) pts = 6;
+      else if (ms > 4800) pts = 12;
+      else if (ms > 3200) pts = 17;
+      else if (ms > 2000) pts = 22;
+      if ((switchResult.maxGapMs || 0) >= Math.max(1800, ms * 0.9) || (switchResult.longTasks?.count || 0) >= 3) pts -= 2;
+    } else if (switchEffectiveFloors >= 600) {
+      // 600~1499 楼大聊
+      if (ms > 5200) pts = 6;
+      else if (ms > 3600) pts = 12;
+      else if (ms > 2400) pts = 17;
+      else if (ms > 1400) pts = 22;
+      if ((switchResult.maxGapMs || 0) >= Math.max(1400, ms * 0.9) || (switchResult.longTasks?.count || 0) >= 3) pts -= 2;
+    } else if (switchEffectiveFloors >= 150) {
+      // 150~599 楼中长聊
+      if (ms > 3800) pts = 6;
+      else if (ms > 2500) pts = 11;
+      else if (ms > 1600) pts = 17;
+      else if (ms > 900) pts = 21;
+      if ((switchResult.maxGapMs || 0) >= 600 || (switchResult.longTasks?.count || 0) >= 2) pts -= 3;
     } else {
+      // <150 楼轻量聊天保持严格响应门槛
       if (ms > 2500) pts = 6;
       else if (ms > 1500) pts = 11;
       else if (ms > 900) pts = 16;
       else if (ms > 450) pts = 21;
+      if ((switchResult.maxGapMs || 0) >= 250 || (switchResult.longTasks?.count || 0) >= 2) pts -= 4;
     }
-    if ((switchResult.maxGapMs || 0) >= 250 || (switchResult.longTasks?.count || 0) >= 2) pts -= 4;
     switchScore = clamp(Math.round(pts), 0, 25);
   }
 
@@ -317,7 +345,15 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
     gradeLabel = "🟠 C · 明显吃力";
   }
 
-  const attribution = diagnoseThreeBucketAttribution({ staticAudit, idleReport, scrollResult, switchResult, dims });
+  const attribution = diagnoseThreeBucketAttribution({
+    staticAudit,
+    idleReport,
+    scrollResult,
+    switchResult,
+    switchScore,
+    switchEffectiveFloors,
+    dims,
+  });
 
   return {
     totalScore,
@@ -330,7 +366,14 @@ export function computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult
   };
 }
 
-function diagnoseThreeBucketAttribution({ staticAudit, idleReport, scrollResult, switchResult }) {
+function diagnoseThreeBucketAttribution({
+  staticAudit,
+  idleReport,
+  scrollResult,
+  switchResult,
+  switchScore,
+  switchEffectiveFloors = 0,
+}) {
   const cardNotes = [];
   const themeNotes = [];
   const scriptNotes = [];
@@ -418,16 +461,34 @@ function diagnoseThreeBucketAttribution({ staticAudit, idleReport, scrollResult,
 
   if (switchResult?.status === "ok") {
     const kindName = switchResult.kind === "panel" ? "开面板" : "切聊";
-    if (switchResult.durationMs > 900 || (switchResult.maxGapMs || 0) >= 250) {
+    const floors = Number(switchResult.targetFloors) || switchEffectiveFloors || 0;
+    const floorTag = switchResult.kind !== "panel" && floors > 0 ? `（目标 ${floors} 楼）` : "";
+    const slowThreshold = switchResult.kind === "panel"
+      ? 900
+      : floors >= 1500
+        ? 3200
+        : floors >= 600
+          ? 2400
+          : floors >= 150
+            ? 1600
+            : 900;
+    const isActuallySlow =
+      switchResult.durationMs > slowThreshold ||
+      (typeof switchScore === "number" && switchScore < 18);
+    if (isActuallySlow) {
       const loafStr = switchResult.loafScripts?.length
         ? ` · LoAF 嫌疑：${switchResult.loafScripts.map((s) => `${s.name}(${s.totalMs}ms)`).join("、")}`
         : "";
       scriptNotes.push(
-        `${kindName}响应偏慢（耗时 ${Math.round(switchResult.durationMs)}ms · 最高帧间隔 ${Math.round(switchResult.maxGapMs)}ms${loafStr}）。`
+        `${kindName}响应偏慢${floorTag}（耗时 ${Math.round(switchResult.durationMs)}ms · 最高帧间隔 ${Math.round(switchResult.maxGapMs)}ms${loafStr}）。`
       );
       if (switchResult.kind === "chat") actions.push("可用「测一次」+「黑洞雷达」排查切聊慢监听器");
+    } else if (floors >= 600 && switchResult.kind !== "panel") {
+      scriptNotes.push(
+        `${kindName}表现优秀${floorTag}（耗时 ${Math.round(switchResult.durationMs)}ms · 大楼层已控制在流畅区间）。`
+      );
     } else {
-      scriptNotes.push(`${kindName}响应迅速（${Math.round(switchResult.durationMs)}ms）。`);
+      scriptNotes.push(`${kindName}响应迅速${floorTag}（${Math.round(switchResult.durationMs)}ms）。`);
     }
   }
 
@@ -494,9 +555,13 @@ export function formatEnvBenchmarkMarkdown(report, { version = "" } = {}) {
   }
   if (report.switchResult) {
     const sw = report.switchResult;
+    const swFloorNote =
+      sw.status === "ok" && sw.kind !== "panel" && Number(sw.targetFloors) > 0
+        ? ` → ${sw.targetFloors} 楼`
+        : "";
     lines.push(
       sw.status === "ok"
-        ? `- **切聊/面板响应 (${sw.kind === "panel" ? "开面板" : "切聊"})**：耗时 **${Math.round(sw.durationMs)}ms** · 最高帧间隔 ${Math.round(sw.maxGapMs)}ms · LongTask ${sw.longTasks?.count ?? 0} 次`
+        ? `- **切聊/面板响应 (${sw.kind === "panel" ? "开面板" : "切聊"}${swFloorNote})**：耗时 **${Math.round(sw.durationMs)}ms** · 最高帧间隔 ${Math.round(sw.maxGapMs)}ms · LongTask ${sw.longTasks?.count ?? 0} 次`
         : "- **切聊/面板响应**：已跳过"
     );
   }
@@ -711,9 +776,11 @@ export function createEnvBenchmark({
       let rafId = 0;
       let settled = false;
       let settleTimer = null;
+      let settleRafId = 0;
       let timeoutTimer = null;
       let tickTimer = null;
       let offEv = null;
+      let landedFloors = 0;
 
       const step = (ts) => {
         if (settled || token !== runToken) return;
@@ -727,15 +794,29 @@ export function createEnvBenchmark({
       };
       if (typeof win?.requestAnimationFrame === "function") rafId = win.requestAnimationFrame(step);
 
-      const completeAction = (kind) => {
+      const completeAction = (kind, floorsHint = 0) => {
         if (settled || token !== runToken) return;
         if (actionStartAt === null) actionStartAt = safeNow(win);
         actionKind = kind;
-        if (settleTimer != null) tryCall(() => win.clearTimeout(settleTimer));
-        settleTimer = win?.setTimeout?.(() => {
+        if (floorsHint > 0) landedFloors = floorsHint;
+        const finalize = () => {
+          if (settleTimer != null) { tryCall(() => win.clearTimeout(settleTimer)); settleTimer = null; }
+          if (settleRafId && typeof win?.cancelAnimationFrame === "function") {
+            tryCall(() => win.cancelAnimationFrame(settleRafId));
+            settleRafId = 0;
+          }
           const dur = Math.max(16, safeNow(win) - actionStartAt);
           finish("ok", dur, actionKind);
-        }, 380);
+        };
+        if (settleTimer != null) tryCall(() => win.clearTimeout(settleTimer));
+        if (settleRafId && typeof win?.cancelAnimationFrame === "function") {
+          tryCall(() => win.cancelAnimationFrame(settleRafId));
+          settleRafId = 0;
+        }
+        if (typeof win?.requestAnimationFrame === "function") {
+          settleRafId = win.requestAnimationFrame(() => finalize());
+        }
+        settleTimer = win?.setTimeout?.(() => finalize(), 48);
       };
 
       const onHostClick = (e) => {
@@ -756,7 +837,8 @@ export function createEnvBenchmark({
             actionStartAt = null;
             return;
           }
-          completeAction("chat");
+          const curFloors = Array.isArray(liveCtx?.chat) ? liveCtx.chat.length : 0;
+          completeAction("chat", curFloors);
         };
         const unsub = es.on(chatChangedEv, handler);
         offEv = () => {
@@ -770,6 +852,7 @@ export function createEnvBenchmark({
         if (settled) return;
         settled = true;
         if (settleTimer != null) tryCall(() => win.clearTimeout(settleTimer));
+        if (settleRafId && typeof win?.cancelAnimationFrame === "function") tryCall(() => win.cancelAnimationFrame(settleRafId));
         if (timeoutTimer != null) tryCall(() => win.clearTimeout(timeoutTimer));
         if (tickTimer != null) tryCall(() => win.clearInterval(tickTimer));
         if (rafId && typeof win?.cancelAnimationFrame === "function") tryCall(() => win.cancelAnimationFrame(rafId));
@@ -778,7 +861,14 @@ export function createEnvBenchmark({
         const perf = perfMon.snapshot();
         perfMon.disconnect();
         activeSkipFn = null;
-        resolve({ status, kind, durationMs: Math.round(durationMs), maxGapMs: Math.round(maxGapMs), ...perf });
+        resolve({
+          status,
+          kind,
+          targetFloors: landedFloors,
+          durationMs: Math.round(durationMs),
+          maxGapMs: Math.round(maxGapMs),
+          ...perf,
+        });
       };
 
       activeSkipFn = () => finish("skipped", 0, "chat");
