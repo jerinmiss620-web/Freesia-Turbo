@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.81)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.82)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -12,6 +12,7 @@ import { createInternalAnalyzers } from "./internal-analyzers.js";
 import { createScriptSourceInspector } from "./script-source-inspector.js";
 import { createBlackholeRadar, RADAR_VERSION } from "./blackhole-radar.js";
 import { formatRegexMs, formatProbeGrowth } from "./regex-diagnostics.js";
+import { summarizeDisplayRenderRisks, formatDisplayRenderRiskGroup, displayRenderRiskGroups } from "./regex-render-risk.js";
 import { createScriptButler, buildButlerMarkdown } from "./script-butler.js";
 import { extractCharacterTavernHelperScripts, inspectRegexEntryRisk, inspectRegexEntriesList } from "./character-card-preflight.js";
 import { createIdleHeatProbe, formatIdleHeatMarkdown } from "./idle-heat-probe.js";
@@ -116,7 +117,7 @@ export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
       h.hasExternalFont ? `外链字体(${h.externalFontCount || h.externalFontUrls?.length || rx.tags?.join(" ").match(/外链字体\((\d+)\)/)?.[1] || "未计数"})` : "",
       ...(h.renderLoads || []),
     ].filter(Boolean);
-    if (hParts.length) lines.push(`- 渲染炸弹明细：${hParts.join(" · ")}`);
+    if (hParts.length) lines.push(`- 替换模板渲染特征：${hParts.join(" · ")}`);
   }
   if (rx?.source) {
     lines.push(`- 正则片段：\`/${String(rx.source).slice(0, 240)}/${rx.flags || ""}\``);
@@ -271,7 +272,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.81";
+  const VERSION = "1.4.82";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -12245,7 +12246,6 @@ button.lt-btn.danger {
   ══════════════════════════════════════════════════════════════════ */
 
   const REDOS_RISK_RE = /(\([^)]*[*+][^)]*\)\s*[*+{])|(\.\*[^)]*\.\*[^)]*\.\*)|(\[\\s\\S\]\*[^)]*\[\\s\\S\]\*)|(\(\?:[^)]*[*+][^)]*\)[*+])/;
-  const HEAVY_REPLACE_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
 
   const regexLite = createRegexPanelLite({win: WIN, settingsStore, changed() {
     const panel = DOC.getElementById(PANEL_ID);
@@ -12421,7 +12421,8 @@ button.lt-btn.danger {
           heavyHtmlRisks.push({
             scope: scopeLabel,
             name: inspected.name,
-            tag: inspected.tags[0] || inspected.heavyHtml.tag,
+            tag: inspected.heavyHtml.tag,
+            summary: inspected.heavyHtml.summary,
           });
         }
       }
@@ -12513,6 +12514,7 @@ button.lt-btn.danger {
       counts,
       redosRisks: redosRisks.slice(0, 10),
       heavyHtmlRisks: heavyHtmlRisks.slice(0, 10),
+      heavyHtmlGroups: summarizeDisplayRenderRisks(heavyHtmlRisks),
       thAllowStreaming, managed,
       lwbRender,
       streamListeners,
@@ -13128,12 +13130,11 @@ button.lt-btn.danger {
       );
     }
 
-    if ((risks.heavyHtmlRisks || []).length > 0) {
-      const names = risks.heavyHtmlRisks
-        .slice(0, 4)
-        .map((r) => `${r.scope}「${r.name}」(${r.tag})`)
-        .join("、");
-      suspects.push(`【静态检查】显示正则模板含以下标签或特征，实际命中和耗时未知 · ${names}`);
+    for (const group of displayRenderRiskGroups(risks)) {
+      // LOW / INFO are optimization notes, not crash suspects.
+      if (group.level === "high" || group.level === "medium") {
+        suspects.push("【静态检查】" + formatDisplayRenderRiskGroup(group));
+      }
     }
 
     if ((risks.totalStreamListeners || 0) >= 4) {
@@ -13496,11 +13497,10 @@ button.lt-btn.danger {
       }
     }
 
-    if ((risks.heavyHtmlRisks || []).length > 0) {
-      lines.push("", "## 注入高消耗标签的前端正则");
-      for (const r of risks.heavyHtmlRisks) {
-        lines.push(`- [${r.scope}] ${r.name}：包含 \`${r.tag}\``);
-      }
+    const renderGroups = displayRenderRiskGroups(risks);
+    if (renderGroups.length) {
+      lines.push("", "## 显示正则替换模板（静态检查）");
+      for (const group of renderGroups) lines.push("- " + formatDisplayRenderRiskGroup(group));
     }
 
     if (Object.keys(risks.streamListeners || {}).length > 0) {
@@ -13639,10 +13639,11 @@ button.lt-btn.danger {
             `⚠️ 发现 ${r.redosRisks.length} 条疑似回溯风险正则（静态检查） · ${r.redosRisks.slice(0, 4).map((x) => `${x.scope}「${x.name}」`).join("、")}`
           );
         }
-        if (r.heavyHtmlRisks.length > 0) {
-          warnings.push(
-            `⚠️ 发现 ${r.heavyHtmlRisks.length} 条注入 iframe/script/style/毛玻璃 的显示正则：${r.heavyHtmlRisks.slice(0, 4).map((x) => `${x.scope}「${x.name}」`).join("、")}`
-          );
+        const renderNotes = [];
+        for (const group of displayRenderRiskGroups(r)) {
+          const line = formatDisplayRenderRiskGroup(group);
+          if (group.level === "high" || group.level === "medium") warnings.push("⚠️ " + line);
+          else renderNotes.push(line);
         }
         if (r.backdropCount >= 4) {
           warnings.push(`⚠️ 最近楼层抽样检测到 ${r.backdropCount} 处毛玻璃(backdrop-filter)，会额外放大 GPU 图层显存占用`);
@@ -13656,6 +13657,7 @@ button.lt-btn.danger {
           <div>生效显示正则：全局 <b>${r.counts.global}</b> · 角色卡自带 <b>${r.counts.character}</b> · 预设自带 <b>${r.counts.preset}</b></div>
           <div>流式高频监听：${streamSummary ? esc(streamSummary) : "无额外高频流式监听"}</div>
           ${warnings.length ? `<div style="margin-top:4px;color:#fbbf24;">${warnings.map((w) => `<div>${esc(w)}</div>`).join("")}</div>` : `<div style="margin-top:3px;color:#34d399;">未检测到明显高危流式卡片或回溯正则</div>`}
+          ${renderNotes.length ? `<div style="margin-top:4px;">${renderNotes.map(w => `<div>${esc(w)}</div>`).join("")}</div>` : ""}
         `;
       }
     }

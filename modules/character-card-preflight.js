@@ -8,7 +8,6 @@
 import {
   analyzeMutationObservers,
   analyzeSetIntervals,
-  analyzeBackdropFilters,
   analyzeExternalFonts,
   analyzeAnimationLoops,
   extractRemoteScriptUrls,
@@ -20,7 +19,7 @@ import { helperStreaming, managedChat, isTT } from "./mobile-guard.js";
 import { analyzeRegexDiagnostics } from "./regex-shield.js";
 import { regexStaticAssessment, describeRegexScope, maxRegexRisk } from "./regex-diagnostics.js";
 
-export const HEAVY_REPLACE_TAG_RE = /<(iframe|script|style|canvas)\b|backdrop-filter\s*:/i;
+import { extractDisplayRenderFeatures, displayDepthLabel } from "./regex-render-risk.js";
 
 function getSTContext(win) {
   try {
@@ -76,8 +75,7 @@ function inspectRegexEntryRiskStatic(entry, scopeLabel = "角色卡自带", inde
   const name = String(entry.scriptName || `未命名正则#${index + 1}`).slice(0, 48);
   const findStr = String(entry.findRegex || "");
   const repStr = String(entry.replaceString || "");
-  const wideDepth = entry.maxDepth == null || entry.maxDepth === "" || Number(entry.maxDepth) >= 50;
-  const key = [findStr, repStr, disabled, promptOnly, runOnEdit, Boolean(entry.markdownOnly), entry.minDepth ?? null, entry.maxDepth ?? null];
+  const key = [findStr, repStr, disabled, promptOnly, runOnEdit, entry.markdownOnly ?? null, entry.minDepth ?? null, entry.maxDepth ?? null];
   const previous = regexCache.get(key);
   if (previous) return { ...previous, name, scope: scopeLabel };
   const features = analyzeRegexDiagnostics(findStr);
@@ -105,10 +103,15 @@ function inspectRegexEntryRiskStatic(entry, scopeLabel = "角色卡自带", inde
     });
   }
 
-  const heavyTagMatch = repStr.match(HEAVY_REPLACE_TAG_RE);
-  const scriptBody = extractInlineScriptsText(repStr);
-  const hasScript = /<script\b/i.test(repStr);
-  const hasCanvas = /<canvas\b/i.test(repStr);
+  const render = extractDisplayRenderFeatures(repStr);
+  const { scriptBody, hasScript, hasCanvas, hasIframe, hasHtmlDocument, hasStyle, styleBytes, backdropCount } = render;
+  const dynamic = hasIframe || hasHtmlDocument || hasScript;
+  const wideDepth = scopeContext.maxDepth == null || scopeContext.maxDepth > 3;
+  const latestOnly = scopeContext.maxDepth === 0 && (scopeContext.minDepth == null || scopeContext.minDepth === 0);
+  const depthLabel = displayDepthLabel(scopeContext);
+  const pureStyle = hasStyle && !dynamic && !backdropCount && !hasCanvas;
+  const repeatedStyle = pureStyle && styleBytes > 2048 && (scopeContext.maxDepth == null || scopeContext.maxDepth > 10);
+  const actualTypes = [hasIframe ? "iframe" : hasHtmlDocument ? "完整 HTML（可能由渲染器创建 iframe）" : "", hasScript ? "script" : "", backdropCount ? "毛玻璃" : "", hasCanvas ? "Canvas" : "", hasStyle && !pureStyle ? "style" : ""].filter(Boolean);
   const hasExplicitAudio = EXPLICIT_AUDIO_RE.test(repStr) || EXPLICIT_AUDIO_RE.test(scriptBody);
   const hasAudioObj = /\b(?:new\s+Audio|AudioContext|webkitAudioContext)\b/i.test(scriptBody) || hasExplicitAudio;
   const hasHostDocAccess = Boolean(scriptBody && /\b(?:parent|top)\s*\.\s*document\b/i.test(scriptBody));
@@ -122,7 +125,6 @@ function inspectRegexEntryRiskStatic(entry, scopeLabel = "角色卡自带", inde
     /\bfetch\s*\(/i.test(scriptBody) &&
     /(?:addEventListener\s*\(\s*['"]load['"]|DOMContentLoaded|\bsetTimeout\s*\()/i.test(scriptBody);
 
-  const backdrop = analyzeBackdropFilters(repStr);
   const fonts = analyzeExternalFonts(repStr);
   const keyframesCount = (repStr.match(/@keyframes\b/gi) || []).length;
   const infiniteAnimCount = (repStr.match(/\binfinite\b/gi) || []).length;
@@ -140,7 +142,7 @@ function inspectRegexEntryRiskStatic(entry, scopeLabel = "角色卡自带", inde
   const tags = [];
   let score = 0;
 
-  const htmlTemplate = /<!doctype\s+html\b|<iframe\b|(?:```|~~~)\s*html\b/i.test(repStr);
+  const htmlTemplate = hasHtmlDocument || hasIframe;
   const hasVhLoopRisk = Boolean(
     htmlTemplate &&
     /(?:height|min-height)\s*:\s*[^;}]*\b100vh\b/i.test(repStr) &&
@@ -166,14 +168,13 @@ function inspectRegexEntryRiskStatic(entry, scopeLabel = "角色卡自带", inde
         : "显示深度不限或较大。多楼命中时，渲染器可能重复创建 iframe，实际数量取决于挂载楼层和渲染设置；若查找词仅匹配 0 楼开场白，实际通常只渲染 1 个 iframe，请结合「测下一次生成」或实际楼层数确认") +
       (renderLoads.length ? "。叠加" + renderLoads.join("、") + "，请留意内存与绘制负担" : "")
     );
-    if (!openingMarker) score = renderLoads.length ? 4 : 2;
+    if (!openingMarker && renderLoads.length) score = 4;
   }
 
-  if (repStr.length >= 45000) {
-    score += 2;
-    tags.push(`超长替换模板`);
-  } else if (repStr.length >= 15000) {
+  if (dynamic && !latestOnly && repStr.length >= 45000) {
     score += 1;
+    tags.push(`超长替换模板`);
+  } else if (dynamic && !latestOnly && repStr.length >= 15000) {
     tags.push(`长替换模板`);
   }
 
@@ -182,20 +183,25 @@ function inspectRegexEntryRiskStatic(entry, scopeLabel = "角色卡自带", inde
     tags.push(hasCanvas ? "Canvas 与 rAF 循环" : "rAF 循环");
     reasons.push("代码中有 requestAnimationFrame 循环，是否持续运行需实测");
   }
-  if (backdrop.declaredCount >= 3) {
+  if (backdropCount >= 3) {
     score += 2;
-    tags.push(`多处毛玻璃(${backdrop.declaredCount})`);
-    reasons.push(`替换模板中有 ${backdrop.declaredCount} 处 backdrop-filter 声明，实际生效数量未知`);
-  } else if (backdrop.declaredCount > 0) {
+    tags.push(`多处毛玻璃(${backdropCount})`);
+    reasons.push(`替换模板中有 ${backdropCount} 处 backdrop-filter 声明，实际生效数量未知`);
+  } else if (backdropCount > 0) {
     score += 1;
-    tags.push(`毛玻璃(${backdrop.declaredCount})`);
+    tags.push(`毛玻璃(${backdropCount})`);
   }
-  if (moAnalysis.declaredCount >= 2 || intervalAnalysis.activeCandidateCount >= 1) {
-    score += 2;
-    tags.push(`Observer(${moAnalysis.declaredCount})/定时器(${intervalAnalysis.declaredTotal})`);
-    reasons.push(
-      `模板中声明了 ${moAnalysis.declaredCount} 个 MutationObserver 与 ${intervalAnalysis.declaredTotal} 个 setInterval`
-    );
+  const resident = [
+    moAnalysis.declaredCount ? `MutationObserver(${moAnalysis.declaredCount})` : "",
+    intervalAnalysis.declaredTotal ? `setInterval(${intervalAnalysis.declaredTotal})` : "",
+  ].filter(Boolean);
+  // These are source-level co-occurrence clues, not proof of the actual observer target.
+  const observerHostHead = Boolean(moAnalysis.declaredCount && hasHostDocAccess && /\.head\b|querySelector\s*\(\s*['"]head['"]/i.test(scriptBody));
+  const observerSubtree = Boolean(moAnalysis.declaredCount && /\bsubtree\s*:\s*true\b/.test(scriptBody));
+  if (resident.length) {
+    score += moAnalysis.declaredCount >= 2 || intervalAnalysis.activeCandidateCount >= 1 || observerHostHead ? 2 : 1;
+    tags.push(...resident);
+    reasons.push(`内含常驻风险声明：${resident.join("、")}${observerHostHead ? "；具有 parent/top.document 与 head 观察线索" : ""}${observerSubtree ? "；subtree: true" : ""}。多楼层叠加可能放大重算开销，实际启动与清理需实测`);
   }
   if (hasScript && (infiniteAnimCount >= 3 || keyframesCount >= 10)) {
     score += 1;
@@ -208,7 +214,7 @@ function inspectRegexEntryRiskStatic(entry, scopeLabel = "角色卡自带", inde
     reasons.push("HTML 模板含 100vh 高度与外层边距/媒体查询组合，在自适应 iframe 中可能持续增高重排，可开启「阻止卡片无限撑高」");
   }
   if (hasHostEscape) {
-    score += 2;
+    if (!latestOnly || hasHostAudioEscape) score += 2;
     tags.push("宿主页逃逸注入线索");
     if (hasHostAudioEscape) {
       reasons.push("内嵌脚本尝试通过 parent/top 访问宿主页 document 且含音频/播放器特征，切楼后仍可能残留发声，可开启「禁止角色卡音乐加载与发声」拦截");
@@ -217,7 +223,7 @@ function inspectRegexEntryRiskStatic(entry, scopeLabel = "角色卡自带", inde
     }
   }
   if (hasAudioObj || hasNetworkAutoFetch) {
-    score += 1;
+    if (!latestOnly || hasHostAudioEscape) score += 1;
     tags.push(hasAudioObj && hasNetworkAutoFetch ? "音频或请求代码" : hasAudioObj ? "音频代码" : "网络请求代码");
     reasons.push(
       hasAudioObj
@@ -231,9 +237,35 @@ function inspectRegexEntryRiskStatic(entry, scopeLabel = "角色卡自带", inde
   }
   const sourceLen = unwrapRegexSource(findStr).length;
   let renderRiskLevel = "none";
-  if (score >= 4) renderRiskLevel = "high";
-  else if (score >= 2 || hasCanvas || backdrop.declaredCount > 0 || (hasScript && repStr.length >= 15000)) {
-    renderRiskLevel = "medium";
+  let summary = null;
+  if (dynamic) {
+    // Explicit non-display regexes and exact opening markers are not proof
+    // of multi-floor rendering. Independent hazards still retain their grade.
+    const multi = entry.markdownOnly !== false && wideDepth && !openingMarker;
+    renderRiskLevel = multi ? "high" : latestOnly || openingMarker ? "info" : "medium";
+    if (score >= 4) renderRiskLevel = "high";
+    else if (score >= 2 || backdropCount || hasCanvas || resident.length) renderRiskLevel = maxRegexRisk(renderRiskLevel, "medium");
+    const label = `${depthLabel} ${actualTypes.join(" + ")}${resident.length ? " · 常驻风险 " + resident.join(" + ") : ""}${observerHostHead ? " · 宿主 head" : ""}${observerSubtree ? " · subtree: true" : ""}`;
+    const advice = multi ? "建议将 maxDepth 设为 0，历史楼层使用纯文本或隐藏规则替代；实际实例数取决于命中与渲染设置" : latestOnly ? "单楼限制降低重复挂载，实际实例数仍取决于命中次数" : "实际挂载量取决于命中楼层与渲染设置";
+    tags.unshift(label);
+    reasons.unshift(label + "；" + advice);
+    summary = { category: "dynamic", level: renderRiskLevel, label, advice };
+  } else if (backdropCount) {
+    renderRiskLevel = score >= 4 ? "high" : "medium";
+    const label = `${depthLabel} 毛玻璃（${backdropCount} 处 backdrop-filter: blur 声明）`;
+    const advice = "长存档滚动与重绘时可对照关闭模糊效果；实际 GPU 开销需实测";
+    reasons.unshift(label + "；" + advice);
+    summary = { category: "gpu", level: renderRiskLevel, label, advice };
+  } else if (repeatedStyle) {
+    renderRiskLevel = "low";
+    const label = `${depthLabel} 重复 <style>（${(styleBytes / 1024).toFixed(1)}KB）`;
+    const advice = "长存档可能每楼重复插入样式，可考虑抽离至酒馆自定义 CSS";
+    tags.unshift(label);
+    reasons.unshift(label + "；" + advice);
+    summary = { category: "style", level: renderRiskLevel, label, advice };
+  } else if (hasCanvas || (!pureStyle && score >= 2)) {
+    renderRiskLevel = score >= 4 ? "high" : "medium";
+    summary = { category: "other", level: renderRiskLevel, label: [depthLabel, ...actualTypes, ...tags].join(" · ") };
   }
   const renderReasons = reasons.slice(), renderTags = tags.slice();
   const regexRiskLevel = regexDiagnostic.riskLevel;
@@ -251,13 +283,13 @@ function inspectRegexEntryRiskStatic(entry, scopeLabel = "角色卡自带", inde
   const riskLevel = maxRegexRisk(renderRiskLevel, regexRiskLevel);
 
   const heavyHtml =
-    broadHtml || heavyTagMatch || repStr.length >= 15000 || score >= 2
+    summary
       ? {
-          tag: heavyTagMatch ? heavyTagMatch[0].replace(/\s*:$/, "") : "heavy-html",
+          tag: summary.label, summary, hasIframe, hasHtmlDocument, hasStyle, styleBytes, observerHostHead, observerSubtree,
           replaceLength: repStr.length,
           hasScript,
           hasCanvas,
-          backdropCount: backdrop.declaredCount,
+          backdropCount: backdropCount,
           rafLoopCount: rafAnalysis.loopCount,
           moCount: moAnalysis.declaredCount,
           intervalCount: intervalAnalysis.declaredTotal,
@@ -481,7 +513,7 @@ function* cardScan(ctx, { resolvedRemoteMap = null, managed = false, tt = false,
     });
   }
 
-  const hasHeavyRegex = regexRisks.some((r) => r.heavyHtml);
+  const hasHeavyRegex = regexRisks.some((r) => ["medium", "high"].includes(r.renderRiskLevel));
   const hasStreamingMultiplier = Boolean(thAllowStreaming && hasHeavyRegex);
   if (hasStreamingMultiplier) {
     highCount += 1;
@@ -496,7 +528,7 @@ function* cardScan(ctx, { resolvedRemoteMap = null, managed = false, tt = false,
 
   const recommendations = [];
   if ((tt || managed) && hasHeavyRegex) {
-    recommendations.push("保留 TT 原生防护。卡片模板可以自带毛玻璃和动画，即使酒馆主题未使用这些效果。");
+    recommendations.push("保留 TT 原生防护。卡片模板可能增加独立的渲染开销，请结合单条命中特征检查。");
   }
   if (hasHeavyRegex && !vListEnabled && !managed && !tt) {
     recommendations.push("历史楼层较多时，可单独对照「聊天 DOM 虚拟化」。只有一楼时请优先测滑动。");
@@ -666,7 +698,7 @@ export function createCharacterPreflightController({
     applyOverlayBounds(null);
 
     const nativeTT = isTT(WIN) || managedChat(WIN);
-    const needVList = !nativeTT && !getVListEnabled() && report.regexRisks.some((r) => r.heavyHtml);
+    const needVList = !nativeTT && !getVListEnabled() && report.regexRisks.some((r) => ["medium", "high"].includes(r.renderRiskLevel));
     const needRegexShield = !nativeTT && !getRegexShieldEnabled() && report.regexRisks.some((r) => r.redos);
     const highBadge = "角色卡静态体检";
     const initVp = readViewportBox();
