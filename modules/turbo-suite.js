@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.83)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.84)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -176,6 +176,27 @@ function observerSummary(s) {
   return `Observer 静态监听位置 · 常驻候选 ${mo.persistentCount || 0} · 按需 ${mo.onDemandCount || 0} · 一次性挂载 ${mo.oneShotMountCount || 0} · 卸载守卫 ${mo.selfCleanupGuardCount || 0}（实际活跃数未知）`;
 }
 
+function observerTargetSummary(s) {
+  const instances = s?.moAnalysis?.instances;
+  if (!Array.isArray(instances) || !instances.length) return "";
+  const active = instances.filter((x) => x.observed && x.lifecycle !== "self_cleanup_guard" && x.scopeLabel);
+  if (!active.length) return "";
+  const labels = Array.from(new Set(active.map((x) => x.scopeLabel)));
+  return `Observer 监听目标：${labels.join("；")}`;
+}
+
+function intervalSummary(s) {
+  const iv = s?.intervalAnalysis;
+  if (!iv || !iv.declaredTotal) return "";
+  const parts = [];
+  if (iv.oneShotWaitCount > 0) parts.push(`启动期有限重试 ${iv.oneShotWaitCount} 个（含上限/就绪自清除，自动停止）`);
+  if (iv.panelScopedCount > 0) parts.push(`面板期定时 ${iv.panelScopedCount} 个`);
+  if (iv.interactiveScopedCount > 0) parts.push(`交互自清 ${iv.interactiveScopedCount} 个`);
+  if (!parts.length) return "";
+  parts.push(`常驻轮询 ${iv.activeCandidateCount || 0} 个`);
+  return `定时器静态分类：${parts.join(" · ")}`;
+}
+
 export function formatSingleScriptBlackholeMarkdown(s, meta = {}) {
   const ver = meta.version || "未知";
   const radarVer = meta.radarVersion || RADAR_VERSION;
@@ -196,6 +217,8 @@ export function formatSingleScriptBlackholeMarkdown(s, meta = {}) {
     `- 静态指标：性能评级=${perfLevel} · Observer=${s?.moCount || 0} · 事件订阅=${s?.eventSubscriptionCount || 0} · setInterval=${s?.intervalCount || 0} · 独立 IIFE=${s?.bundleInfo?.iifeCount || 0}`,
   ];
   if (observerSummary(s)) lines.push("- " + observerSummary(s));
+  if (observerTargetSummary(s)) lines.push("- " + observerTargetSummary(s));
+  if (intervalSummary(s)) lines.push("- " + intervalSummary(s));
   if (perfTags.length) lines.push(`- 性能标签：${perfTags.join("、")}`);
   for (const fact of perfFacts) lines.push(`- 静态性能线索：${fact}`);
   for (const ev of s?.performanceRisk?.evidenceChains || []) {
@@ -272,7 +295,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.83";
+  const VERSION = "1.4.84";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;

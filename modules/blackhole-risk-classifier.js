@@ -687,8 +687,44 @@ function escapeRegex(str) {
    § 4. 任务 2 & 5A：MutationObserver 四维诊断（范围 / 成本 / 调度 / 生命周期 + 重复工作）
 ══════════════════════════════════════════════════════════════════ */
 
-function classifyObserverScope(obsTarget, optionsStr) {
+const PANEL_CONTAINER_HINTS_RE =
+  /#?(?:completion_prompt_manager|left-nav-panel|right-nav-panel|extensions_settings|extension_settings|PersonaManagement|rm_print_characters_block|regex_container|WorldInfo|UI-Theme-Block|Backgrounds|bg_tabs)\b/gi;
+
+function extractContainerHints(exprText) {
+  const hints = [];
+  const seen = new Set();
+  for (const m of String(exprText || "").matchAll(PANEL_CONTAINER_HINTS_RE)) {
+    const clean = m[0].startsWith("#") ? m[0] : `#${m[0]}`;
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      hints.push(clean);
+    }
+  }
+  return hints;
+}
+
+function resolveObserverTargetContext(obsTarget, pos, text, fnMap) {
+  let target = String(obsTarget || "").trim();
+  const chunks = [target];
+  if (/^[\w$]+$/.test(target)) {
+    const nearby = text.slice(Math.max(0, pos - 2000), pos);
+    const decl = new RegExp("\\b(?:const|let|var)\\s+" + escapeRegex(target) + "\\s*=\\s*([^;\\n]{1,180})", "g");
+    for (const assign of nearby.matchAll(decl)) {
+      target = assign[1].trim();
+    }
+    chunks.push(target);
+  }
+  const fnCallMatch = target.match(/^([A-Za-z_$][\w$]*)\s*\(/);
+  if (fnCallMatch && fnMap?.has(fnCallMatch[1])) {
+    const fnDef = resolveFunctionDefinition(fnMap, fnCallMatch[1], pos);
+    if (fnDef?.body) chunks.push(fnDef.body);
+  }
+  return { target, resolvedTargetCode: chunks.join("\n") };
+}
+
+function classifyObserverScope(obsTarget, optionsStr, resolvedTargetCode = "") {
   const t = String(obsTarget || "").trim();
+  const combined = `${t}\n${String(resolvedTargetCode || "")}`;
   const hasSubtree = /\bsubtree\s*:\s*(?:true|!0)\b/.test(optionsStr || "");
   const hasAttributes = /\battributes\s*:\s*(?:true|!0)\b/.test(optionsStr || "");
   const hasChildList = /\bchildList\s*:\s*(?:true|!0)\b/.test(optionsStr || "");
@@ -698,6 +734,7 @@ function classifyObserverScope(obsTarget, optionsStr) {
     /(?:documentElement|\.body\b)/.test(t.split("||").slice(1).join("||"))
   );
   const isRootTarget = !isLocalWithRootFallback && /(?:documentElement|\.body\b|^body$|^document$)/.test(t);
+  const containerHints = extractContainerHints(combined);
 
   if (isLocalWithRootFallback) {
     return {
@@ -707,6 +744,7 @@ function classifyObserverScope(obsTarget, optionsStr) {
       hasSubtree,
       hasChildList,
       hasAttributes,
+      containerHints,
     };
   }
   if (isRootTarget) {
@@ -718,6 +756,7 @@ function classifyObserverScope(obsTarget, optionsStr) {
         hasSubtree: true,
         hasChildList,
         hasAttributes,
+        containerHints: [],
       };
     }
     if (hasAttributes && !hasChildList) {
@@ -728,6 +767,7 @@ function classifyObserverScope(obsTarget, optionsStr) {
         hasSubtree: false,
         hasChildList,
         hasAttributes,
+        containerHints: [],
       };
     }
     return {
@@ -737,15 +777,27 @@ function classifyObserverScope(obsTarget, optionsStr) {
       hasSubtree: false,
       hasChildList,
       hasAttributes,
+      containerHints: [],
     };
   }
-  if (/(?:#chat\b|chatEl|chatContainer|getElementById\s*\(\s*['"]chat['"]\s*\))/i.test(t)) {
-    return { scope: "chat_container", label: "聊天容器(#chat)", isRoot: false, hasSubtree, hasChildList, hasAttributes };
+  if (/(?:#chat\b|chatEl|chatContainer|getElementById\s*\(\s*['"]chat['"]\s*\))/i.test(combined)) {
+    return { scope: "chat_container", label: "聊天容器(#chat)", isRoot: false, hasSubtree, hasChildList, hasAttributes, containerHints };
   }
-  if (/(?:panel|modal|dialog|drawer|regex_container|WorldInfo|settings|popup|menu|editor|UI-Theme-Block|Backgrounds|bg_tabs)/i.test(t)) {
-    return { scope: "management_panel", label: "管理面板/局部容器", isRoot: false, hasSubtree, hasChildList, hasAttributes };
+  if (
+    containerHints.length > 0 ||
+    /(?:panel|modal|dialog|drawer|regex_container|WorldInfo|settings|popup|menu|editor|UI-Theme-Block|Backgrounds|bg_tabs|completion_prompt_manager|left-nav-panel|right-nav-panel)/i.test(combined)
+  ) {
+    return {
+      scope: "management_panel",
+      label: containerHints.length ? `管理面板/局部容器(${containerHints.join(" / ")})` : "管理面板/局部容器",
+      isRoot: false,
+      hasSubtree,
+      hasChildList,
+      hasAttributes,
+      containerHints,
+    };
   }
-  return { scope: "local_component", label: "局部组件", isRoot: false, hasSubtree, hasChildList, hasAttributes };
+  return { scope: "local_component", label: "局部组件", isRoot: false, hasSubtree, hasChildList, hasAttributes, containerHints };
 }
 
 function detectNestedLengthLoops(code) {
@@ -920,11 +972,11 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo, weakCaches)
     (/(?:JSON\.(?:parse|stringify)|new\s+RegExp|\.replace\s*\(|Math\.|sort\s*\(|split\s*\(|innerHTML|getBoundingClientRect)/.test(code) ||
       /for\s*\([^;]*;[^;]*\b[1-9]\d{3,}\b/.test(code))
   );
-  const hasHeavyComputeKeyword = Boolean(
-    hasLargeSyncLoop ||
+  const hasExplicitHeavyCompute = Boolean(
     (/\b(?:heavyCompute|expensiveWork|rebuildEntire|recomputeAll|parseAll|renderAllMessages)\b/i.test(code)) ||
     (/createTreeWalker/.test(code) && innerHtmlRewrite)
   );
+  const hasHeavyComputeKeyword = Boolean(hasExplicitHeavyCompute || hasLargeSyncLoop);
 
   const reasons = [];
   if (hasUniversalQsa) reasons.push("回调执行 querySelectorAll('*') / getElementsByTagName('*') 全量 DOM 扫描");
@@ -970,6 +1022,7 @@ function analyzeObserverCallbackCost(cbRaw, combinedCode, scopeInfo, weakCaches)
     repeatedNodeChurn,
     cascadingObserverRisk,
     hasHeavyComputeKeyword,
+    hasExplicitHeavyCompute,
     hasGlobalMutationRecordFilter,
     hasNestedLengthLoops,
     reasons,
@@ -1164,19 +1217,63 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
       continue;
     }
 
+    const callGroups = [];
     for (const call of d.observeCalls) {
-      let target = call.obsTarget.trim();
-      if (/^[\w$]+$/.test(target)) {
-        const nearby = text.slice(Math.max(0, call.pos - 2000), call.pos);
-        const decl = new RegExp("\\b(?:const|let|var)\\s+" + escapeRegex(target) + "\\s*=\\s*([^;\\n]{1,180})", "g");
-        for (const assign of nearby.matchAll(decl)) target = assign[1];
+      const prevGroup = callGroups[callGroups.length - 1];
+      const prevCall = prevGroup ? prevGroup[prevGroup.length - 1] : null;
+      let sameExclusiveGroup = false;
+      if (prevCall && prevCall.observeEnclosingFn === call.observeEnclosingFn) {
+        const between = text.slice(prevCall.pos, call.pos);
+        const hasElseSwitch = /\}\s*else(?:\s+if\s*\([^)]*\))?\s*\{/.test(between);
+        const hasEarlyReturnSwitch = /\breturn\b[^;]*;\s*\}/.test(between);
+        if (hasElseSwitch || hasEarlyReturnSwitch) sameExclusiveGroup = true;
       }
-      const scopeInfo = classifyObserverScope(target, call.obsOptions);
-      if (scopeInfo.scope === "local_with_root_fallback" && /#chat\b|getElementById\(['"]chat['"]\)/.test(target)) {
-        scopeInfo.scope = "chat_container";
-        scopeInfo.label = "聊天容器（可能回退至全页）";
+      if (sameExclusiveGroup) prevGroup.push(call);
+      else callGroups.push([call]);
+    }
+
+    for (const group of callGroups) {
+      const branchInfos = group.map((call) => {
+        const { target, resolvedTargetCode } = resolveObserverTargetContext(call.obsTarget, call.pos, text, fnMap);
+        const scopeInfo = classifyObserverScope(target, call.obsOptions, resolvedTargetCode);
+        if (scopeInfo.scope === "local_with_root_fallback" && /#chat\b|getElementById\(['"]chat['"]\)/.test(target)) {
+          scopeInfo.scope = "chat_container";
+          scopeInfo.label = "聊天容器（可能回退至全页）";
+        }
+        return {
+          call,
+          target,
+          scopeInfo,
+          isBareIframeDoc: /^document\.(?:documentElement|body)$/.test(call.obsTarget.trim()),
+        };
+      });
+
+      const primaryNonRoot = branchInfos.find((b) => !b.scopeInfo.isRoot) || branchInfos[0];
+      const rootFallback = branchInfos.find((b) => b.scopeInfo.isRoot);
+      const call = primaryNonRoot.call;
+      const scopeInfo = { ...primaryNonRoot.scopeInfo };
+      let hasStartupBodyFallback = false;
+
+      if (group.length >= 2 && primaryNonRoot && rootFallback && !primaryNonRoot.scopeInfo.isRoot && rootFallback.scopeInfo.isRoot) {
+        const preWindow = text.slice(Math.max(0, group[0].pos - 320), group[0].pos);
+        const hasReattachDisconnect = selfDisconnectRe.test(preWindow) || selfDisconnectRe.test(d.combinedCode);
+        const hasBodyFallbackProbeReturn = Boolean(
+          /\bif\s*\(\s*[!\w$.]*(?:observingBody|watchingBody|bodyFallback|!observedRoot|!root)[^)]*\)\s*\{[\s\S]{0,260}(?:getElementById|querySelector|schedule|attach|refresh)[\s\S]{0,160}\breturn\b/i.test(d.cbExpr)
+        );
+        const bodyFallbackIsStartupOnly = Boolean(
+          hasReattachDisconnect &&
+          (hasBodyFallbackProbeReturn ||
+            (scopeInfo.scope === "management_panel" && !/document\.(?:body|documentElement)\.(?:innerHTML|querySelectorAll\s*\(\s*['"]\*['"])/.test(d.cbExpr)))
+        );
+        if (bodyFallbackIsStartupOnly) {
+          hasStartupBodyFallback = true;
+          scopeInfo.isRoot = false;
+          scopeInfo.label = `${scopeInfo.label}（含启动期 body 兜底）`;
+        } else {
+          scopeInfo.scope = "local_with_root_fallback";
+          scopeInfo.label = `${scopeInfo.label}（含根节点兜底）`;
+        }
       }
-      const isBareIframeDoc = /^document\.(?:documentElement|body)$/.test(call.obsTarget.trim());
 
       const isSelfCleanup = Boolean(
         /(?:currentScript|frameElement|isConnected)/.test(d.combinedCode) &&
@@ -1192,6 +1289,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
           observed: true,
           scope: scopeInfo.scope,
           scopeLabel: scopeInfo.label,
+          containerHints: scopeInfo.containerHints || [],
           callbackCost: { costLevel: "none", reasons: [], scannedSelectors: [] },
           scheduling: { primary: "conditional", modes: ["conditional"], hasBatching: false, label: "卸载守卫" },
           lifecycle: "self_cleanup_guard",
@@ -1202,7 +1300,7 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
         continue;
       }
 
-      if (hasSeparateParentDoc && isBareIframeDoc) {
+      if (hasSeparateParentDoc && branchInfos.every((b) => b.isBareIframeDoc)) {
         continue;
       }
 
@@ -1305,6 +1403,20 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
 
       const scheduling = detectObserverScheduling(d.cbExpr, d.combinedCode, lifecycle);
 
+      const isPureLocalPanelLogic = Boolean(
+        (scopeInfo.scope === "management_panel" || scopeInfo.scope === "local_component") &&
+        scheduling.hasBatching &&
+        cost.hasLocalTargetFilter &&
+        !cost.hasExplicitHeavyCompute &&
+        !cost.hasUniversalQsa &&
+        !cost.hasBroadPageScan &&
+        !cost.hasFullChatTraversal &&
+        !cost.hasNestedLengthLoops &&
+        !cost.innerHtmlRewrite &&
+        !cost.repeatedNodeChurn &&
+        !cost.frequentLayoutReads
+      );
+
       let riskLevel = "none";
       const riskReasons = [];
 
@@ -1318,6 +1430,11 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
         !cost.hasBroadPageScan && !cost.innerHtmlRewrite && !cost.hasNestedLengthLoops) {
         riskLevel = "low";
         riskReasons.push("按需开启并合并到动画帧，二分定位后只测量可见区附近的楼层");
+      } else if (isPureLocalPanelLogic) {
+        riskLevel = hasStartupBodyFallback ? "low" : "none";
+        if (hasStartupBodyFallback) {
+          riskReasons.push("局部容器为主、仅启动期使用 body 兜底并在目标就绪后 disconnect 切换");
+        }
       } else if (cost.costLevel === "heavy") {
         riskLevel = (scopeInfo.scope === "full_page_subtree" || scopeInfo.scope === "page_root" || scopeInfo.scope === "chat_container") ? "high" : "medium";
         riskReasons.push(...cost.reasons);
@@ -1352,6 +1469,8 @@ export function analyzeMutationObservers(targetText, { hasSeparateParentDoc = fa
         scopeLabel: scopeInfo.label,
         isRoot: scopeInfo.isRoot,
         hasSubtree: scopeInfo.hasSubtree,
+        hasStartupBodyFallback,
+        containerHints: scopeInfo.containerHints || [],
         callbackName: d.callbackName,
         calledNames: d.calledNames,
         callbackCost: cost,
@@ -1483,9 +1602,11 @@ export function analyzeSetIntervals(targetText) {
     const sameVarClearRe = timerVar
       ? new RegExp(`clearInterval\\s*\\(\\s*(?:this\\.)?${escapeRegex(timerVar)}\\s*\\)`)
       : /clearInterval\s*\(/;
+    const boundedRetryGuardRe =
+      /(?:Date\.now\(\)|performance\.now\(\)|attempts|retries|tries|maxAttempts|maxRetries|maxWait|timeout|readyState|extensionsMenu|TavernHelper|#chat\b|isConnected|\.length\s*>\s*0|(?:\+\+|--)\s*[A-Za-z_$][\w$]*\s*(?:>=|<=|>|<|===|==)\s*\d+|\b[A-Za-z_$][\w$]*\s*(?:>=|<=|>|<)\s*\d{1,4}\b)/i;
     const isOneShotWait = Boolean(
-      (sameVarClearRe.test(snippet) && /(?:Date\.now\(\)|attempts|retries|maxWait|timeout|ready|resolve\s*\()/i.test(snippet)) ||
-      (sameVarClearRe.test(cbCode) && /(?:Date\.now\(\)|attempts|retries|maxWait|timeout|readyState|extensionsMenu|TavernHelper|#chat\b|isConnected|\.length\s*>\s*0)/i.test(cbCode))
+      (sameVarClearRe.test(snippet) && (/(?:Date\.now\(\)|attempts|retries|maxWait|timeout|ready|resolve\s*\()/i.test(snippet) || boundedRetryGuardRe.test(snippet))) ||
+      (sameVarClearRe.test(cbCode) && boundedRetryGuardRe.test(cbCode))
     );
 
     let isTaskScopedFinally = false;
@@ -1581,6 +1702,7 @@ export function analyzeSetIntervals(targetText) {
 
   return {
     declaredTotal: items.length,
+    oneShotWaitCount: items.filter((x) => x.isOneShotWait).length,
     activeCandidateCount: activeDeclared.length,
     persistentShortCount: activeDeclared.filter((x) => x.isShort && !x.isPanelScoped).length,
     panelScopedCount: panelScopedTimers.length,
@@ -1703,8 +1825,48 @@ export function analyzeRenderResources(source) {
   const ranges = (text.match(/\bunicode-range\s*:/gi) || []).length;
   const dynamicFonts = Boolean(fontFaces && /(?:@font-face|unicode-range)[^;\n]{0,160}(?:['"]\s*\+|\$\{)/i.test(text));
   const shadow = /\.attachShadow\s*\(/.test(text);
-  const svg = /<svg\b|createElementNS\s*\([^,]{1,120},\s*['"](?:svg|text)['"]/i.test(text);
-  return { base64Bytes, largeStrings, largeArrays, largeLiteralBytes, fontFaces, ranges, dynamicFonts, shadow, svg };
+  const hasDynamicSvgApi = /createElementNS\s*\(\s*(?:['"]http:\/\/www\.w3\.org\/2000\/svg['"]|[^,]{1,120},\s*['"](?:svg|path|g|circle|rect|text)['"])/i.test(text);
+  let inlineSvgCount = 0;
+  let inlineSvgChars = 0;
+  let hasHeavyOrExternalSvg = false;
+  let svgPos = 0;
+  const svgOpenRe = /<svg\b/gi;
+  let sm;
+  while ((sm = svgOpenRe.exec(text)) !== null) {
+    inlineSvgCount++;
+    if (inlineSvgCount <= 50) {
+      const start = sm.index;
+      const closeIdx = text.indexOf("</svg>", start);
+      const selfCloseIdx = text.indexOf("/>", start);
+      const tagEnd = text.indexOf(">", start);
+      let end = -1;
+      if (selfCloseIdx !== -1 && (tagEnd === -1 || selfCloseIdx < tagEnd)) end = selfCloseIdx + 2;
+      else if (closeIdx !== -1 && closeIdx - start <= 16384) end = closeIdx + 6;
+      else end = Math.min(text.length, start + 512);
+      const snippet = text.slice(start, end);
+      inlineSvgChars += snippet.length;
+      const cleaned = snippet.replace(/\bxmlns(?::[a-z]+)?\s*=\s*(['"])https?:\/\/www\.w3\.org\/[^'"]+\1/gi, "");
+      if (/<(?:feGaussianBlur|feDropShadow|filter|animate(?:Transform|Motion)?|set|image)\b|\b(?:xlink:href|href)\s*=|https?:\/\//i.test(cleaned)) {
+        hasHeavyOrExternalSvg = true;
+      }
+      svgPos = Math.max(svgPos, end);
+    }
+  }
+  const svg = inlineSvgCount > 0 || hasDynamicSvgApi;
+  const svgClue = Boolean(hasDynamicSvgApi || hasHeavyOrExternalSvg || inlineSvgCount >= 5 || inlineSvgChars >= 4096);
+  return {
+    base64Bytes,
+    largeStrings,
+    largeArrays,
+    largeLiteralBytes,
+    fontFaces,
+    ranges,
+    dynamicFonts,
+    shadow,
+    svg,
+    svgClue,
+    svgDetails: { inlineCount: inlineSvgCount, inlineChars: inlineSvgChars, hasDynamicApi: hasDynamicSvgApi, hasHeavyOrExternal: hasHeavyOrExternalSvg },
+  };
 }
 
 export function analyzeExternalFonts(targetText) {
@@ -1918,7 +2080,7 @@ function resolveEventNames(eventExpression, fullText, extended = false) {
         found.add(eventName);
         continue;
       }
-      const destructuringRe = /(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=/gs;
+      const destructuringRe = /(?:const|let|var)\s*\{([^}]*)\}\s*=/gs;
       let block;
       while ((block = destructuringRe.exec(source)) !== null) {
         for (const property of splitTopLevelArgs(block[1])) {
@@ -1991,38 +2153,81 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
     });
   }
 
-  // 识别 for (const ev of ["CHARACTER_MESSAGE_RENDERED", ...]) wrapperFn(events[ev], cb) 循环注册模式
+  // 识别 for (const ev of ["CHARACTER_MESSAGE_RENDERED", ...]) { ... } 循环注册模式（支持带花括号与局部别名变量）
   const loopSubRe = /for\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+of\s+(\[[^\]]{4,400}\])\s*\)/g;
   let lm;
   while ((lm = loopSubRe.exec(text)) !== null) {
     const loopEvents = resolveEventNames(lm[2], text, true);
     if (loopEvents.length === 0) continue;
     const afterLoopStart = lm.index + lm[0].length;
-    const afterLoop = text.slice(afterLoopStart, Math.min(text.length, afterLoopStart + 160));
-    const callM = afterLoop.match(/([A-Za-z_$][\w$]*)\s*\(/);
-    if (!callM || !(wrappers.has(callM[1]) || /^(?:eventOn|subscribe|on|once|makeFirst|makeLast|addListener)$/.test(callM[1]))) continue;
-    const callParen = afterLoopStart + callM.index + callM[0].length - 1;
-    const callBlock = extractBalancedSegment(text, callParen, "(", ")", 1200);
-    const callArgs = splitTopLevelArgs(callBlock.slice(1, -1));
-    if (callArgs.length < 2 || !new RegExp("\\b" + escapeRegex(lm[1]) + "\\b").test(callArgs[0])) continue;
-    const loopCbExpr = callArgs[1];
-    const loopCbTrim = String(loopCbExpr || "").trim();
-    if (
-      /^[A-Za-z_$][\w$]*$/.test(loopCbTrim) &&
-      new RegExp(`subscribe\\s*\\(\\s*${escapeRegex(loopCbTrim)}\\s*\\)\\s*\\{`).test(text.slice(Math.max(0, lm.index - 220), lm.index))
-    ) {
-      continue;
+    const afterWs = text.slice(afterLoopStart).match(/^\s*/)?.[0]?.length || 0;
+    const bodyStart = afterLoopStart + afterWs;
+    const loopBody =
+      text[bodyStart] === "{"
+        ? extractBalancedSegment(text, bodyStart, "{", "}", 2400)
+        : text.slice(bodyStart, Math.min(text.length, bodyStart + 240));
+    if (!loopBody) continue;
+
+    const loopVar = lm[1];
+    const evAliases = new Set([loopVar]);
+    const evAliasRe = new RegExp(`(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*[^;\\n]*\\[${escapeRegex(loopVar)}\\]`, "g");
+    for (const am of loopBody.matchAll(evAliasRe)) evAliases.add(am[1]);
+
+    const localHandlers = new Map();
+    const handlerDeclRe = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]{1,260})/g;
+    for (const hm of loopBody.matchAll(handlerDeclRe)) {
+      if (/(?:=>|\bfunction\b)/.test(hm[2])) localHandlers.set(hm[1], hm[2].trim());
     }
-    const resolved = resolveCallbackExpandedBody(loopCbExpr, fnMap, 4, lm.index);
-    const code = resolved.combinedCode;
-    subscriptions.push({
-      events: Array.from(new Set(loopEvents)),
-      callbackName: resolved.callbackName,
-      calledNames: resolved.calledNames,
-      subscriptionMethod: "for-of-loop",
-      code,
-      ...scanGuards(code, weakCaches),
-    });
+
+    const innerCallRe = /(?:\b[\w$]+\s*\??\.\s*(?:on|once|makeFirst|makeLast|addListener)|(?:\b[A-Za-z_$][\w$]*))\s*\(/g;
+    let cm;
+    while ((cm = innerCallRe.exec(loopBody)) !== null) {
+      const fullPrefix = cm[0];
+      const memberM = fullPrefix.match(/\.\s*(on|once|makeFirst|makeLast|addListener)\s*\($/);
+      const bareName = memberM ? "" : fullPrefix.match(/^([A-Za-z_$][\w$]*)/)?.[1] || "";
+      const isSupportedSub = Boolean(
+        memberM ||
+        wrappers.has(bareName) ||
+        /^(?:eventOn|subscribe|on|once|makeFirst|makeLast|addListener)$/.test(bareName)
+      );
+      if (!isSupportedSub && !bareName) continue;
+
+      const callParen = cm.index + cm[0].length - 1;
+      const callBlock = extractBalancedSegment(loopBody, callParen, "(", ")", 1200);
+      if (!callBlock) continue;
+      const callArgs = splitTopLevelArgs(callBlock.slice(1, -1));
+      if (callArgs.length < 2) continue;
+
+      const firstArg = callArgs[0].trim();
+      const referencesLoopVar = Array.from(evAliases).some((av) => new RegExp("\\b" + escapeRegex(av) + "\\b").test(firstArg));
+      if (!referencesLoopVar) continue;
+      if (!isSupportedSub) {
+        // Fallback only for bare wrapper-like calls that index events[loopVar] with a callback argument
+        const looksLikeEventLookup = new RegExp(`\\[${escapeRegex(loopVar)}\\]`).test(firstArg) && /(?:=>|\bfunction\b|^[A-Za-z_$][\w$]*$)/.test(callArgs[1].trim());
+        if (!looksLikeEventLookup) continue;
+      }
+
+      let loopCbExpr = callArgs[1].trim();
+      if (localHandlers.has(loopCbExpr)) loopCbExpr = localHandlers.get(loopCbExpr);
+      const loopCbTrim = loopCbExpr;
+      if (
+        /^[A-Za-z_$][\w$]*$/.test(loopCbTrim) &&
+        new RegExp(`subscribe\\s*\\(\\s*${escapeRegex(loopCbTrim)}\\s*\\)\\s*\\{`).test(text.slice(Math.max(0, lm.index - 220), lm.index))
+      ) {
+        continue;
+      }
+      const resolved = resolveCallbackExpandedBody(loopCbExpr, fnMap, 4, lm.index);
+      const code = resolved.combinedCode;
+      subscriptions.push({
+        events: Array.from(new Set(loopEvents)),
+        callbackName: resolved.callbackName,
+        calledNames: resolved.calledNames,
+        subscriptionMethod: memberM ? `eventSource.${memberM[1]}` : "for-of-loop",
+        isLoopRegistration: true,
+        code,
+        ...scanGuards(code, weakCaches),
+      });
+    }
   }
 
   const listensChatChanged = subscriptions.some((s) =>
@@ -2187,7 +2392,7 @@ export function verifyHotPathEvidence(targetText, { hostEnabled = false } = {}) 
 
   return {
     subscriptions,
-    eventSubscriptionCount: subscriptions.reduce((n, s) => n + (s.subscriptionMethod === "for-of-loop" ? s.events.length : 1), 0),
+    eventSubscriptionCount: subscriptions.reduce((n, s) => n + (s.isLoopRegistration || s.subscriptionMethod === "for-of-loop" ? s.events.length : 1), 0),
     listensChatChanged,
     listensHotMessageEvents,
     onHotChatPath,
@@ -2561,12 +2766,13 @@ export function classifyScriptRisks({
     resourceFacts.push(`源码含 @font-face ${assets.fontFaces} 处、unicode-range ${assets.ranges} 处。${assets.dynamicFonts ? "有动态拼接，生成条数需实测。" : ""}`);
   }
   const chatRender = moAnalysis.instances.some(i => i.scope === "chat_container") || hotPathEvidence.listensHotMessageEvents;
-  if (assets.shadow || assets.svg) {
+  const hasSvgClue = Boolean(assets.svgClue ?? assets.svg);
+  if (assets.shadow || hasSvgClue) {
     resourceTags.push("渲染节点");
-    resourceFacts.push([assets.shadow && "Shadow DOM", assets.svg && "SVG"].filter(Boolean).join(" 和 ") +
+    resourceFacts.push([assets.shadow && "Shadow DOM", hasSvgClue && "SVG"].filter(Boolean).join(" 和 ") +
       (chatRender ? " 与聊天监听同时出现，需实测每楼节点数量。" : " 创建线索。"));
   }
-  if (chatRender && assets.shadow && assets.svg && (assets.dynamicFonts || assets.largeLiteralBytes)) {
+  if (chatRender && assets.shadow && hasSvgClue && (assets.dynamicFonts || assets.largeLiteralBytes)) {
     perfTags.push("聊天渲染与内嵌资源叠加");
     perfFacts.push("聊天监听脚本同时包含 Shadow DOM、SVG 及大型数据或动态字体，多楼渲染时请检查节点和字体开销。");
     perfScore += 1;

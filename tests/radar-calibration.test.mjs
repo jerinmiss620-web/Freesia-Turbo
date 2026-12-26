@@ -192,3 +192,115 @@ test("paired on-demand viewport helpers do not count as simultaneous persistent 
     bounded.replace("if(rect.top >= bottom) break;", ""),
   ]) assert.equal(analyzeMutationObservers(bad).overallRisk, "high");
 });
+
+test("mutually exclusive local+body fallback observer, bounded startup setInterval, eventSource.on loop, and SVG threshold", async () => {
+  const buildPromptFoldScript = (withBodyFallback) => `
+    (function(){
+      const RESET_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
+      const host = window.parent || window;
+      const doc = host.document;
+      const OWN = 'data-pfg-owned';
+      let dead = false, timer = null, retry = null, list = null, observer = null, ownerObserver = null, observingBody = false, observedRoot = null;
+      function schedule(delay = 80) { clearTimeout(timer); timer = setTimeout(refresh, delay); }
+      function refresh() { attachObserver(); for (let i = 0; i < 10; i++) { String(i).replace(/x/g, ""); } }
+      function findWatchRoot(targetList) {
+        const pm = doc.getElementById('completion_prompt_manager');
+        if (pm?.isConnected && (!targetList || pm.contains(targetList))) return pm;
+        const panel = doc.getElementById('left-nav-panel');
+        if (panel?.isConnected && (!targetList || panel.contains(targetList))) return panel;
+        return null;
+      }
+      function attachObserver() {
+        if (dead || !observer) return;
+        observer.disconnect();
+        observingBody = false;
+        observedRoot = null;
+        const root = findWatchRoot(list?.isConnected ? list : null);
+        if (root) {
+          observer.observe(root, { childList: true, subtree: true });
+          observedRoot = root;
+        }${withBodyFallback ? ` else if (doc.body) {
+          observer.observe(doc.body, { childList: true, subtree: true });
+          observingBody = true;
+        }` : ""}
+      }
+      function bindPresetEvents() {
+        const c = host.SillyTavern?.getContext?.();
+        if (!c?.eventSource?.on || !c?.eventTypes) return;
+        const seen = new Set();
+        for (const key of ['OAI_PRESET_CHANGED_AFTER', 'PRESET_CHANGED']) {
+          const event = c.eventTypes[key];
+          if (event && !seen.has(event)) {
+            seen.add(event);
+            const handler = () => schedule(80);
+            c.eventSource.on(event, handler);
+          }
+        }
+      }
+      observer = new host.MutationObserver(records => {
+        ${withBodyFallback ? "if (observingBody) { if (doc.getElementById('completion_prompt_manager_list')) schedule(); return; }" : ""}
+        for (let i = 0; i < records.length; i++) {
+          const r = records[i], t = r.target;
+          if (t.nodeType === 1 && t.closest?.('[' + OWN + ']')) continue;
+          schedule(); return;
+        }
+      });
+      attachObserver();
+      bindPresetEvents();
+      function destroy() { dead = true; clearInterval(retry); observer?.disconnect(); ownerObserver?.disconnect(); }
+      const frame = window.frameElement;
+      if (frame?.parentNode) {
+        ownerObserver = new host.MutationObserver(() => { if (!frame.isConnected) destroy(); });
+        ownerObserver.observe(frame.parentNode, { childList: true });
+      }
+      let attempts = 0;
+      retry = host.setInterval(() => {
+        if (dead || ++attempts >= 20 || list) { host.clearInterval(retry); retry = null; } else { schedule(0); }
+      }, 500);
+    })();
+  `;
+
+  const withFallback = await scan(buildPromptFoldScript(true));
+  assert.equal(withFallback.performanceRisk.level, "none");
+  assert.equal(withFallback.moCount, 1);
+  assert.equal(withFallback.moPersistentCount, 1);
+  assert.equal(withFallback.selfCleanupGuardCount, 1);
+  assert.equal(withFallback.moAnalysis.overallRisk, "low");
+  assert.equal(withFallback.intervalAnalysis.oneShotWaitCount, 1);
+  assert.equal(withFallback.intervalAnalysis.activeCandidateCount, 0);
+  assert.equal(withFallback.eventSubscriptionCount, 2);
+  assert.ok(withFallback.staticRiskScenes.includes("预设切换"));
+  assert.ok(withFallback.staticRiskScenes.includes("提示词/预设管理面板"));
+  assert.ok(!withFallback.staticRiskScenes.includes("全页 DOM 变化（场景不限定）"));
+  const mdFallback = formatSingleScriptBlackholeMarkdown(withFallback);
+  assert.match(mdFallback, /常驻候选 1.*卸载守卫 1/);
+  assert.match(mdFallback, /含启动期 body 兜底/);
+  assert.match(mdFallback, /启动期有限重试 1 个/);
+  assert.doesNotMatch(mdFallback, /SVG 创建线索/);
+  assert.doesNotMatch(mdFallback, /高负担 MutationObserver/);
+
+  const localOnly = await scan(buildPromptFoldScript(false));
+  assert.equal(localOnly.performanceRisk.level, "none");
+  assert.equal(localOnly.moAnalysis.overallRisk, "none");
+  assert.equal(localOnly.eventSubscriptionCount, 2);
+  assert.ok(!localOnly.staticRiskScenes.includes("全页 DOM 变化（场景不限定）"));
+  const mdLocal = formatSingleScriptBlackholeMarkdown(localOnly);
+  assert.match(mdLocal, /#completion_prompt_manager/);
+  assert.doesNotMatch(mdLocal, /启动期 body 兜底|SVG 创建线索/);
+
+  // Unguarded full-page body+subtree heavy observer must still be HIGH
+  const heavyRoot = await scan(`
+    function heavyWork() { document.querySelectorAll("*").forEach(el => { el.innerHTML = "x"; }); }
+    const mo = new MutationObserver(heavyWork);
+    mo.observe(document.body, { childList: true, subtree: true });
+  `);
+  assert.equal(heavyRoot.performanceRisk.level, "high");
+  assert.ok(heavyRoot.performanceRisk.tags.includes("高负担 MutationObserver"));
+
+  // SVG clue triggers only on dynamic createElementNS, heavy/external features, or >=5 / >=4KB inline SVGs
+  assert.equal(analyzeRenderResources("const icon = '<svg viewBox=\"0 0 24 24\"><path d=\"M0 0\"/></svg>';").svgClue, false);
+  assert.equal(analyzeRenderResources("document.createElementNS('http://www.w3.org/2000/svg', 'svg');").svgClue, true);
+  assert.equal(analyzeRenderResources("const s = '<svg><feGaussianBlur stdDeviation=\"4\"/></svg>';").svgClue, true);
+  assert.equal(analyzeRenderResources("const s = '<svg><image xlink:href=\"https://a.test/x.png\"/></svg>';").svgClue, true);
+  assert.equal(analyzeRenderResources("const s = '" + "<svg><path/></svg>".repeat(5) + "';").svgClue, true);
+});

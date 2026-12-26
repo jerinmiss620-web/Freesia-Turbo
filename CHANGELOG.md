@@ -2,6 +2,14 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.4.84 (2026-12-27)
+
+- **Radar 2.0.8 · 单项脚本静态扫描 4 项精准度校准**（零新增运行期监听或定时器；真正无守卫的全页 `body + subtree` 常驻观察器仍保持 `HIGH` 拦截）：
+  - **互斥 `observe()` 分支去重与启动期 `doc.body` 兜底识别**：同一 `MutationObserver` 先 `disconnect()` 后走 `if (root) observe(...) else if (doc.body) observe(...)` 互斥分支时不再累加为 `常驻候选 2`；当主目标为 `#completion_prompt_manager` / `#left-nav-panel` 等局部容器且回调对 `doc.body` 仅作“探测节点出现并切换回局部容器”时，归类为「局部容器监听（含启动期 body 兜底）」，不再误拉高为 `HIGH · 全页 DOM 变化`；场景同步精准归类为「提示词/预设管理面板」。
+  - **区分「启动期有限重试 `setInterval`」与常驻轮询**：单项报告显式展示 `启动期有限重试 N 个（含上限/就绪自清除，自动停止） · 常驻轮询 M 个`，避免将带计数上限与 `clearInterval` 的初始化重试与后台常驻轮询混淆。
+  - **补全酒馆原生 `eventSource.on` 事件订阅与解构别名识别**：支持 `c.eventSource.on(event, handler)` 配合 `for (const key of ['OAI_PRESET_CHANGED_AFTER', 'PRESET_CHANGED'])`、`c.eventTypes[key]` 与局部 `handler` 变量，并修复事件常量解构正则字面量双反斜杠缺陷，准确计入 `事件订阅` 与「预设操作 / 预设切换」场景。
+  - **收紧 `SVG 创建线索` 触发阈值**：过滤按钮小图标类静态短 `<svg viewBox=...>` 模板字符串，仅在存在 `createElementNS` 动态创建、滤镜/动画/外部引用（`feGaussianBlur`、`animate`、`xlink:href`、`https://`）或内联数量 `≥ 5` / 体积 `≥ 4KB` 时输出 `SVG 创建线索`。
+
 ## v1.4.83 (2026-12-27)
 
 - **Radar 2.0.7 · 正则雷达 3 处边界精修**（运行期正则盾快筛与自动熔断底线不变）：

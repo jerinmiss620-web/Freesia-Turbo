@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/blackhole-radar.js (Blackhole Radar 2.0.7)
+// Freesia Turbo · modules/blackhole-radar.js (Blackhole Radar 2.0.8)
 // 脚本与正则性能黑洞雷达（Blackhole Radar）：
 //   - 纯只读静态扫描 + 源码 SHA-256 已核验记录匹配 + 正则盾运行期熔断记录联动，绝不自动禁用或修改第三方脚本
 //   - 严格区分「性能风险 / 兼容性风险 / 安全及行为风险 / 外部资源依赖」，互不污染性能 HIGH 结论
@@ -43,7 +43,7 @@ export {
   verifyHotPathEvidence,
 };
 
-export const RADAR_VERSION = "2.0.7";
+export const RADAR_VERSION = "2.0.8";
 
 export function summarizeCombination(scripts, regexGroups = null) {
   const observers = { chat: 0, page: 0, total: 0 };
@@ -624,15 +624,23 @@ export function createBlackholeRadar({ regexShield, fetchFn = null } = {}) {
         if (/^(?:APP_READY|APP_INITIALIZED)$/i.test(event)) scenes.add("酒馆启动");
         if (/^(?:CHAT_CHANGED|CHAT_LOADED|chat_id_changed)$/i.test(event)) scenes.add("切换聊天");
         if (/^(?:GENERATION_.*|STREAM_TOKEN_RECEIVED|MESSAGE_.*|CHARACTER_MESSAGE_RENDERED|USER_MESSAGE_RENDERED)$/i.test(event)) scenes.add("消息与生成");
-        if (/PRESET|PROMPT_MANAGER/i.test(event)) scenes.add("预设操作");
+        if (/PRESET|PROMPT_MANAGER/i.test(event)) {
+          scenes.add("预设操作");
+          if (/PRESET_CHANGED/i.test(event)) scenes.add("预设切换");
+        }
       }
       if (sub.hasVisibilityGate) scenes.add("面板可见时");
     }
     for (const observer of moAnalysis.instances || []) {
-      if (!observer.observed || observer.riskLevel === "none") continue;
+      if (!observer.observed || observer.lifecycle === "self_cleanup_guard") continue;
       if (observer.scope === "chat_container") scenes.add("聊天 DOM 变化");
-      if (observer.scope === "management_panel") scenes.add("管理面板操作");
-      if (observer.isRoot && observer.hasSubtree) scenes.add("全页 DOM 变化（场景不限定）");
+      if (observer.scope === "management_panel") {
+        const hints = Array.isArray(observer.containerHints) ? observer.containerHints.join(" ") : "";
+        scenes.add(/completion_prompt_manager|left-nav-panel|prompt/i.test(hints) ? "提示词/预设管理面板" : "管理面板操作");
+      }
+      if (observer.isRoot && observer.hasSubtree && !observer.hasStartupBodyFallback) {
+        scenes.add("全页 DOM 变化（场景不限定）");
+      }
     }
     if (intervalAnalysis.persistentShortCount > 0) scenes.add("常驻定时器（包括静置）");
     if (rafAnalysis.loopCount > 0 && (rafAnalysis.highImpactCount > 0 || rafAnalysis.unconditionalWakeCount > 0)) {
