@@ -11,6 +11,7 @@ import {
   computeEnvBenchmarkScore,
   createEnvBenchmark,
   formatEnvBenchmarkMarkdown,
+  hasActiveChatContext,
 } from "../modules/env-benchmark.js";
 
 test("classifyCssEffectValue and isHeavyBoxShadowValue exclude disabled and zero-effect neutral values", () => {
@@ -254,13 +255,14 @@ test("createEnvBenchmark executes full 4-stage pipeline, supports skipStep, and 
     },
   };
   const ctx = {
-    characterId: 0,
-    chat: [{}],
+    characterId: null,
+    chat: [],
     characters: { 0: { name: "环境测试卡", data: {} } },
     eventSource,
     event_types: { CHAT_CHANGED: "chat_id_changed" },
   };
 
+  assert.equal(hasActiveChatContext(ctx), false);
   const idleHeatProbe = createIdleHeatProbe({ win, context: () => ctx });
   const bench = createEnvBenchmark({
     win,
@@ -270,11 +272,25 @@ test("createEnvBenchmark executes full 4-stage pipeline, supports skipStep, and 
     switchTimeoutSec: 5,
   });
 
+  // Should refuse to start on Welcome Screen when requireInChat=true
+  const blocked = await bench.start({ includeSwitch: true, requireInChat: true });
+  assert.equal(blocked?.blockedReason, "not_in_chat");
+
+  // Enter an active chat
+  ctx.characterId = 0;
+  ctx.chat = [{}];
+  assert.equal(hasActiveChatContext(ctx), true);
+
   const p = bench.start({ includeSwitch: true });
   // Advance idle step immediately
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(bench.getState().stage, "idle");
   bench.skipStep();
+
+  // Gate 1: await_scroll -> confirmStep() enters scroll
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "await_scroll");
+  assert.equal(bench.confirmStep(), true);
 
   // In scroll step, pump rAF frames & trigger scroll events, then skip early
   await new Promise((r) => setTimeout(r, 20));
@@ -288,17 +304,31 @@ test("createEnvBenchmark executes full 4-stage pipeline, supports skipStep, and 
   for (const fn of scrollListeners.get("scroll") || []) fn();
   bench.skipStep();
 
-  // In switch step, emit CHAT_CHANGED
+  // Gate 2: await_switch -> confirmStep() enters switch
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "await_switch");
+  assert.equal(bench.confirmStep(), true);
+
+  // In switch step: intermediate return to Welcome Screen should NOT end measurement early
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(bench.getState().stage, "switch");
-  eventSource.emit("chat_id_changed");
+  ctx.characterId = undefined;
+  ctx.chat = [];
+  eventSource.emit("chat_id_changed", "");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "switch");
+
+  // Entering target chat finishes measurement
+  ctx.characterId = 0;
+  ctx.chat = [{}];
+  eventSource.emit("chat_id_changed", "next_chat.jsonl");
 
   const rep = await p;
   assert.ok(rep);
   assert.equal(rep.scrollResult.status, "ok");
   assert.equal(rep.switchResult.status, "ok");
   assert.ok(rep.score.totalScore >= 90);
-  const md = formatEnvBenchmarkMarkdown(rep, { version: "1.4.69" });
+  const md = formatEnvBenchmarkMarkdown(rep, { version: "1.4.70" });
   assert.match(md, /Freesia Turbo 运行环境流畅度跑分报告/);
   assert.match(md, /三桶视觉负载对照/);
 
@@ -307,6 +337,7 @@ test("createEnvBenchmark executes full 4-stage pipeline, supports skipStep, and 
   await new Promise((r) => setTimeout(r, 20));
   bench.skipStep();
   await new Promise((r) => setTimeout(r, 20));
+  assert.equal(bench.getState().stage, "await_scroll");
   bench.skipStep();
   const rep2 = await p2;
   assert.equal(rep2.previousScore, rep.score.totalScore);

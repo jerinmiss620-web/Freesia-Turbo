@@ -11,6 +11,15 @@ import { renderSettings } from "./tt-profile.js";
 
 export const ENV_BENCH_STORAGE_KEY = "freesia-turbo-01-env-benchmark-last";
 
+export function hasActiveChatContext(ctx) {
+  if (!ctx) return false;
+  const cid = tryCall(() => ctx.getCurrentChatId?.(), null) ?? ctx.chatId;
+  if (cid !== undefined && cid !== null && String(cid).trim() !== "") return true;
+  if (ctx.characterId !== undefined && ctx.characterId !== null) return true;
+  if (ctx.groupId !== undefined && ctx.groupId !== null) return true;
+  return Array.isArray(ctx.chat) && ctx.chat.length > 0;
+}
+
 function tryCall(fn, fallback = null) {
   try {
     return fn();
@@ -523,6 +532,7 @@ export function createEnvBenchmark({
   let runToken = 0;
   let lastReport = loadSavedReport();
   let previousReport = null;
+  let activeConfirmFn = null;
   let activeSkipFn = null;
   let activeStopFn = null;
   const listeners = new Set();
@@ -545,6 +555,32 @@ export function createEnvBenchmark({
   function emit() {
     const snap = getState();
     for (const fn of listeners) tryCall(() => fn(snap));
+  }
+
+  function awaitUserGate(token, gateStage, title, hint) {
+    return new Promise((resolve) => {
+      if (token !== runToken || !running) {
+        resolve("abort");
+        return;
+      }
+      stage = gateStage;
+      stageTitle = title;
+      hintText = hint;
+      elapsedSec = 0;
+      stageDurationSec = 0;
+      let settled = false;
+      const done = (choice) => {
+        if (settled) return;
+        settled = true;
+        activeConfirmFn = null;
+        activeSkipFn = null;
+        resolve(choice);
+      };
+      activeConfirmFn = () => done("go");
+      activeSkipFn = () => done("skip");
+      activeStopFn = () => done("abort");
+      emit();
+    });
   }
 
   function measureScrollPhase(token) {
@@ -660,8 +696,8 @@ export function createEnvBenchmark({
       const chatChangedEv = et.CHAT_CHANGED || "chat_id_changed";
 
       stage = "switch";
-      stageTitle = `切聊/开面板瞬时响应 (${switchTimeoutSec}s 内)`;
-      hintText = "请切一次聊天或点开角色卡/预设面板（可点跳过）";
+      stageTitle = `切聊响应测试 (${switchTimeoutSec}s 内)`;
+      hintText = "请点击目标角色或聊天记录完成切换";
       elapsedSec = 0;
       stageDurationSec = switchTimeoutSec;
       emit();
@@ -678,7 +714,6 @@ export function createEnvBenchmark({
       let timeoutTimer = null;
       let tickTimer = null;
       let offEv = null;
-      let mo = null;
 
       const step = (ts) => {
         if (settled || token !== runToken) return;
@@ -711,28 +746,24 @@ export function createEnvBenchmark({
       doc?.addEventListener?.("pointerdown", onHostClick, true);
 
       if (es?.on) {
-        const handler = () => completeAction("chat");
+        const handler = (evChatId) => {
+          const liveCtx = tryCall(() => (typeof context === "function" ? context() : null), null) || ctx;
+          const isRealChat =
+            (evChatId !== undefined && evChatId !== null && String(evChatId).trim() !== "") ||
+            hasActiveChatContext(liveCtx);
+          if (!isRealChat) {
+            // Returning to welcome screen before picking the next chat: keep waiting for the target chat!
+            actionStartAt = null;
+            return;
+          }
+          completeAction("chat");
+        };
         const unsub = es.on(chatChangedEv, handler);
         offEv = () => {
           if (typeof unsub === "function") unsub();
           else if (es.removeListener) es.removeListener(chatChangedEv, handler);
           else es.off?.(chatChangedEv, handler);
         };
-      }
-
-      if (typeof win?.MutationObserver === "function" && doc?.body) {
-        mo = new win.MutationObserver((recs) => {
-          if (actionStartAt === null) return;
-          for (const r of recs) {
-            const t = r.target;
-            if (!t || t.nodeType !== 1) continue;
-            if (tryCall(() => t.closest?.("#rm_print_characters_block, #world_popup, #top-settings-holder .drawer-content, #bg_menu_content"), null)) {
-              completeAction("panel");
-              break;
-            }
-          }
-        });
-        tryCall(() => mo.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] }));
       }
 
       const finish = (status, durationMs = 0, kind = "chat") => {
@@ -744,7 +775,6 @@ export function createEnvBenchmark({
         if (rafId && typeof win?.cancelAnimationFrame === "function") tryCall(() => win.cancelAnimationFrame(rafId));
         doc?.removeEventListener?.("pointerdown", onHostClick, true);
         tryCall(() => offEv?.());
-        tryCall(() => mo?.disconnect?.());
         const perf = perfMon.snapshot();
         perfMon.disconnect();
         activeSkipFn = null;
@@ -763,8 +793,15 @@ export function createEnvBenchmark({
     });
   }
 
-  async function start({ includeSwitch = true } = {}) {
+  async function start({ includeSwitch = true, requireInChat = true } = {}) {
     if (running) return null;
+    const preCtx = tryCall(() => (typeof context === "function" ? context() : null), null);
+    if (requireInChat && !hasActiveChatContext(preCtx)) {
+      return {
+        blockedReason: "not_in_chat",
+        message: "请先打开一个角色聊天页面，再点击「开始流畅跑分」（首页没有聊天楼层可测）。",
+      };
+    }
     if (idleHeatProbe?.getState?.()?.running) idleHeatProbe.stop();
 
     running = true;
@@ -774,7 +811,7 @@ export function createEnvBenchmark({
     try {
       stage = "static";
       stageTitle = "静态底座与三桶审计";
-      hintText = "正在扫描角色卡与酒馆外层主题";
+      hintText = "正在扫描当前聊天角色卡与外层主题";
       elapsedSec = 0;
       stageDurationSec = 1;
       emit();
@@ -786,8 +823,8 @@ export function createEnvBenchmark({
       });
 
       stage = "idle";
-      stageTitle = "静置底噪基线 (5s)";
-      hintText = "请勿触碰屏幕，采样静置底噪 5s";
+      stageTitle = "1/3 静置底噪 (5s)";
+      hintText = "请松手保持静置 5 秒";
       elapsedSec = 0;
       stageDurationSec = 5;
       emit();
@@ -807,11 +844,33 @@ export function createEnvBenchmark({
       }
       if (token !== runToken || !running) return null;
 
-      const scrollResult = await measureScrollPhase(token);
-      if (token !== runToken || !running || scrollResult.status === "aborted") return null;
+      let scrollResult = { status: "skipped" };
+      const scrollGate = await awaitUserGate(
+        token,
+        "await_scroll",
+        "1/3 静置已完成",
+        "手指准备好在聊天区上下滑动时，点「开始滚动」"
+      );
+      if (scrollGate === "abort" || token !== runToken || !running) return null;
+      if (scrollGate === "go") {
+        scrollResult = await measureScrollPhase(token);
+        if (token !== runToken || !running || scrollResult.status === "aborted") return null;
+      }
 
-      const switchResult = includeSwitch ? await measureSwitchPhase(token) : { status: "skipped" };
-      if (token !== runToken || !running || switchResult.status === "aborted") return null;
+      let switchResult = { status: "skipped" };
+      if (includeSwitch) {
+        const switchGate = await awaitUserGate(
+          token,
+          "await_switch",
+          "2/3 滚动已完成",
+          "先打开聊天管理或角色列表找到下一张卡，点前按「测切聊」"
+        );
+        if (switchGate === "abort" || token !== runToken || !running) return null;
+        if (switchGate === "go") {
+          switchResult = await measureSwitchPhase(token);
+          if (token !== runToken || !running || switchResult.status === "aborted") return null;
+        }
+      }
 
       const score = computeEnvBenchmarkScore({ staticAudit, idleReport, scrollResult, switchResult });
       const report = {
@@ -832,11 +891,18 @@ export function createEnvBenchmark({
         stage = "done";
         stageTitle = "";
         hintText = "";
+        activeConfirmFn = null;
         activeSkipFn = null;
         activeStopFn = null;
         emit();
       }
     }
+  }
+
+  function confirmStep() {
+    if (!running || typeof activeConfirmFn !== "function") return false;
+    activeConfirmFn();
+    return true;
   }
 
   function skipStep() {
@@ -850,6 +916,7 @@ export function createEnvBenchmark({
     running = false;
     runToken++;
     tryCall(() => activeStopFn?.());
+    activeConfirmFn = null;
     activeSkipFn = null;
     activeStopFn = null;
     stage = "stopped";
@@ -884,6 +951,7 @@ export function createEnvBenchmark({
 
   return {
     start,
+    confirmStep,
     skipStep,
     stop,
     getState,
