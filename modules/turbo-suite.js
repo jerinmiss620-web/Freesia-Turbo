@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.77)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.78)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -233,7 +233,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.77";
+  const VERSION = "1.4.78";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -13785,8 +13785,9 @@ button.lt-btn.danger {
     if (rxHtmlRisks.length > 0) {
       lines.push(`## 🧨 重型前端渲染与回溯风险正则 (${rxHtmlRisks.length} 条 · 全局/预设/当前角色卡)`);
       for (const rx of rxHtmlRisks) {
+        const cleanReasons = (rx.reasons || []).map((s) => String(s || "").trim().replace(/[。；;]+$/, "")).filter(Boolean);
         lines.push(
-          `- **[${String(rx.riskLevel || "medium").toUpperCase()}] ${rx.scope} → ${rx.name}**（${(rx.replaceLength / 1024).toFixed(1)}KB${rx.runOnEdit ? " · runOnEdit" : ""}）| 特征：${(rx.tags || []).join("、")}${rx.reasons?.length ? ` | 说明：${rx.reasons.join("；")}` : ""}`
+          `- **[${String(rx.riskLevel || "medium").toUpperCase()}] ${rx.scope} → ${rx.name}**（${(rx.replaceLength / 1024).toFixed(1)}KB${rx.runOnEdit ? " · runOnEdit" : ""}）| 特征：${(rx.tags || []).join("、")}${cleanReasons.length ? ` | 说明：${cleanReasons.join("；")}` : ""}`
         );
       }
       lines.push("");
@@ -14043,8 +14044,10 @@ button.lt-btn.danger {
     }
     const rxHtmlRisks = showFullRadar && Array.isArray(rep?.regexHtmlRisks) ? rep.regexHtmlRisks : [];
     if (rxHtmlRisks.length > 0) {
-      const renderRxRiskRow = (rx) =>
-        `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-top:4px;"><span>• ${rx.riskLevel === "high" ? "🔴" : "🟡"} <b>${esc(rx.scope)} → ${esc(rx.name)}</b>（${(rx.replaceLength / 1024).toFixed(1)}KB）<br><span style="opacity:.84;">${esc((rx.tags || []).join(" · "))}${rx.reasons?.length ? " — " + esc(rx.reasons[0]) : ""}</span></span>${makeBhCopyBtn(formatSingleRegexBlackholeMarkdown(rx, bhMeta))}</div>`;
+      const renderRxRiskRow = (rx) => {
+        const riskIcon = rx.riskLevel === "high" ? "🔴" : rx.riskLevel === "info" ? "ℹ️" : "🟡";
+        return `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-top:4px;"><span>• ${riskIcon} <b>${esc(rx.scope)} → ${esc(rx.name)}</b>（${(rx.replaceLength / 1024).toFixed(1)}KB）<br><span style="opacity:.84;">${esc((rx.tags || []).join(" · "))}${rx.reasons?.length ? " — " + esc(rx.reasons[0]) : ""}</span></span>${makeBhCopyBtn(formatSingleRegexBlackholeMarkdown(rx, bhMeta))}</div>`;
+      };
       const extraRxHtml = rxHtmlRisks.length > 6
         ? `<details style="margin-top:5px;"><summary style="cursor:pointer;opacity:.88;">展开其余 ${rxHtmlRisks.length - 6} 条正则检测报告</summary>${rxHtmlRisks.slice(6).map(renderRxRiskRow).join("")}</details>`
         : "";

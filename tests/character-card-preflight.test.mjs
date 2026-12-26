@@ -466,3 +466,142 @@ test("preflight modal clamps cleanly to visualViewport bounds and uses safe flex
   assert.equal(vvListeners.size, 0);
 });
 
+test("preflight separates long literal-anchored regex from high-backtracking ReDoS cues", () => {
+  const prefix =
+    `^\\s*<status_panel>[ \\t]*\\r?\\n+` +
+    `时间[：:][ \\t]*([^\\r\\n]+)\\r?\\n+` +
+    `地点[：:][ \\t]*([^\\r\\n]+)\\r?\\n+` +
+    `状态[：:][ \\t]*([\\s\\S]*?)\\r?\\n+` +
+    `心情[：:][ \\t]*([^\\r\\n]+)\\r?\\n+` +
+    `天气[：:][ \\t]*([^\\r\\n]+)\\r?\\n+` +
+    `服装[：:][ \\t]*([^\\r\\n]+)\\r?\\n+` +
+    `日程[：:][ \\t]*([\\s\\S]*?)\\r?\\n+` +
+    `备忘_`;
+  const suffix = `[：:][ \\t]*([^\\r\\n]+)\\r?\\n+结语[：:][ \\t]*([^\\r\\n]+)<\\/status_panel>\\s*$`;
+  const safe550 = prefix + "A".repeat(550 - prefix.length - suffix.length) + suffix;
+  assert.equal(safe550.length, 550);
+  assert.equal(detectRegexPatternReDoS(safe550), null);
+
+  const safeRisk = inspectRegexEntryRisk({
+    scriptName: "花语境 · 状态栏1",
+    disabled: false,
+    promptOnly: false,
+    findRegex: safe550,
+    replaceString: "<div class='card'>$1</div>",
+  }, "当前角色卡", 0);
+  assert.equal(safeRisk.riskLevel, "info");
+  assert.equal(safeRisk.redos, null);
+  assert.ok(safeRisk.tags.includes("长正则表达式(550字符)"));
+  assert.ok(!safeRisk.tags.includes("正则高回溯线索"));
+
+  const overlappingOld =
+    `<status>\\s*时间[：:]([^\\r\\n]+)\\s*地点[：:]([^\\r\\n]+)\\s*人物[：:]([^\\r\\n]+)\\s*<\\/status>`;
+  assert.ok(detectRegexPatternReDoS(overlappingOld));
+  const oldRisk = inspectRegexEntryRisk({
+    scriptName: "花语境 · 状态栏2",
+    disabled: false,
+    promptOnly: false,
+    findRegex: overlappingOld,
+    replaceString: "<div>$1</div>",
+  }, "当前角色卡", 1);
+  assert.equal(oldRisk.riskLevel, "medium");
+  assert.ok(oldRisk.tags.includes("正则高回溯线索"));
+
+  const multiLazy = `<a>([\\s\\S]*?)<b>([\\s\\S]*?)<c>([\\s\\S]*?)<\\/c>`;
+  assert.ok(detectRegexPatternReDoS(multiLazy));
+
+  const wrappedLazy = `<a>\\s*([\\s\\S]*?)\\s*<\\/a>`;
+  assert.ok(detectRegexPatternReDoS(wrappedLazy));
+});
+
+test("preflight tightens host audio escape advice, adds 0-floor iframe note, and avoids 。； punctuation", () => {
+  const nonAudioOpeningHtml = [
+    "```html",
+    "<!DOCTYPE html>",
+    "<html><body><div class=\"opening-guide\">",
+    `<script>`,
+    `const st = window.parent.getComputedStyle(window.parent.document.documentElement);`,
+    `const box = window.parent.document.getElementById('send_textarea');`,
+    `const btn = document.createElement('button');`,
+    `if (box) box.value = st.getPropertyValue('--SmartThemeBodyColor') || 'hi';`,
+    `<\/script>`,
+    "</div></body></html>",
+    "```",
+  ].join("\n").padEnd(16000, " ");
+
+  const nonAudioContext = {
+    name2: "花语境",
+    chat: new Array(20).fill({ mes: "msg" }),
+    characterId: 0,
+    characters: [{
+      name: "花语境",
+      data: {
+        extensions: {
+          regex_scripts: [{
+            scriptName: "花语境 · 开场引导",
+            disabled: false,
+            promptOnly: false,
+            markdownOnly: true,
+            minDepth: 0,
+            maxDepth: null,
+            findRegex: "<opening>([\\s\\S]*?)<\\/opening>",
+            replaceString: nonAudioOpeningHtml,
+          }],
+        },
+      },
+    }],
+  };
+
+  const nonAudioBundle = inspectCharacterCardBundle(nonAudioContext);
+  const openingItem = nonAudioBundle.items.find((it) => it.title.includes("花语境 · 开场引导"));
+  assert.ok(openingItem);
+  assert.ok(!openingItem.detail.includes("音乐播放器"));
+  assert.ok(!openingItem.detail.includes("。；"));
+  assert.ok(openingItem.detail.includes("宿主页"));
+  assert.ok(openingItem.detail.includes("若查找词仅匹配 0 楼开场白，实际通常只渲染 1 个 iframe，请结合「测下一次生成」或实际楼层数确认"));
+  assert.ok(!nonAudioBundle.recommendations.some((r) => r.includes("禁止角色卡音乐加载与发声")));
+
+  const audioHostHtml = [
+    "```html",
+    "<!DOCTYPE html>",
+    "<div class=\"player\">",
+    `  <script>`,
+    `    const hostDoc = window.parent.document;`,
+    `    const audio = new Audio("https://example.com/bgm.mp3");`,
+    `    hostDoc.body.appendChild(document.createElement("div"));`,
+    `    audio.play();`,
+    `  <\/script>`,
+    `  <audio src="https://example.com/bgm.mp3"></audio>`,
+    "</div>",
+    "```",
+  ].join("\n").padEnd(16000, " ");
+
+  const audioBundle = inspectCharacterCardBundle({
+    ...nonAudioContext,
+    characters: [{
+      name: "花语境",
+      data: {
+        extensions: {
+          regex_scripts: [{
+            scriptName: "音乐宿主注入",
+            disabled: false,
+            promptOnly: false,
+            markdownOnly: true,
+            minDepth: 0,
+            maxDepth: null,
+            findRegex: "<bgm>([\\s\\S]*?)<\\/bgm>",
+            replaceString: audioHostHtml,
+          }],
+        },
+      },
+    }],
+  });
+  const audioItem = audioBundle.items.find((it) => it.title.includes("音乐宿主注入"));
+  assert.ok(audioItem);
+  assert.ok(audioItem.detail.includes("音频/播放器"));
+  assert.ok(audioItem.detail.includes("禁止角色卡音乐加载与发声"));
+  assert.ok(!audioItem.detail.includes("。；"));
+  assert.ok(audioBundle.recommendations.some((r) => r.includes("禁止角色卡音乐加载与发声")));
+});
+
+

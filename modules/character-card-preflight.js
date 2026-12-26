@@ -29,8 +29,54 @@ function getSTContext(win) {
   }
 }
 
+const EXPLICIT_AUDIO_RE =
+  /<audio\b|\bnew\s+Audio(?:\s*\(|\b)|\b(?:AudioContext|webkitAudioContext)\b|createElement\s*\(\s*['"]audio['"]\s*\)|\.(?:mp3|wav|ogg|flac|m4a|aac|opus)(?:[?#"'`\s)]|$)|\.play\s*\(/i;
+
+function unwrapRegexSource(findStr) {
+  const raw = String(findStr || "");
+  const m = raw.match(/^\/([\s\S]*)\/([a-z]*)$/);
+  return m ? m[1] : raw;
+}
+
+function detectOverlappingWideWhitespaceHazard(source) {
+  const s = String(source || "");
+  if (!s) return null;
+  if (/\\s[*+]\??(?:\((?:\?:)?)?(?:\[\\s\\S\]|\[\\S\\s\]|\.)[*+]\??\)?\\s[*+]\??/.test(s)) {
+    return {
+      kind: "adjacent_wildcards",
+      reason: "空白通配 \\s* 与全字符通配相邻重叠，流式或长文本易产生高回溯",
+      reasons: ["相邻可重叠通配(\\s*与通配符)"],
+    };
+  }
+  const wideWsHits = (
+    s.match(/(?:\((?:\?:)?)?\[\^[^\]]*(?:\\r\\n|\\n\\r|\\n)[^\]]*\][*+]\??\)?\\s[*+]\??/g) || []
+  ).length;
+  if (wideWsHits >= 2) {
+    return {
+      kind: "adjacent_wildcards",
+      reason: `存在 ${wideWsHits} 处宽行类 [^\\r\\n]+ 与 \\s* 相邻可重叠匹配，跨行或长文本时易产生高回溯`,
+      reasons: [`相邻可重叠宽字符集(${wideWsHits}处)`],
+    };
+  }
+  return null;
+}
+
+function joinReasons(list, sep = "；") {
+  if (!Array.isArray(list)) return "";
+  return list
+    .map((item) => String(item || "").trim().replace(/[。；;]+$/u, ""))
+    .filter(Boolean)
+    .join(sep);
+}
+
 export function detectRegexPatternReDoS(findStr) {
-  return analyzeRegexPatternReDoS(findStr);
+  const raw = String(findStr || "");
+  if (!raw) return null;
+  const base = analyzeRegexPatternReDoS(raw);
+  if (base && base.kind !== "oversized") {
+    return base;
+  }
+  return detectOverlappingWideWhitespaceHazard(unwrapRegexSource(raw));
 }
 
 export function extractInlineScriptsText(html) {
@@ -85,12 +131,15 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
   const scriptBody = extractInlineScriptsText(repStr);
   const hasScript = /<script\b/i.test(repStr);
   const hasCanvas = /<canvas\b/i.test(repStr);
-  const hasAudioObj = /\b(?:new\s+Audio|AudioContext|webkitAudioContext)\b/i.test(scriptBody);
-  const hasHostEscape = Boolean(
-    scriptBody &&
-    /\b(?:parent|top)\s*\.\s*document\b/i.test(scriptBody) &&
-    /(?:createElement\s*\(|appendChild\s*\(|Audio\b|__[\w$]+)/i.test(scriptBody)
+  const hasExplicitAudio = EXPLICIT_AUDIO_RE.test(repStr) || EXPLICIT_AUDIO_RE.test(scriptBody);
+  const hasAudioObj = /\b(?:new\s+Audio|AudioContext|webkitAudioContext)\b/i.test(scriptBody) || hasExplicitAudio;
+  const hasHostDocAccess = Boolean(scriptBody && /\b(?:parent|top)\s*\.\s*document\b/i.test(scriptBody));
+  const hasHostDomWrite = Boolean(
+    hasHostDocAccess &&
+    /(?:(?:parent|top)(?:\s*\.\s*document)?\s*\.\s*(?:createElement|body\s*\.\s*appendChild|head\s*\.\s*appendChild|getElementById|querySelector(?:All)?)\s*\(|appendChild\s*\(|insertBefore\s*\(|Audio\b|__[\w$]+)/i.test(scriptBody)
   );
+  const hasHostEscape = hasHostDomWrite;
+  const hasHostAudioEscape = Boolean(hasHostEscape && hasExplicitAudio);
   const hasNetworkAutoFetch =
     /\bfetch\s*\(/i.test(scriptBody) &&
     /(?:addEventListener\s*\(\s*['"]load['"]|DOMContentLoaded|\bsetTimeout\s*\()/i.test(scriptBody);
@@ -133,9 +182,12 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
     }
     if (hasAudioObj || /<audio\b|createElement\s*\(\s*['"]audio['"]/i.test(repStr)) renderLoads.push("音频");
     tags.push(openingMarker ? "开场白标记 HTML" : "多楼 HTML / iframe 风险");
-    reasons.push((openingMarker ? "匹配开场白标记，未限定楼号。" : "显示深度不限或较大。") +
-      "多楼命中时，渲染器可能重复创建 iframe，实际数量取决于挂载楼层和渲染设置。" +
-      (renderLoads.length ? "叠加" + renderLoads.join("、") + "，请留意内存与绘制负担。" : ""));
+    reasons.push(
+      (openingMarker
+        ? "匹配开场白标记，未限定楼号。多楼命中时，渲染器可能重复创建 iframe，实际数量取决于挂载楼层和渲染设置"
+        : "显示深度不限或较大。多楼命中时，渲染器可能重复创建 iframe，实际数量取决于挂载楼层和渲染设置；若查找词仅匹配 0 楼开场白，实际通常只渲染 1 个 iframe，请结合「测下一次生成」或实际楼层数确认") +
+      (renderLoads.length ? "。叠加" + renderLoads.join("、") + "，请留意内存与绘制负担" : "")
+    );
     if (!openingMarker) score = renderLoads.length ? 4 : 2;
   }
 
@@ -180,21 +232,33 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
   if (hasHostEscape) {
     score += 2;
     tags.push("宿主页逃逸注入线索");
-    reasons.push("内嵌脚本尝试通过 parent/top 访问宿主页 document 注入节点或音频，切楼后仍可能残留，可开启「禁止角色卡音乐」拦截");
+    if (hasHostAudioEscape) {
+      reasons.push("内嵌脚本尝试通过 parent/top 访问宿主页 document 且含音频/播放器特征，切楼后仍可能残留发声，可开启「禁止角色卡音乐加载与发声」拦截");
+    } else {
+      reasons.push("内嵌脚本通过 parent/top 访问宿主页 document 操作宿主节点（如同步主题变量或读写输入框），未检测到音频播放器代码");
+    }
   }
   if (hasAudioObj || hasNetworkAutoFetch) {
     score += 1;
-    tags.push("音频或请求代码");
-    reasons.push("含网络请求或音频相关代码，是否执行需实测");
+    tags.push(hasAudioObj && hasNetworkAutoFetch ? "音频或请求代码" : hasAudioObj ? "音频代码" : "网络请求代码");
+    reasons.push(
+      hasAudioObj
+        ? "含音频相关代码，是否自动播放需实测"
+        : "含自动网络请求代码，是否执行需实测"
+    );
   }
   if (fonts.hasExternalFont) {
     tags.push(`外链字体(${fonts.cdnUrls.length})`);
     reasons.push("引入外部 CDN 字体资源");
   }
+  const sourceLen = unwrapRegexSource(findStr).length;
   if (redos) {
     score += runOnEdit ? 2 : 1;
     tags.push("正则高回溯线索");
     reasons.push(redos.reason);
+  } else if (sourceLen > 420) {
+    tags.push(`长正则表达式(${sourceLen}字符)`);
+    reasons.push(`查找表达式较长（${sourceLen} 字符），未见嵌套量词或高回溯重叠特征，仅作常规信息提示`);
   }
 
   let riskLevel = "none";
@@ -207,6 +271,8 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
     (hasScript && repStr.length >= 15000)
   ) {
     riskLevel = "medium";
+  } else if (sourceLen > 420) {
+    riskLevel = "info";
   }
 
   const heavyHtml =
@@ -226,6 +292,7 @@ export function inspectRegexEntryRisk(entry, scopeLabel = "角色卡自带", ind
           broadHtml, openingMarker, renderLoads,
           hasVhLoopRisk,
           hasHostEscape,
+          hasHostAudioEscape,
         }
       : null;
 
@@ -404,7 +471,7 @@ function* cardScan(ctx, { resolvedRemoteMap = null, managed = false, tt = false,
       level: r.riskLevel,
       title: `正则「${r.name}」· 替换模板 ${r.replaceLength} 字符`,
       tags: r.tags,
-      detail: r.reasons.join("；") || "含有重型前端渲染或回溯线索",
+      detail: joinReasons(r.reasons) || "含有重型前端渲染或回溯线索",
     });
   }
 
@@ -419,7 +486,7 @@ function* cardScan(ctx, { resolvedRemoteMap = null, managed = false, tt = false,
       detail:
         s.isRemoteLoader && s.resolvedChars === s.chars
           ? `通过外链加载远程代码：${s.remoteUrls.join("、")}${s.hasCacheBusterQuery ? "（含按小时/时间戳破缓存参数，每次都会重新拉取）" : ""}，可能包含全聊扫楼或重型 UI`
-          : s.facts.slice(0, 2).join("；") || "存在常驻监听或性能线索",
+          : joinReasons(s.facts.slice(0, 2)) || "存在常驻监听或性能线索",
     });
   }
 
@@ -452,7 +519,7 @@ function* cardScan(ctx, { resolvedRemoteMap = null, managed = false, tt = false,
   if (regexRisks.some((r) => r.heavyHtml?.hasVhLoopRisk)) {
     recommendations.push("检测到 100vh 与外层边距组合，移动端易出现消息框无限向下拉长与发烫，建议开启加速侠「📐 阻止卡片无限撑高」。");
   }
-  if (regexRisks.some((r) => r.heavyHtml?.hasHostEscape)) {
+  if (regexRisks.some((r) => r.heavyHtml?.hasHostAudioEscape)) {
     recommendations.push("检测到脚本尝试通过 parent/top 向宿主页注入音乐播放器，建议开启加速侠「🔇 禁止角色卡音乐加载与发声」。");
   }
   if (scriptRisks.some((s) => s.isRemoteLoader && s.resolvedChars === s.chars)) {
@@ -628,8 +695,8 @@ export function createCharacterPreflightController({
           </div>
           <div style="display:flex;flex-direction:column;gap:6px;">
             ${report.items.map((it) => `
-              <div style="padding:7px 9px;border-radius:9px;background:rgba(127,127,127,.12);border-left:3px solid ${it.level === "high" ? "#ef4444" : "#f59e0b"};">
-                <div style="font-weight:700;font-size:12.5px;">${it.level === "high" ? "🔴" : "🟡"} ${escHtml(it.title)}</div>
+              <div style="padding:7px 9px;border-radius:9px;background:rgba(127,127,127,.12);border-left:3px solid ${it.level === "high" ? "#ef4444" : it.level === "info" ? "#64748b" : "#f59e0b"};">
+                <div style="font-weight:700;font-size:12.5px;">${it.level === "high" ? "🔴" : it.level === "info" ? "ℹ️" : "🟡"} ${escHtml(it.title)}</div>
                 ${it.tags.length ? `<div style="font-size:11.5px;opacity:.85;margin-top:2px;">源码线索 · ${escHtml(it.tags.join(" · "))}</div>` : ""}
                 <div style="font-size:12px;opacity:.88;margin-top:2px;">${escHtml(it.detail)}</div>
               </div>
