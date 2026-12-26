@@ -8,9 +8,34 @@ self.onmessage = function (ev) {
   try {
     const re = new RegExp(source, flags);
     if (!collectSpans) {
-      re.lastIndex = 0;
-      const m = re.exec(input);
-      self.postMessage({ id, ok: true, matched: Boolean(m), ms: performance.now() - t0 });
+      // Benchmark the actual global scan (including failed suffix searches),
+      // not just the first match. No spans/captures are transferred. Repeated
+      // timings reduce timer/JIT noise, within the unchanged Worker deadline.
+      const times = [];
+      let matched = false, truncated = false;
+      for (let round = 0; round < 3; round++) {
+        const start = performance.now();
+        re.lastIndex = 0;
+        let count = 0;
+        while (count < 5000) {
+          const m = re.exec(input);
+          if (!m) break;
+          matched = true;
+          count++;
+          if (!re.global) break;
+          if (m[0].length === 0) {
+            if (re.lastIndex >= input.length) break;
+            const cp = input.codePointAt(re.lastIndex);
+            re.lastIndex += (re.unicode || re.unicodeSets) && cp > 0xffff ? 2 : 1;
+          }
+        }
+        if (count >= 5000) truncated = true;
+        const elapsed = performance.now() - start;
+        times.push(elapsed);
+        if (elapsed >= 40 || truncated) break;
+      }
+      const sorted = times.slice().sort((a,b) => a-b);
+      self.postMessage({ id, ok: true, matched, truncated, ms: sorted[Math.floor(sorted.length / 2)] });
       return;
     }
     const spans = [];

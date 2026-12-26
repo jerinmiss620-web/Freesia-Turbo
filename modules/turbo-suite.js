@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.78)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.79)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -65,7 +65,7 @@ export function formatSingleTrippedRegexMarkdown(r, meta = {}) {
 }
 
 function lowRegexCost(rx) {
-  return rx?.measuredSamples !== 0 && !rx?.timedOut && Number.isFinite(rx?.worstMs) && rx.worstMs < 5;
+  return rx?.measuredSamples > 0 && !rx?.timedOut && Number.isFinite(rx?.worstMs) && rx.worstMs <= 2 && !["medium", "high"].includes(rx.regexRiskLevel || rx.riskLevel);
 }
 
 export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
@@ -74,8 +74,8 @@ export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
   const scope = rx?.scope || rx?.scopeName || "未知范围";
   const name = rx?.name || "未命名正则";
   const level = rx?.timedOut
-    ? "CRITICAL/TIMEOUT"
-    : String(rx?.riskLevel || (rx?.worstMs >= 40 ? "high" : "medium")).toUpperCase();
+    ? "HIGH/TIMEOUT"
+    : String(rx?.riskLevel || (rx?.worstMs >= 40 ? "high" : rx?.measuredSamples > 0 ? "info" : "medium")).toUpperCase();
   const lines = [
     `# Freesia Turbo 单条正则检测报告 (v${ver} · Radar ${radarVer})`,
     `扫描时间：${meta.scannedAt || new Date().toISOString()}`,
@@ -85,18 +85,26 @@ export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
   if (Array.isArray(rx?.tags) && rx.tags.length) {
     lines.push(`- 风险特征：${rx.tags.join("、")}`);
   }
-  if (rx?.measuredSamples === 0 && !rx.timedOut) {
+  if (rx?.scopeContext?.note) lines.push(`- 作用范围：${rx.scopeContext.note}`);
+  if (rx?.regexRiskLevel && rx?.renderRiskLevel) lines.push(`- 匹配风险：[${rx.regexRiskLevel.toUpperCase()}]；替换模板渲染风险：[${rx.renderRiskLevel.toUpperCase()}]`);
+  if (rx?.measuredAt) lines.push(`- 压测时间：${rx.measuredAt}`);
+  if (rx?.measuredSamples === undefined) {
+    lines.push("- 尚未进行隔离匹配压测，仅作静态提示。");
+  } else if (rx?.measuredSamples === 0 && !rx.timedOut) {
     lines.push("- 无有效计时样本，仅作静态提示。");
   } else if (rx?.worstMs !== undefined) {
-    lines.push(`- 排毒压力测试：最坏耗时 ${rx.worstMs}ms${rx.timedOut ? "（已超时触发熔断）" : ""}`);
+    lines.push(`- 排毒压力测试：最坏样本耗时 ${Number(rx.worstMs).toFixed(2)}ms（每样本最多三次取中位数）${rx.timedOut ? "（已超时触发熔断）" : ""}`);
+    if (rx.normalSamples > 0) lines.push(`- 常规/近期正文最坏耗时：${rx.normalWorstMs.toFixed(2)}ms`);
+    for (const p of rx.probes || []) lines.push(`- 定向探针：${p.label} · N=${p.n} / 2N=${2*p.n} · ${p.smallMs?.toFixed(3) ?? "未完成"} → ${p.largeMs?.toFixed(3) ?? "未完成"}ms${p.growth == null ? "" : " · " + p.growth.toFixed(2) + "x（低于计时分辨率时仅供参考）"}`);
   }
-  if (lowRegexCost(rx)) lines.push("- 本轮样本耗时低。静态回溯特征仅提示其他输入的潜在风险，压测不含 HTML 渲染。");
+  if (lowRegexCost(rx)) lines.push("- 本轮样本耗时低。压测不含 HTML 渲染，不代表所有其他输入均安全。");
+  else if (rx?.measuredSamples > 0) lines.push("- 匹配压测不含 HTML 渲染。");
   if (Array.isArray(rx?.reasons) && rx.reasons.length) {
     for (const reason of rx.reasons) {
       lines.push(`- 检测说明：${reason}`);
     }
   }
-  if (rx?.redos) {
+  if (rx?.redos && rx.measuredSamples === undefined && !rx.reasons?.length) {
     lines.push(`- 静态回溯线索：[${rx.redos.kind || "redos"}] ${rx.redos.reason || ""}`);
   }
   if (rx?.heavyHtml) {
@@ -233,7 +241,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.78";
+  const VERSION = "1.4.79";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -4473,18 +4481,16 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
         ? snap.scanResults
             .slice(0, 25)
             .map((it) => {
-              const tag = it.timedOut
-                ? `<span class="lt-badge-pill warn">☠️超时 &gt;${it.worstMs}ms</span>`
-                : it.worstMs >= 40
-                  ? `<span class="lt-badge-pill warn">🐢偏慢 ${it.worstMs}ms</span>`
-                  : lowRegexCost(it)
-                    ? `<span class="lt-badge-pill">实测 ${it.worstMs}ms · 仅静态提示</span>`
-                    : `<span class="lt-badge-pill">静态风险${it.measuredSamples === 0 ? " · 未计时" : ""}</span>`;
+              const grade = String(it.riskLevel || "none").toUpperCase();
+              const timing = it.timedOut ? `超时 ≥${it.worstMs}ms` : it.measuredSamples
+                ? `实测 ${Number(it.worstMs).toFixed(2)}ms` : "未计时";
+              const tag = `<span class="lt-badge-pill${["HIGH", "MEDIUM"].includes(grade) ? " warn" : ""}">[${esc(grade)}] ${esc(timing)}</span>`;
               const copyIdx = resPayloads.length;
               resPayloads.push(formatSingleRegexBlackholeMarkdown(it, { version: VERSION }));
               return `<div class="lt-rec-card" style="${it.timedOut ? "border:1px solid rgba(248,113,113,.55);background:rgba(185,75,75,.14);" : ""}">
                 <div class="lt-row"><b>[${esc(it.scopeName)}] ${esc(it.name)}</b>${tag}</div>
-                ${it.reasons.length ? `<div style="color:color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 45%, #d97706);">${esc(it.reasons.join(" · "))}</div>` : ""}
+                ${it.reasons.length ? `<div>${esc(it.reasons.join(" · "))}</div>` : ""}
+                ${it.scopeContext?.note ? `<div>${esc(it.scopeContext.note)}</div>` : ""}
                 <div class="lt-code-snip">/${esc(it.source.slice(0, 120))}/${esc(it.flags)}</div>
                 <div class="lt-row">${it.disabled ? `<span style="color:color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 42%, #16a34a);">已停用</span>` : `<button type="button" class="lt-btn danger lt-rx-disable-rule" data-type="${it.type}" data-id="${esc(it.id)}" style="padding:2px 8px;font-size:12px;">一键停用</button>`}<button type="button" class="lt-btn lt-rx-copy-one" data-rx-copy-scope="scan" data-rx-copy-idx="${copyIdx}" style="padding:2px 8px;font-size:12px;margin-left:auto;">复制</button></div>
               </div>`;
@@ -13783,11 +13789,11 @@ button.lt-btn.danger {
     if (rep?.combination) lines.push("## 组合体检", ...combinationLines(rep.combination).map(line => "- " + line), "");
     const rxHtmlRisks = Array.isArray(rep?.regexHtmlRisks) ? rep.regexHtmlRisks : [];
     if (rxHtmlRisks.length > 0) {
-      lines.push(`## 🧨 重型前端渲染与回溯风险正则 (${rxHtmlRisks.length} 条 · 全局/预设/当前角色卡)`);
+      lines.push(`## 正则检测（匹配与渲染分别判断） (${rxHtmlRisks.length} 条 · 全局/预设/当前角色卡)`);
       for (const rx of rxHtmlRisks) {
         const cleanReasons = (rx.reasons || []).map((s) => String(s || "").trim().replace(/[。；;]+$/, "")).filter(Boolean);
         lines.push(
-          `- **[${String(rx.riskLevel || "medium").toUpperCase()}] ${rx.scope} → ${rx.name}**（${(rx.replaceLength / 1024).toFixed(1)}KB${rx.runOnEdit ? " · runOnEdit" : ""}）| 特征：${(rx.tags || []).join("、")}${cleanReasons.length ? ` | 说明：${cleanReasons.join("；")}` : ""}`
+          `- **[${String(rx.riskLevel || "medium").toUpperCase()}] ${rx.scope} → ${rx.name}**（${(rx.replaceLength / 1024).toFixed(1)}KB${rx.runOnEdit ? " · runOnEdit" : ""}）| 特征：${(rx.tags || []).join("、")}${cleanReasons.length ? ` | 说明：${cleanReasons.join("；")}` : ""}${rx.scopeContext?.note ? " | 作用范围：" + rx.scopeContext.note : ""}${rx.measuredSamples > 0 ? " | 匹配最坏 " + Number(rx.worstMs).toFixed(2) + "ms" : " | 未完成匹配压测"}${rx.regexRiskLevel && rx.renderRiskLevel ? " | 匹配 [" + rx.regexRiskLevel.toUpperCase() + "] / 渲染 [" + rx.renderRiskLevel.toUpperCase() + "]" : ""}`
         );
       }
       lines.push("");
@@ -14045,15 +14051,15 @@ button.lt-btn.danger {
     const rxHtmlRisks = showFullRadar && Array.isArray(rep?.regexHtmlRisks) ? rep.regexHtmlRisks : [];
     if (rxHtmlRisks.length > 0) {
       const renderRxRiskRow = (rx) => {
-        const riskIcon = rx.riskLevel === "high" ? "🔴" : rx.riskLevel === "info" ? "ℹ️" : "🟡";
-        return `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-top:4px;"><span>• ${riskIcon} <b>${esc(rx.scope)} → ${esc(rx.name)}</b>（${(rx.replaceLength / 1024).toFixed(1)}KB）<br><span style="opacity:.84;">${esc((rx.tags || []).join(" · "))}${rx.reasons?.length ? " — " + esc(rx.reasons[0]) : ""}</span></span>${makeBhCopyBtn(formatSingleRegexBlackholeMarkdown(rx, bhMeta))}</div>`;
+        const riskIcon = rx.riskLevel === "high" ? "🔴" : rx.riskLevel === "medium" ? "🟡" : "ℹ️";
+        return `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-top:4px;"><span>• ${riskIcon} <b>${esc(rx.scope)} → ${esc(rx.name)}</b>（${(rx.replaceLength / 1024).toFixed(1)}KB）<br><span style="opacity:.84;">${esc((rx.tags || []).join(" · "))}${rx.reasons?.length ? " — " + esc(rx.reasons[0]) : ""}${rx.scopeContext?.note ? " · " + esc(rx.scopeContext.note) : ""}</span></span>${makeBhCopyBtn(formatSingleRegexBlackholeMarkdown(rx, bhMeta))}</div>`;
       };
       const extraRxHtml = rxHtmlRisks.length > 6
         ? `<details style="margin-top:5px;"><summary style="cursor:pointer;opacity:.88;">展开其余 ${rxHtmlRisks.length - 6} 条正则检测报告</summary>${rxHtmlRisks.slice(6).map(renderRxRiskRow).join("")}</details>`
         : "";
       blocks.push(
         `<div style="padding:6px 8px;border-radius:6px;background:rgba(245,158,11,.13);border:1px solid rgba(245,158,11,.42);font-size:12px;margin-top:4px;">
-          <b>🧨 检测到 ${rxHtmlRisks.length} 条重型正则渲染炸弹/回溯线索（全局/预设/当前角色卡）：</b>
+          <b>正则检测：${rxHtmlRisks.length} 条风险/信息线索（全局/预设/当前角色卡）：</b>
           ${rxHtmlRisks.slice(0, 6).map(renderRxRiskRow).join("")}
           ${extraRxHtml}
         </div>`
@@ -17503,7 +17509,7 @@ button.lt-btn.danger {
       btn.textContent = "扫描中…";
       btn.disabled = true;
       if (bhStatusEl) {
-        bhStatusEl.textContent = "⏳ 正在读取并静态分析所有脚本与正则（约需 2–6 秒，期间页面短暂变慢属正常现象，请稍候）…";
+        bhStatusEl.textContent = "⏳ 正在读取脚本与正则，并使用隔离 Worker 进行定向压测，请稍候…";
       }
       setStatus("⏳ 性能黑洞雷达正在扫描脚本与正则，请稍等几秒…", "measuring");
       await new Promise((r) => WIN.setTimeout(r, 16));
@@ -17511,6 +17517,7 @@ button.lt-btn.danger {
         state.blackholeReport = await blackholeRadar.scanBlackholes({
           recentRecords: state.records,
           resolveRemoteScripts: Boolean(state.bhResolveRemote),
+          measureRegex: true,
         });
         state.blackholeRadarVisible = true;
         renderBlackholeRadarUi();
@@ -17521,7 +17528,7 @@ button.lt-btn.danger {
             : "来源不完整，请查看来源明细";
         const rxHtmlCount = Array.isArray(state.blackholeReport.regexHtmlRisks) ? state.blackholeReport.regexHtmlRisks.length : 0;
         setStatus(
-          `性能黑洞扫描完成：${state.blackholeReport.totalScriptsScanned} 个脚本 · ${scanCoverageLabel}（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 重型正则 ${rxHtmlCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
+          `性能黑洞扫描完成：${state.blackholeReport.totalScriptsScanned} 个脚本 · ${scanCoverageLabel}（高危性能 ${state.blackholeReport.activeHighPerfCount ?? state.blackholeReport.activeBlackholeCount} · 正则风险/信息 ${rxHtmlCount} · 兼容/安全 ${state.blackholeReport.compatAndSecurityCount ?? 0} · 已核验正常 ${state.blackholeReport.verifiedNormalCount ?? 0} · 边界说明 ${state.blackholeReport.unknownPendingCount ?? 0}）`,
           "done"
         );
       } catch (error) {
