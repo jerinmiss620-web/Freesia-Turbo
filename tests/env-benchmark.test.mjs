@@ -318,6 +318,8 @@ test("createEnvBenchmark executes full 4-stage pipeline, supports skipStep, and 
   };
 
   assert.equal(hasActiveChatContext(ctx), false);
+  assert.equal(hasActiveChatContext({ characterId: "", groupId: "", chatId: "", chat: [] }), false);
+  assert.equal(hasActiveChatContext({ characterId: 0, chatId: undefined, chat: [] }), false);
   const idleHeatProbe = createIdleHeatProbe({ win, context: () => ctx });
   const bench = createEnvBenchmark({
     win,

@@ -16,8 +16,7 @@ export function hasActiveChatContext(ctx) {
   if (!ctx) return false;
   const cid = tryCall(() => ctx.getCurrentChatId?.(), null) ?? ctx.chatId;
   if (cid !== undefined && cid !== null && String(cid).trim() !== "") return true;
-  if (ctx.characterId !== undefined && ctx.characterId !== null) return true;
-  if (ctx.groupId !== undefined && ctx.groupId !== null) return true;
+  // On Welcome Screen after closing a chat, characterId may still be "" or hold a stale index while chat is empty.
   return Array.isArray(ctx.chat) && ctx.chat.length > 0;
 }
 
