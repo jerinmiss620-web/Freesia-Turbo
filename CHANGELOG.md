@@ -2,6 +2,15 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.4.71 (2026-12-26)
+
+- **深度根治「聊天 DOM 虚拟化 (`vEngine`)」滚动期间的长帧强制回流 (`forcedStyleAndLayout`) 与布局震荡偏移 (`LayoutShift`)**：
+  - 针对 `ThemeInspector` 滚动采样中暴露出的 `vEngine` 隐患进行四重修复：
+    1. **压制 `#chat` CSS `scroll-behavior: smooth` 震荡打架**：启用虚拟化期间为 `#chat` 临时施加 `scroll-behavior: auto !important`（停用时完整还原），并使用 `scrollTo({ top, behavior: "instant" })` 执行补偿；消除此前主题平滑滚动动画与虚拟化补偿连续互搏导致的百次来回位移震荡（`dy: -270 -> +500 -> -222`）。
+    2. **解除 `ResizeObserver` 触发的无效换窗与 `avgHeight` 漂移**：首轮 `6+` 楼校准后锁定 `avgHeight` 基线，防止单条楼层折行/推理块展开改变上方几十条未挂载占位符高度；且单条已挂载楼层高度微调不再强迫 `ResizeObserver` 主动触发 `scheduleVirtualize` 或失效窗口缓存。
+    3. **消除向下滚动场景写入后强制同步回流 (`forcedStyleAndLayout`)**：当新窗口仅在可视锚点下方挂载新楼层时，于写入 DOM 前预读待卸载上方楼层高度并在 JS 侧完成差值抵消，写入 DOM 后不再调用 `anchorItem.getBoundingClientRect()` 强制全表重排。
+    4. **适度放大领跑缓冲步长 (`leadExtra`)**：在滚动方向预留更充裕缓冲，显著减少跨楼层滚动时频繁摘挂 `.mes` 节点引起的长帧抖动与 `sleepHistory` 重复唤醒。
+
 ## v1.4.70 (2026-12-26)
 
 - **优化「🏆 运行环境流畅度跑分」交互引导与步骤衔接，彻底消除首页误起测、转场偷秒与抽屉误触问题**：

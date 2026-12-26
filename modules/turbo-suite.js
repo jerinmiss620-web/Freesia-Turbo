@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.70)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.71)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -233,7 +233,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.70";
+  const VERSION = "1.4.71";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -1435,8 +1435,9 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     offsets: [],
     offsetsDirty: true,
     avgHeight: 220,
+    avgCalibrated: false,
 
-    // 吸收 native-surface 精华：记录容器宽度、Flex rowGap 与原 overflowAnchor 状态
+    // 吸收 native-surface 精华：记录容器宽度、Flex rowGap 与原 overflowAnchor / scrollBehavior 状态
     contentWidth: 0,
     rowGap: 0,
     defaultMesMarginY: null,
@@ -1447,6 +1448,8 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     pendingBulkCrop: false,
     pendingBulkTimer: null,
     oldOverflowAnchor: "",
+    oldScrollBehavior: "",
+    oldScrollBehaviorPriority: "",
 
     winStart: 0,
     winEnd: -1,
@@ -1663,8 +1666,9 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
       }
     }
     offsets[n] = acc;
-    if (measuredCnt > 0) {
+    if (measuredCnt > 0 && (!vEngine.avgCalibrated || measuredCnt <= 8)) {
       vEngine.avgHeight = Math.max(60, Math.min(1200, measuredSum / measuredCnt));
+      if (measuredCnt >= 6) vEngine.avgCalibrated = true;
     }
     vEngine.offsets = offsets;
     vEngine.offsetsDirty = false;
@@ -1836,6 +1840,17 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     return Math.max(0, Math.round(raw));
   }
 
+  function setChatScrollTopInstant(chatEl, nextTop) {
+    if (!chatEl) return;
+    if (typeof chatEl.scrollTo === "function") {
+      try {
+        chatEl.scrollTo({ top: nextTop, behavior: "instant" });
+        return;
+      } catch (_) {}
+    }
+    chatEl.scrollTop = nextTop;
+  }
+
   function applyWindow(...args) {
     if (!forensic.phase || !isTracingActive()) return applyWindowImpl(...args);
     const t = WIN.performance.now();
@@ -1899,6 +1914,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     const wasAtBottom = preferBottom || distFromBottom <= 36;
 
     let anchorItem = null;
+    let anchorIdx = -1;
     let anchorTopRel = 0;
     if (!wasAtBottom) {
       // P2: 仅扫描当前已挂载在 #chat DOM 中的节点，避免大聊天 O(N) 空扫
@@ -1911,6 +1927,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
         const r = ch.getBoundingClientRect();
         if (r.bottom >= chatRect.top - 4) {
           anchorItem = it;
+          anchorIdx = vEngine.items.indexOf(it);
           anchorTopRel = r.top - chatRect.top;
           break;
         }
@@ -1929,7 +1946,6 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
         const canReuseWindow =
           !force &&
           !metricsChanged &&
-          !vEngine.offsetsDirty &&
           vEngine.winEnd === n - 1 &&
           vEngine.winStart >= 0 &&
           (vEngine.winStart === 0 || visStart >= vEngine.winStart + innerMargin);
@@ -1953,7 +1969,6 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
         const canReuseWindow =
           !force &&
           !metricsChanged &&
-          !vEngine.offsetsDirty &&
           vEngine.winEnd >= vEngine.winStart &&
           vEngine.winStart >= 0 &&
           vEngine.winEnd < n &&
@@ -1966,8 +1981,9 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
         } else {
           const scrollingDown = vEngine.lastVisEnd >= 0 && visEnd > vEngine.lastVisEnd;
           const scrollingUp = vEngine.lastVisStart >= 0 && visStart < vEngine.lastVisStart;
-          const leadBefore = scrollingUp ? overscan + innerMargin : overscan;
-          const leadAfter = scrollingDown ? overscan + innerMargin : overscan;
+          const leadExtra = Math.max(3, Math.ceil(overscan * 0.75));
+          const leadBefore = scrollingUp ? overscan + leadExtra : overscan;
+          const leadAfter = scrollingDown ? overscan + leadExtra : overscan;
           winStart = Math.max(0, visStart - leadBefore);
           winEnd = Math.min(n - 1, visEnd + leadAfter);
         }
@@ -1979,6 +1995,53 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     // 合并「视口+缓冲窗口」与「固定保护集合（末楼/编辑中/聚焦/划词选区）」
     for (let i = winStart; i <= winEnd; i++) wantedSet.add(i);
     const wantedIndices = Array.from(wantedSet).sort((a, b) => a - b);
+
+    // 向下滚动等无需在锚点上方挂载历史节点时：提前读取即将被卸载楼层的真实高度，彻底避免 DOM 写入后的强制同步回流
+    let hasMountAboveAnchor = false;
+    let preComputedDelta = null;
+    if (!wasAtBottom && anchorItem && anchorIdx > 0 && !metricsChanged) {
+      for (let i = 0; i < wantedIndices.length; i++) {
+        const idx = wantedIndices[i];
+        if (idx >= anchorIdx) break;
+        if (!vEngine.items[idx]?.el?.isConnected) {
+          hasMountAboveAnchor = true;
+          break;
+        }
+      }
+      if (!hasMountAboveAnchor) {
+        let oldAboveH = 0;
+        let preMeasuredAny = false;
+        let canPreCompute = true;
+        for (const gap of vEngine.gaps.values()) {
+          if (gap.end <= anchorIdx) {
+            const gh = Number.isFinite(gap.lastHeight) ? gap.lastHeight : (parseFloat(gap.el.style.height) || 0);
+            oldAboveH += gh + vEngine.rowGap;
+          } else if (gap.start < anchorIdx) {
+            canPreCompute = false;
+            break;
+          }
+        }
+        if (canPreCompute) {
+          for (let idx = 0; idx < anchorIdx; idx++) {
+            const it = vEngine.items[idx];
+            if (!it?.el?.isConnected || wantedSet.has(idx)) continue;
+            const curH = measureOuterHeight(it.el);
+            if (curH === null) {
+              canPreCompute = false;
+              break;
+            }
+            if (!it.measured || Math.abs(curH - it.height) > 1.5) {
+              it.height = curH;
+              it.measured = true;
+              preMeasuredAny = true;
+            }
+            oldAboveH += curH;
+          }
+        }
+        if (preMeasuredAny) rebuildOffsets();
+        if (canPreCompute) preComputedDelta = { oldAboveH };
+      }
+    }
 
     // 预计算多段间隙占位（兼容任意位置的固定楼层与末楼锚点）
     const gapSpecs = [];
@@ -1992,6 +2055,24 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
         }
       }
       gapCursor = idx + 1;
+    }
+
+    let expectedAboveDelta = null;
+    if (preComputedDelta !== null) {
+      let newAboveH = 0;
+      let canFinishPre = true;
+      for (let i = 0; i < gapSpecs.length; i++) {
+        const spec = gapSpecs[i];
+        if (spec.end <= anchorIdx) {
+          newAboveH += spec.height + vEngine.rowGap;
+        } else if (spec.start < anchorIdx) {
+          canFinishPre = false;
+          break;
+        }
+      }
+      if (canFinishPre) {
+        expectedAboveDelta = newAboveH - preComputedDelta.oldAboveH;
+      }
     }
 
     const layoutSig =
@@ -2146,19 +2227,28 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
           const targetTop = Math.max(0, chatEl.scrollHeight - chatEl.clientHeight);
           scrDelta = targetTop - chatEl.scrollTop;
           if (Math.abs(scrDelta) > 0.5) {
-            chatEl.scrollTop = targetTop;
             vEngine.ignoreNextScrollTop = targetTop;
             vEngine.ignoreScrollUntil = WIN.performance.now() + 260;
+            setChatScrollTopInstant(chatEl, targetTop);
           }
           scrMode = "bottom";
+        } else if (expectedAboveDelta !== null) {
+          if (Math.abs(expectedAboveDelta) > 0.5) {
+            const nextTop = Math.max(0, chatEl.scrollTop + expectedAboveDelta);
+            vEngine.ignoreNextScrollTop = nextTop;
+            vEngine.ignoreScrollUntil = WIN.performance.now() + 260;
+            setChatScrollTopInstant(chatEl, nextTop);
+            scrDelta = expectedAboveDelta;
+          }
+          scrMode = "anchor-pre";
         } else if (anchorItem && anchorItem.el.isConnected) {
           const newTopRel = anchorItem.el.getBoundingClientRect().top - chatRect.top;
           const delta = newTopRel - anchorTopRel;
           if (Math.abs(delta) > 0.5) {
             const nextTop = Math.max(0, chatEl.scrollTop + delta);
-            chatEl.scrollTop = nextTop;
             vEngine.ignoreNextScrollTop = nextTop;
             vEngine.ignoreScrollUntil = WIN.performance.now() + 260;
+            setChatScrollTopInstant(chatEl, nextTop);
             scrDelta = delta;
             scrMode = "anchor";
           }
@@ -2281,6 +2371,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     vEngine.itemByEl = new WeakMap();
     vEngine.offsets = [];
     vEngine.offsetsDirty = true;
+    vEngine.avgCalibrated = false;
     vEngine.winStart = 0;
     vEngine.winEnd = -1;
     vEngine.lastVisStart = -1;
@@ -2331,6 +2422,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     vEngine.itemByEl = new WeakMap();
     vEngine.offsets = [];
     vEngine.offsetsDirty = true;
+    vEngine.avgCalibrated = false;
     vEngine.winStart = 0;
     vEngine.winEnd = -1;
     vEngine.lastVisStart = -1;
@@ -2356,6 +2448,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     vEngine.itemByEl = new WeakMap();
     vEngine.offsets = [];
     vEngine.offsetsDirty = true;
+    vEngine.avgCalibrated = false;
     vEngine.contentWidth = 0;
     vEngine.rowGap = 0;
     vEngine.defaultMesMarginY = null;
@@ -2364,9 +2457,16 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     vEngine.lastVisEnd = -1;
     vEngine.lastLayoutSig = "";
 
-    // 禁用浏览器原生滚动锚定，防止与虚拟化占位高度补偿互相抢夺 scrollTop 导致抽搐
+    // 禁用浏览器原生滚动锚定与 CSS 平滑滚动，防止与虚拟化瞬时补偿互相打架引发多帧震荡偏移
     vEngine.oldOverflowAnchor = chatEl.style.overflowAnchor || "";
     chatEl.style.overflowAnchor = "none";
+    vEngine.oldScrollBehavior = chatEl.style.getPropertyValue?.("scroll-behavior") || chatEl.style.scrollBehavior || "";
+    vEngine.oldScrollBehaviorPriority = chatEl.style.getPropertyPriority?.("scroll-behavior") || "";
+    if (typeof chatEl.style.setProperty === "function") {
+      chatEl.style.setProperty("scroll-behavior", "auto", "important");
+    } else {
+      chatEl.style.scrollBehavior = "auto";
+    }
     syncContainerMetrics(chatEl);
 
     const ctx = getSTContext();
@@ -2437,7 +2537,8 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
         }
         if (dirty) {
           vEngine.offsetsDirty = true;
-          scheduleVirtualize(forceReflow);
+          // 仅容器宽度变化等全局指标变更才主动触发重排版；单条已挂载消息高度变化留待下次换窗统一消化，避免滚动期无意义抖动与强排
+          if (forceReflow) scheduleVirtualize(true);
         }
         if (profOn) vProf.recordResizeObserver(tRo0, WIN.performance.now(), entries.length);
       });
@@ -2715,11 +2816,22 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
 
     restoreAllVirtualizedMessages();
 
-    // 恢复 #chat 原生 overflow-anchor 样式
+    // 恢复 #chat 原生 overflow-anchor 与 scroll-behavior 样式
     if (vEngine.chatEl) {
       vEngine.chatEl.style.overflowAnchor = vEngine.oldOverflowAnchor || "";
+      if (typeof vEngine.chatEl.style.setProperty === "function") {
+        if (vEngine.oldScrollBehavior) {
+          vEngine.chatEl.style.setProperty("scroll-behavior", vEngine.oldScrollBehavior, vEngine.oldScrollBehaviorPriority || "");
+        } else {
+          vEngine.chatEl.style.removeProperty?.("scroll-behavior");
+        }
+      } else {
+        vEngine.chatEl.style.scrollBehavior = vEngine.oldScrollBehavior || "";
+      }
     }
     vEngine.oldOverflowAnchor = "";
+    vEngine.oldScrollBehavior = "";
+    vEngine.oldScrollBehaviorPriority = "";
     vEngine.contentWidth = 0;
     vEngine.rowGap = 0;
 

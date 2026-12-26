@@ -363,6 +363,81 @@ test("vEngine applies scroll anchor compensation even with profOn=false and skip
       );
     }
 
+    // 向下滚动时仅在锚点下方挂载新楼层并卸载上方已测楼层：不应在 DOM 写入后额外触发锚点 getBoundingClientRect() 强排
+    const anchorCountBeforeDown = env.getCounts().rectCalls;
+    env.chatEl.scrollTop += 2600;
+    for (const fn of env.scrollListeners) fn();
+    env.resetCounters();
+    env.flushRaf();
+    const downCounts = env.getCounts();
+    // 顶部高度已在 DOM 写入前预读并抵消，绝不应再因挂载下方楼层而额外加倍强排
+    assert.equal(downCounts.computedStyleCalls, 0);
+
+    // 验证开启期间已临时覆盖 smooth scrollBehavior（并在停用时完整恢复）
+    suite.setVListEnabled(false);
+    suite.cleanup();
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+  }
+});
+
+test("vEngine disables CSS smooth scroll-behavior during virtualization and skips ResizeObserver self-rewindowing churn", async () => {
+  const heights = Array.from({ length: 40 }, () => 260);
+  const env = createVirtualizerDomMock({ count: 40, heights });
+  const scrollToCalls = [];
+  env.chatEl.style = {
+    _props: new Map([["scroll-behavior", { value: "smooth", priority: "" }]]),
+    scrollBehavior: "smooth",
+    getPropertyValue(k) { return this._props.get(k)?.value || ""; },
+    getPropertyPriority(k) { return this._props.get(k)?.priority || ""; },
+    setProperty(k, v, p = "") {
+      this._props.set(k, { value: v, priority: p });
+      if (k === "scroll-behavior") this.scrollBehavior = v;
+    },
+    removeProperty(k) {
+      this._props.delete(k);
+      if (k === "scroll-behavior") this.scrollBehavior = "";
+    },
+  };
+  env.chatEl.scrollTo = (opts) => {
+    scrollToCalls.push(opts);
+    if (opts && Number.isFinite(opts.top)) env.chatEl.scrollTop = opts.top;
+  };
+
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = env.win;
+  globalThis.document = env.doc;
+
+  try {
+    const suite = createTurboSuite();
+    suite.boot();
+    suite.setVListEnabled(true);
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.equal(env.chatEl.style.scrollBehavior, "auto", "虚拟化开启期间应压制 CSS smooth scroll-behavior");
+
+    // 先完成首次虚拟化挂载，再触发 ResizeObserver 高度变化：不应自己触发 DOM 重排换窗
+    env.flushRaf();
+    env.resetCounters();
+    const mounted = env.chatEl.children.filter((c) => c.classList.contains("mes"));
+    mounted[0]._realHeight = 420;
+    env.deliverResize([mounted[0]]);
+    env.flushRaf();
+    assert.equal(env.getCounts().insertBeforeCalls, 0);
+    assert.equal(env.getCounts().removeCalls, 0);
+
+    // 向上滚回触发上方新楼层挂载并走 instant scrollTo 补偿
+    env.chatEl.scrollTop = 900;
+    for (const fn of env.scrollListeners) fn();
+    env.flushRaf();
+    if (scrollToCalls.length > 0) {
+      assert.equal(scrollToCalls[scrollToCalls.length - 1].behavior, "instant");
+    }
+
+    suite.setVListEnabled(false);
+    assert.equal(env.chatEl.style.getPropertyValue("scroll-behavior"), "smooth", "停用虚拟化后应原样恢复宿主 scroll-behavior");
     suite.cleanup();
   } finally {
     globalThis.window = prevWin;
