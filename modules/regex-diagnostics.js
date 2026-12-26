@@ -71,12 +71,11 @@ export function buildRegexProbePairs(f) {
     }
   }
   if (f.weakLookahead) {
-    // 400/800 lines are still lightweight (~9KB), but reliably expose
-    // quadratic growth above timer noise on fast desktop engines.
+    // Begin with 50/100 lines; weak probes grow adaptively only while cheap.
     const keyword = f.source.match(/【(?:\\s\*|\[[^\]]*\]\*)?\((?:\?:)?([\u3400-\u9fff]{1,12})(?:\||\))/u)?.[1];
     const line = keyword ? `【${keyword}】普通正文内容\n` : "角色：普通正文内容\n";
     const label = keyword ? `普通【${keyword}】多行正文` : "普通中文冒号多行正文";
-    add("weak", `${label}（缺 ${f.weakClosingTags.map(t => `</${t}>`).join(" / ")}）`, 400, n => line.repeat(n));
+    add("weak", `${label}（缺 ${f.weakClosingTags.map(t => `</${t}>`).join(" / ")}）`, 50, n => line.repeat(n));
   }
   if (f.nested || f.overlappingBranches || f.serialWildcards >= 3 || f.adjacentWildcards) {
     // Short poison input first; same Worker deadline applies. For chained
@@ -95,21 +94,35 @@ export function assessRegexProbeResults(f, rule, evidence = null) {
   const scope = describeRegexScope(rule, f);
   if (!evidence) return { ...staticResult, scopeContext: scope };
   const { normalWorstMs = 0, worstMs = 0, measuredSamples = 0, timedOut = false, timeoutLabel,
-    probes = [], incomplete = false } = evidence;
+    probes = [], incomplete = false, timeoutKind } = evidence;
   const complete = !incomplete && measuredSamples > 0;
   const nonlinear = probes.filter(p => Number.isFinite(p.smallMs) && Number.isFinite(p.largeMs) &&
     p.largeMs >= 2 && p.largeMs >= Math.max(p.smallMs, 0.05) * 3);
   const slow = probes.filter(p => p.largeMs >= 40 || p.smallMs >= 40);
-  const hot = nonlinear[0] || slow[0];
+  const hot = [...new Set([...nonlinear, ...slow])].sort((a,b) =>
+    Math.max(b.smallMs || 0,b.largeMs || 0) - Math.max(a.smallMs || 0,a.largeMs || 0));
+  // A weak candidate scanning the rest of a message is not an exponential
+  // ambiguity. Keep its structural finding MEDIUM independently of device
+  // speed, while clearly reporting real late/timeout evidence. Never mask an
+  // additional ambiguous/nested/serial structure or an unrelated timeout.
+  const weakOnly = f.weakLookahead && staticResult.redos?.kind === "weak_lookahead" &&
+    !f.nested && !f.overlappingBranches && f.serialWildcards < 3 && !f.adjacentWildcards &&
+    !f.whitespaceSandwich && !f.wideWhitespace && !f.unanchoredTempered && !f.delimitedNested && !f.parseFailed;
+  const weakTimeout = weakOnly && (timeoutKind === "weak" || timeoutKind === "normal");
+  const weakSlow = weakOnly && !slow.some(p => p.kind !== "weak" && p.kind !== "generic");
   let riskLevel = staticResult.riskLevel;
   let reasons = [], tags = staticResult.tags.slice();
   if (timedOut) {
-    riskLevel = "high";
-    reasons.push(`隔离压测超时熔断：${timeoutLabel || "测试样本"}`);
+    riskLevel = weakTimeout ? "medium" : "high";
+    reasons.push(`隔离压测已超时终止：${timeoutLabel || "测试样本"}（≥${evidence.timeoutBudgetMs || 140}ms）`);
+    if (weakTimeout) reasons.push(timeoutKind === "normal"
+      ? "常规/近期正文已触发超时，应优先优化；MEDIUM 指弱锚点平方扫描机制，不代表耗时轻微"
+      : "弱锚点长文探针超时，已终止扩大规模；按平方级扫描线索标 MEDIUM，不等同指数级回溯");
   } else if (worstMs >= 40 || nonlinear.length) {
-    riskLevel = maxRegexRisk(worstMs >= 40 ? "high" : "medium", riskLevel);
-    if (hot) reasons.push(`${hot.label}：${hot.smallMs?.toFixed(2) ?? "未测"} → ${hot.largeMs?.toFixed(2) ?? "未测"}ms${nonlinear.includes(hot) ? `，增长 ${(hot.largeMs / Math.max(hot.smallMs, 0.05)).toFixed(1)}x（显著非线性${hot.kind === "weak" ? "，符合平方级重复扫描" : ""}）` : "，耗时偏高"}`);
-    else reasons.push("常规正文样本耗时超标");
+    riskLevel = maxRegexRisk(worstMs >= 40 && !weakSlow ? "high" : "medium", riskLevel);
+    for (const p of hot.slice(0, 3)) reasons.push(`${p.label}：${p.smallMs?.toFixed(2) ?? "未测"} → ${p.largeMs?.toFixed(2) ?? "未测"}ms${nonlinear.includes(p) ? `，增长 ${(p.largeMs / Math.max(p.smallMs, 0.05)).toFixed(1)}x（显著非线性${p.kind === "weak" ? "，符合平方级重复扫描" : ""}）` : "，耗时偏高"}`);
+    if (normalWorstMs >= 40) reasons.push(`常规正文样本耗时偏高：${normalWorstMs.toFixed(2)}ms`);
+    if (weakSlow && worstMs >= 40) reasons.push("弱锚点重复扫描耗时较高，仍按平方级扫描线索标 MEDIUM；不凭单次绝对耗时升级为灾难性回溯");
   } else if (complete) {
     if (f.whitespaceSandwich || f.weakLookahead || f.nested || f.overlappingBranches || f.serialWildcards >= 3 || f.adjacentWildcards || f.wideWhitespace || f.unanchoredTempered) {
       // A small successful test does not clear strong static evidence.
@@ -127,6 +140,7 @@ export function assessRegexProbeResults(f, rule, evidence = null) {
     const ordinary = evidence.normalSamples > 0 && normalWorstMs <= 1 ? "常规正文低耗时（≤1ms）" : "常规正文与极端输入应分别判断";
     reasons.push(`${ordinary}；空白与通配重叠（\\s*[\\s\\S]*?\\s*），缺闭合标签且出现连续大量空白时易触发回溯`);
   }
+  if (probes.some(p => p.capped)) reasons.push("弱锚点小规模探针已偏慢，停止扩大规模；未完成的 2N 不作通过判定");
   if (f.weakLookahead) {
     reasons.push(`无强标签锚点 + 跨行前瞻：缺 ${f.weakClosingTags.map(t => `</${t}>`).join(" / ")} 时普通多行候选会重复向后扫描${nonlinear.some(p => p.kind === "weak") ? "，定向压测符合平方级扫描" : "，存在平方级扫描隐患"}`);
   }
@@ -147,12 +161,12 @@ export async function runRegexDiagnostic(f, rule, samples, run, aborted = () => 
     evidence.incomplete = true;
     return assessRegexProbeResults(f, rule, evidence);
   }
-  async function measure(input, label, ordinary = false) {
+  async function measure(input, label, ordinary = false, kind = "normal") {
     if (aborted()) { evidence.incomplete = true; return null; }
     const res = await run(f.source, f.flags, input, 140, false);
     if (aborted()) { evidence.incomplete = true; return null; }
     if (res.timeout && !res.coldStartTimeout) {
-      evidence.timedOut = true; evidence.timeoutLabel = label;
+      evidence.timedOut = true; evidence.timeoutLabel = label; evidence.timeoutKind = kind; evidence.timeoutBudgetMs = res.budgetMs || 140;
       evidence.worstMs = Math.max(evidence.worstMs, res.budgetMs || 140);
       return null;
     }
@@ -172,10 +186,22 @@ export async function runRegexDiagnostic(f, rule, samples, run, aborted = () => 
   }
   if (!evidence.timedOut && !evidence.incomplete) {
     for (const { small, large, ...pair } of buildRegexProbePairs(f)) {
-      const smallMs = await measure(small, pair.label + ` N=${pair.n}`, pair.kind === "tag" || pair.kind === "generic");
-      const largeMs = !evidence.timedOut && !evidence.incomplete ? await measure(large, pair.label + ` 2N=${pair.n*2}`, pair.kind === "tag" || pair.kind === "generic") : null;
-      evidence.probes.push({ ...pair, smallSize: small.length, largeSize: large.length, smallMs, largeMs,
-        growth: smallMs != null && largeMs != null ? largeMs / Math.max(smallMs, 0.05) : null });
+      let n = pair.n, smallText = small, largeText = large;
+      const ordinary = pair.kind === "tag" || pair.kind === "generic";
+      let smallMs = await measure(smallText, pair.label + ` N=${n}`, ordinary, pair.kind);
+      while (true) {
+        // Do not double a weak probe that is already expensive; on slow
+        // devices 4x growth can hit the unchanged 140ms fuse very quickly.
+        const capped = pair.kind === "weak" && smallMs != null && smallMs >= 12;
+        const largeMs = !capped && !evidence.timedOut && !evidence.incomplete
+          ? await measure(largeText, pair.label + ` 2N=${n*2}`, ordinary, pair.kind) : null;
+        const growth = smallMs != null && largeMs != null ? largeMs / Math.max(smallMs, 0.05) : null;
+        evidence.probes.push({ ...pair, n, smallSize: smallText.length, largeSize: largeText.length, smallMs, largeMs,
+          growth, capped });
+        if (capped || evidence.timedOut || evidence.incomplete || pair.kind !== "weak" || largeMs == null ||
+            n >= 400 || largeMs >= 12 || (largeMs >= 2 && growth >= 3)) break;
+        n *= 2; smallText = largeText; smallMs = largeMs; largeText = largeText.repeat(2);
+      }
       if (evidence.timedOut || evidence.incomplete) break;
     }
   }

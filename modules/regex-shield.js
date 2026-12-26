@@ -1228,6 +1228,8 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     scanRunning: false,
     scanAbort: null,
     scanResults: [],
+    scanAllResults: [],
+    scanMeta: null,
     scanSummary: "",
 
     pendingToggles: new Map(),
@@ -2778,6 +2780,8 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     state.scanRunning = true;
     state.scanAbort = new WIN.AbortController();
     state.scanResults = [];
+    state.scanAllResults = [];
+    state.scanMeta = { startedAt: new Date().toISOString(), completedAt: null, includeDisabled: !!includeDisabled, host: onTT() ? "TT" : "ST", total: 0, cancelled: false };
     state.scanSummary = "正在逐条扫描正则…";
     notifyChange();
 
@@ -2796,6 +2800,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     let dangerCount = 0;
     let slowCount = 0;
     const total = bindings.length;
+    state.scanMeta.total = total;
 
     try {
       for (const b of bindings) {
@@ -2805,8 +2810,6 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
         notifyChange();
 
         const { source, flags } = parseRuleRegexParts(b.rule.findRegex);
-        if (!source) continue;
-
         const features = analyzeRegexDiagnostics(b.rule.findRegex);
         const assessed = await runRegexDiagnostic(features, b.rule, samples, runInWorkerIsolated,
           () => state.scanAbort.signal.aborted);
@@ -2820,6 +2823,9 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
           id: b.rule.id,
           name: b.rule.scriptName || "未命名正则",
           disabled: Boolean(b.rule.disabled),
+          runOnEdit: Boolean(b.rule.runOnEdit),
+          substituteRegex: b.rule.substituteRegex ?? 0,
+          replaceLength: String(b.rule.replaceString || "").length,
           source, flags,
           hazardous: Boolean(assessed.redos),
           hasPrefilter: lits.length > 0,
@@ -2828,8 +2834,9 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
           hasLookaroundOrBackref: ast.hasLookaround || ast.hasBackref,
         };
         rememberDiagnostic(b.rule, assessed);
+        state.scanAllResults.push(item);
         if (item.timedOut) dangerCount++;
-        else if (item.riskLevel === "high" || item.riskLevel === "medium") slowCount++;
+        if (item.riskLevel === "high" || item.riskLevel === "medium") slowCount++;
         if (item.riskLevel !== "none" || item.incomplete) state.scanResults.push(item);
 
       }
@@ -2842,8 +2849,10 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
         return (b.hazardous ? 1 : 0) - (a.hazardous ? 1 : 0);
       });
 
-      state.scanSummary = `${state.scanAbort.signal.aborted ? "已取消" : "扫描完成"}：共查 ${checked}/${total} 条 · 超时毒正则 ${dangerCount} 条 · 高/中风险 ${slowCount} 条 · 其余线索/信息 ${state.scanResults.length - dangerCount - slowCount} 条`;
+      state.scanSummary = `${state.scanAbort.signal.aborted ? "已取消" : "扫描完成"}：已记录 ${state.scanAllResults.length}/${total} 条 · Worker 超时 ${dangerCount} 条 · 高/中风险 ${slowCount} 条 · 其他线索/信息 ${state.scanResults.length - slowCount} 条`;
     } finally {
+      state.scanMeta.completedAt = new Date().toISOString();
+      state.scanMeta.cancelled = !!state.scanAbort?.signal.aborted;
       state.scanRunning = false;
       state.scanAbort = null;
       if (!state.workerBusy && !state.workerQueue.length) killWorker();
@@ -2868,7 +2877,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     ctx?.saveSettingsDebounced?.();
     await ctx?.reloadCurrentChat?.();
     // 同步更新列表状态
-    for (const item of state.scanResults) {
+    for (const item of state.scanAllResults) {
       if (item.id === ruleId && item.type === type) item.disabled = true;
     }
     for (const tr of state.trippedMap.values()) {
@@ -2955,6 +2964,8 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     state.cleaned = true;
     diagnosticEvidence.clear();
     state.scanAbort?.abort();
+    state.scanAllResults = [];
+    state.scanResults = [];
     ++hookEpoch;
     sampleTarget = null;
     state.booted = false;
@@ -3082,6 +3093,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     runDetoxScan,
     measureRegexDiagnostics,
     getDiagnosticEvidence,
+    getDetoxReport: () => ({ ...state.scanMeta, scanRunning: state.scanRunning, summary: state.scanSummary, results: state.scanAllResults.slice() }),
     stopDetoxScan: () => { state.scanAbort?.abort(); },
     disableRuleById,
     importWasmBuffer,
@@ -3101,6 +3113,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
       scanRunning: state.scanRunning,
       scanSummary: state.scanSummary,
       scanResults: state.scanResults.slice(),
+      scanHasReport: !!state.scanMeta,
     }),
     onChange: (fn) => {
       state.listeners.add(fn);

@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.79)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.80)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -73,9 +73,7 @@ export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
   const radarVer = meta.radarVersion || RADAR_VERSION;
   const scope = rx?.scope || rx?.scopeName || "未知范围";
   const name = rx?.name || "未命名正则";
-  const level = rx?.timedOut
-    ? "HIGH/TIMEOUT"
-    : String(rx?.riskLevel || (rx?.worstMs >= 40 ? "high" : rx?.measuredSamples > 0 ? "info" : "medium")).toUpperCase();
+  const level = String(rx?.riskLevel || (rx?.timedOut || rx?.worstMs >= 40 ? "high" : rx?.measuredSamples > 0 ? "info" : "medium")).toUpperCase();
   const lines = [
     `# Freesia Turbo 单条正则检测报告 (v${ver} · Radar ${radarVer})`,
     `扫描时间：${meta.scannedAt || new Date().toISOString()}`,
@@ -93,9 +91,9 @@ export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
   } else if (rx?.measuredSamples === 0 && !rx.timedOut) {
     lines.push("- 无有效计时样本，仅作静态提示。");
   } else if (rx?.worstMs !== undefined) {
-    lines.push(`- 排毒压力测试：最坏样本耗时 ${Number(rx.worstMs).toFixed(2)}ms（每样本最多三次取中位数）${rx.timedOut ? "（已超时触发熔断）" : ""}`);
+    lines.push(`- 排毒压力测试：最坏样本耗时 ${Number(rx.worstMs).toFixed(2)}ms（每样本最多三次取中位数）${rx.timedOut ? "（隔离 Worker 压测已超时终止，不是运行期自动熔断记录）" : ""}`);
     if (rx.normalSamples > 0) lines.push(`- 常规/近期正文最坏耗时：${rx.normalWorstMs.toFixed(2)}ms`);
-    for (const p of rx.probes || []) lines.push(`- 定向探针：${p.label} · N=${p.n} / 2N=${2*p.n} · ${p.smallMs?.toFixed(3) ?? "未完成"} → ${p.largeMs?.toFixed(3) ?? "未完成"}ms${p.growth == null ? "" : " · " + p.growth.toFixed(2) + "x（低于计时分辨率时仅供参考）"}`);
+    for (const p of rx.probes || []) lines.push(`- 定向探针：${p.label} · N=${p.n} / 2N=${2*p.n} · ${p.smallMs?.toFixed(3) ?? "未完成"} → ${p.largeMs?.toFixed(3) ?? (p.capped ? "未测（主动限幅）" : "未完成")}ms${p.growth == null ? "" : " · " + p.growth.toFixed(2) + "x（低于计时分辨率时仅供参考）"}`);
   }
   if (lowRegexCost(rx)) lines.push("- 本轮样本耗时低。压测不含 HTML 渲染，不代表所有其他输入均安全。");
   else if (rx?.measuredSamples > 0) lines.push("- 匹配压测不含 HTML 渲染。");
@@ -123,6 +121,37 @@ export function formatSingleRegexBlackholeMarkdown(rx, meta = {}) {
     lines.push(`- 正则片段：\`/${String(rx.source).slice(0, 240)}/${rx.flags || ""}\``);
   }
   lines.push("", `> 加速侠仅客观提示正则性能线索，是否停用或修改由你决定；可直接把本段发给 AI 协助优化。`);
+  return lines.join("\n");
+}
+
+// Generate only when explicitly copied; the UI can still show just 25
+// findings while this report includes every checked rule, including NONE.
+export function formatDetoxReportMarkdown(report, meta = {}) {
+  const rows = Array.isArray(report?.results) ? report.results : [];
+  const counts = { high: 0, medium: 0, low: 0, info: 0, none: 0 };
+  for (const r of rows) if (Object.hasOwn(counts, r.riskLevel)) counts[r.riskLevel]++;
+  const ms = value => Number.isFinite(value) ? value.toFixed(3) + "ms" : "未测";
+  const lines = [
+    `# Freesia Turbo 全库排毒体检完整报告 (v${meta.version || "未知"} · Radar ${meta.radarVersion || RADAR_VERSION})`,
+    `- 宿主：${report?.host || "未知"} · ${report?.cancelled ? "已取消（部分结果）" : report?.scanRunning ? "扫描中（部分结果）" : "已完成"}`,
+    `- 开始：${report?.startedAt || "未知"} · 结束：${report?.completedAt || "未结束"}`,
+    `- 已记录：${rows.length}/${report?.total ?? rows.length} 条 · 包含已停用：${report?.includeDisabled ? "是" : "否"}`,
+    `- HIGH ${counts.high} · MEDIUM ${counts.medium} · LOW ${counts.low} · INFO ${counts.info} · NONE ${counts.none} · Worker 压测超时 ${rows.filter(r=>r.timedOut).length} · 未完成 ${rows.filter(r=>r.incomplete).length}`,
+    `- ${report?.summary || ""}`,
+    "- 仅包含正则表达式、匹配计时和作用范围；不含聊天原文或替换模板内容，不等同前端渲染测量。",
+  ];
+  for (const [i, r] of rows.entries()) {
+    lines.push("", `## ${i+1}. [${String(r.riskLevel || "none").toUpperCase()}] ${r.scopeName || r.scope || "未知范围"} → ${r.name || "未命名"}${r.disabled ? "（已停用）" : ""}`);
+    if (r.scopeContext?.note) lines.push(`- 作用范围：${r.scopeContext.note}`);
+    lines.push(`- findRegex：${JSON.stringify(`/${r.source ?? ""}/${r.flags || ""}`)}`,
+      `- replaceString：${r.replaceLength ?? "未知"} 字符 · runOnEdit=${!!r.runOnEdit} · substituteRegex=${r.substituteRegex ?? "未知"}`,
+      `- 常规样本：${r.normalSamples || 0} 个，最坏 ${r.normalSamples ? ms(r.normalWorstMs) : "未测"} · 全部有效样本：${r.measuredSamples || 0} 个，最坏 ${r.timedOut ? "≥" + ms(r.worstMs || r.timeoutBudgetMs) : r.measuredSamples ? ms(r.worstMs) : "未测"}`);
+    if (r.timedOut) lines.push(`- Worker 超时：${r.timeoutLabel || "未知样本"}（${r.timeoutKind || "未知类型"}）`);
+    if (r.incomplete) lines.push("- 压测未完整完成");
+    if (r.tags?.length) lines.push(`- 特征：${r.tags.join("、")}`);
+    for (const p of r.probes || []) lines.push(`- 探针：${p.label} · N=${p.n}(${p.smallSize ?? "?"}字符) / 2N=${p.n*2}(${p.largeSize ?? "?"}字符) · ${ms(p.smallMs)} → ${ms(p.largeMs)}${p.growth == null ? "" : ` · ${p.growth.toFixed(2)}x`}${p.capped ? " · 主动限幅" : ""}`);
+    for (const reason of r.reasons || []) lines.push(`- 说明：${reason}`);
+  }
   return lines.join("\n");
 }
 
@@ -241,7 +270,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.79";
+  const VERSION = "1.4.80";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -4439,6 +4468,8 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
     const stopBtn = root.querySelector(".lt-rx-scan-stop");
     if (scanBtn) scanBtn.disabled = snap.scanRunning;
     if (stopBtn) stopBtn.style.display = snap.scanRunning ? "inline-block" : "none";
+    const copyAllBtn = root.querySelector(".lt-rx-scan-copy-all");
+    if (copyAllBtn) copyAllBtn.disabled = snap.scanRunning || !snap.scanHasReport;
     const scanSt = root.querySelector(".lt-rx-scan-status");
     if (scanSt && snap.scanSummary) scanSt.textContent = snap.scanSummary;
 
@@ -4487,7 +4518,7 @@ html.st-lt-preset-burst #saved_scoped_scripts * {
               const tag = `<span class="lt-badge-pill${["HIGH", "MEDIUM"].includes(grade) ? " warn" : ""}">[${esc(grade)}] ${esc(timing)}</span>`;
               const copyIdx = resPayloads.length;
               resPayloads.push(formatSingleRegexBlackholeMarkdown(it, { version: VERSION }));
-              return `<div class="lt-rec-card" style="${it.timedOut ? "border:1px solid rgba(248,113,113,.55);background:rgba(185,75,75,.14);" : ""}">
+              return `<div class="lt-rec-card" style="${it.timedOut && grade === "HIGH" ? "border:1px solid rgba(248,113,113,.55);background:rgba(185,75,75,.14);" : ""}">
                 <div class="lt-row"><b>[${esc(it.scopeName)}] ${esc(it.name)}</b>${tag}</div>
                 ${it.reasons.length ? `<div>${esc(it.reasons.join(" · "))}</div>` : ""}
                 ${it.scopeContext?.note ? `<div>${esc(it.scopeContext.note)}</div>` : ""}
@@ -16690,7 +16721,8 @@ button.lt-btn.danger {
                       <span>连同已关闭正则一起查</span>
                     </label>
                   </div>
-                  <div class="lt-sub-status lt-rx-scan-status">点击上方「全库排毒体检」用近期消息+半截文本检测高危毒正则。</div>
+                  <div class="lt-sub-status lt-rx-scan-status">点击上方「全库排毒体检」检测正则匹配风险。</div>
+                  <div class="lt-row"><button type="button" class="lt-btn lt-rx-scan-copy-all" disabled>一键复制完整报告</button></div>
                   <div class="lt-rx-scan-results"></div>
                   <div class="lt-diag-sub">🦀 Rust fancy-regex WASM 同步熔断底座</div>
                   <div class="lt-sub-status lt-rx-wasm-status">未加载</div>
@@ -17204,6 +17236,14 @@ button.lt-btn.danger {
         if (det) det.open = true;
         const all = Boolean(root.querySelector(".lt-rx-scan-all")?.checked);
         void regexShield.runDetoxScan("", all);
+      });
+      root.querySelector(".lt-rx-scan-copy-all")?.addEventListener("click", (e) => {
+        const btn = e.currentTarget;
+        const report = regexShield.getDetoxReport();
+        if (!report?.startedAt || report.scanRunning) return;
+        copyTextSafe(formatDetoxReportMarkdown(report, { version: VERSION })).then(() => {
+          WIN.toastr?.success?.(`已复制完整报告（${report.results.length} 条正则）`, "Freesia 加速侠");
+        }).catch(() => WIN.toastr?.error?.("复制失败，请检查剪贴板权限", "Freesia 加速侠"));
       });
       root.querySelector(".lt-rx-scan-stop")?.addEventListener("click", () => {
         regexShield.stopDetoxScan();

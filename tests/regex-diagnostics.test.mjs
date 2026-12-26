@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { analyzeRegexDiagnostics } from "../modules/regex-shield.js";
 import { regexStaticAssessment, buildRegexProbePairs, runRegexDiagnostic, assessRegexProbeResults, describeRegexScope } from "../modules/regex-diagnostics.js";
 import { inspectRegexEntryRisk } from "../modules/character-card-preflight.js";
-import { formatSingleRegexBlackholeMarkdown } from "../modules/turbo-suite.js";
+import { formatSingleRegexBlackholeMarkdown, formatDetoxReportMarkdown } from "../modules/turbo-suite.js";
 import { createBlackholeRadar } from "../modules/blackhole-radar.js";
 import { createDiagnosticRunner } from "./helpers/regex-diagnostic-worker.mjs";
 
@@ -80,6 +80,55 @@ test("classification requires absolute and growth evidence, preserves real stati
   assert.match(formatSingleRegexBlackholeMarkdown({...measured,name:"测试"}), /定向探针/);
 });
 
+test("weak-only quadratic scans remain MEDIUM on slow devices, independent hazards remain HIGH", async () => {
+  const features=f(weak);
+  const base={normalSamples:1,normalWorstMs:0.5,measuredSamples:3,worstMs:60,probes:[{kind:"weak",label:"普通中文冒号正文",n:100,smallMs:15,largeMs:60,growth:4}]};
+  const slow=assessRegexProbeResults(features,rule(weak),base);
+  assert.equal(slow.riskLevel,"medium");
+  assert.match(slow.reasons.join(),/平方级/);
+  for(const timeoutKind of ["weak","normal"]) {
+    const e={...base,timedOut:true,timeoutKind,timeoutBudgetMs:140,timeoutLabel:"模拟慢设备",worstMs:140};
+    const measured=assessRegexProbeResults(features,rule(weak),e);
+    assert.equal(measured.riskLevel,"medium");
+    assert.equal(measured.timedOut,true);
+    assert.match(measured.reasons.join(),/超时/);
+    assert.match(formatSingleRegexBlackholeMarkdown(measured),/\[MEDIUM\]/);
+    assert.doesNotMatch(formatSingleRegexBlackholeMarkdown(measured),/HIGH\/TIMEOUT/);
+    assert.equal(assessRegexProbeResults({...features,nested:true},rule(weak),e).riskLevel,"high");
+  }
+  assert.equal(assessRegexProbeResults(features,rule(weak),{...base,timedOut:true,timeoutKind:"backtracking"}).riskLevel,"high");
+  const lengths=[];
+  const adaptive=await runRegexDiagnostic(features,rule(weak),[],async(_p,_f,input,budget)=>{
+    assert.equal(budget,140);
+    const n=input.split("\n").length-1;lengths.push(n);
+    return {ok:true,ms:0.01*(n/50)**2};
+  });
+  assert.deepEqual(lengths,[50,100,200,400,800]);
+  assert.equal(adaptive.riskLevel,"medium");
+  const capped=await runRegexDiagnostic(features,rule(weak),[],async()=>({ok:true,ms:20}));
+  assert.equal(capped.measuredSamples,1);
+  assert.ok(capped.probes[0].capped);
+  assert.equal(capped.riskLevel,"medium");
+});
+
+test("one-click complete detox report keeps all entries, NONE, timeout detail and full regex",()=>{
+  const rows=Array.from({length:31},(_,i)=>({name:"正则"+i,riskLevel:i===30?"medium":"none",scopeName:"预设",source:"a".repeat(300)+i,flags:"g",disabled:i===4,normalSamples:1,normalWorstMs:.2,measuredSamples:3,worstMs:2,probes:[],scopeContext:{note:"作用范围测试"},replaceString:"DO_NOT_EXPORT_TEMPLATE",normalText:"DO_NOT_EXPORT_CHAT"}));
+  Object.assign(rows[30],{timedOut:true,timeoutKind:"weak",timeoutLabel:"800行",timeoutBudgetMs:140,probes:[{kind:"weak",label:"弱锚点",n:400,smallMs:15,largeMs:null,capped:true}]});
+  const md=formatDetoxReportMarkdown({host:"TT",total:32,results:rows,includeDisabled:true,cancelled:true},{version:"1.4.80"});
+  assert.match(md,/已记录：31\/32/);
+  assert.match(md,/NONE 30/);
+  assert.match(md,/已取消（部分结果）/);
+  assert.match(md,/正则4（已停用）/);
+  assert.match(md,/31\. \[MEDIUM\].*正则30/);
+  assert.ok(md.includes("a".repeat(300)+"30"));
+  assert.match(md,/Worker 超时：800行/);
+  assert.match(md,/主动限幅/);
+  assert.doesNotMatch(md,/DO_NOT_EXPORT/);
+  const ui=fs.readFileSync(new URL("../modules/turbo-suite.js",import.meta.url),"utf8");
+  assert.match(ui,/lt-rx-scan-copy-all" disabled>一键复制完整报告/);
+  assert.match(ui,/copyTextSafe\(formatDetoxReportMarkdown\(report/);
+});
+
 test("no false passed result when Worker is unavailable, macro-substituted, cold or truncated", async () => {
   for (const result of [{ok:false,unavailable:true},{ok:false,timeout:true,coldStartTimeout:true,budgetMs:140},{ok:true,ms:0.1,truncated:true}]) {
     const r = await runRegexDiagnostic(f(anchored), rule(anchored), samples, async()=>result);
@@ -143,6 +192,8 @@ test("optional private Hemini fixture: all 25 rules use actual Worker and classi
       }
       if(/独白分行|思维链分栏/.test(r.scriptName)) {
         assert.ok(features.weakLookahead,r.scriptName);
+        assert.equal(measured.riskLevel,"medium",r.scriptName);
+        assert.equal(report.riskLevel,"medium",r.scriptName);
         assert.match(measured.scopeContext.note,/全楼层/);
         assert.ok(measured.probes.some(p=>p.kind==="weak" && p.growth>=3),r.scriptName);
       }
