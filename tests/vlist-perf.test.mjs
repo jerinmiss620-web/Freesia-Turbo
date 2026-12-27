@@ -387,7 +387,7 @@ test("vEngine disables CSS smooth scroll-behavior during virtualization and skip
   const env = createVirtualizerDomMock({ count: 40, heights });
   const scrollToCalls = [];
   env.chatEl.style = {
-    _props: new Map([["scroll-behavior", { value: "smooth", priority: "" }]]),
+    _props: new Map([["scroll-behavior", { value: "smooth", priority: "" }], ["overflow-anchor", { value: "auto", priority: "important" }]]),
     scrollBehavior: "smooth",
     getPropertyValue(k) { return this._props.get(k)?.value || ""; },
     getPropertyPriority(k) { return this._props.get(k)?.priority || ""; },
@@ -417,6 +417,8 @@ test("vEngine disables CSS smooth scroll-behavior during virtualization and skip
     await new Promise((r) => setTimeout(r, 40));
 
     assert.equal(env.chatEl.style.scrollBehavior, "auto", "虚拟化开启期间应压制 CSS smooth scroll-behavior");
+    assert.equal(env.chatEl.style.getPropertyValue("overflow-anchor"), "none");
+    assert.equal(env.chatEl.style.getPropertyPriority("overflow-anchor"), "important");
 
     // 先完成首次虚拟化挂载，再触发 ResizeObserver 高度变化：不应自己触发 DOM 重排换窗
     env.flushRaf();
@@ -438,6 +440,8 @@ test("vEngine disables CSS smooth scroll-behavior during virtualization and skip
 
     suite.setVListEnabled(false);
     assert.equal(env.chatEl.style.getPropertyValue("scroll-behavior"), "smooth", "停用虚拟化后应原样恢复宿主 scroll-behavior");
+    assert.equal(env.chatEl.style.getPropertyValue("overflow-anchor"), "auto");
+    assert.equal(env.chatEl.style.getPropertyPriority("overflow-anchor"), "important");
     suite.cleanup();
   } finally {
     globalThis.window = prevWin;
@@ -494,6 +498,72 @@ test("vEngine yields to active TT native virtualization, but allows manual overr
     suite.setVListEnabled(false);
     suite.cleanup();
   } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+  }
+});
+
+test("vEngine projects jumps into long spacer regions onto the requested floor, never anchors to the distant pinned tail", async () => {
+  const count = 1800;
+  const heights = Array.from({ length: count }, (_, i) => i >= count - 3 ? 140 : 200 + (i % 7) * 110);
+  const env = createVirtualizerDomMock({ count, heights });
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.window = env.win;
+  globalThis.document = env.doc;
+  let suite;
+  try {
+    suite = createTurboSuite();
+    suite.boot();
+    suite.setVListEnabled(true);
+    await new Promise((r) => setTimeout(r, 40));
+    env.flushRaf();
+    const mounted = () => env.chatEl.children.filter(c => c.classList.contains("mes"));
+    const visible = () => mounted().filter(c => {
+      const r = c.getBoundingClientRect();
+      return r.bottom > 0 && r.top < env.chatEl.clientHeight;
+    }).map(c => Number(c.getAttribute("mesid")));
+    const scroll = (top) => {
+      env.chatEl.scrollTop = Math.max(0, Math.min(top, env.chatEl.scrollHeight - env.chatEl.clientHeight));
+      for (const fn of env.scrollListeners) fn();
+      env.flushRaf();
+      env.deliverResize(mounted());
+      env.flushRaf();
+    };
+
+    env.deliverResize(mounted());
+    const gap = env.chatEl.children.find(c => c.hasAttribute("data-lt-vspacer") && parseFloat(c.style.height) > 100000);
+    assert.ok(gap, "a long offscreen gap should exist");
+    const [start, end] = gap.getAttribute("data-lt-vspacer").split(":").map(Number);
+    const bounds = gap.getBoundingClientRect();
+    const target = Math.floor((start + end) / 2);
+    // Drag the scrollbar straight into the middle of an unmounted range.
+    scroll(bounds.top + env.chatEl.scrollTop + bounds.height * (target - start) / (end - start));
+    assert.ok(visible().some(i => Math.abs(i - target) <= 2), `jump to floor ${target} must show that neighborhood, saw ${visible()} (scrollTop=${env.chatEl.scrollTop})`);
+
+    // Return to the top, then traverse the whole chat using mixed wheel/page/fast-scroll steps.
+    scroll(0);
+    assert.equal(visible()[0], 0);
+    let last = visible()[0];
+    for (let i = 0; i < 1800 && !visible().includes(count - 1); i++) {
+      scroll(env.chatEl.scrollTop + [360, 900, 4500][i % 3]);
+      const ids = visible();
+      assert.ok(ids.length > 0, `viewport must contain real messages after scroll ${i}, last floor ${last}`);
+      assert.ok(ids[0] >= last, `downward scroll must not jump back: ${last} -> ${ids[0]}`);
+      last = ids[0];
+    }
+    assert.ok(visible().includes(count - 1), `must reach the final floor, got ${visible()}`);
+    assert.ok(mounted().length < 70, "virtualizer must remain bounded");
+    // Scroll from the tail into a distant gap, and turn virtualization off without losing the reading position.
+    scroll(env.chatEl.scrollHeight * 0.48);
+    const beforeDisable = visible()[0];
+    assert.ok(beforeDisable > 0 && beforeDisable < count - 1);
+    suite.setVListEnabled(false);
+    assert.equal(mounted().length, count);
+    assert.equal(visible()[0], beforeDisable, "disable must restore all rows without jumping away from the current floor");
+  } finally {
+    suite?.setVListEnabled(false);
+    suite?.cleanup();
     globalThis.window = prevWin;
     globalThis.document = prevDoc;
   }
