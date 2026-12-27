@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createTurboSuite } from "../modules/turbo-suite.js";
 
-function createVirtualizerDomMock({ count = 40, heights = null } = {}) {
+function createVirtualizerDomMock({ count = 40, heights = null, margins = null, cssGap = 0 } = {}) {
   let computedStyleCalls = 0;
   let rectCalls = 0;
   let insertBeforeCalls = 0;
@@ -10,6 +10,7 @@ function createVirtualizerDomMock({ count = 40, heights = null } = {}) {
   let resizeObserverCallback = null;
   const observedSet = new Set();
   const scrollListeners = new Set();
+  const wheelListeners = new Set();
   let rafQueue = [];
   let nextRafId = 1;
 
@@ -32,6 +33,7 @@ function createVirtualizerDomMock({ count = 40, heights = null } = {}) {
       children: [],
       style,
       _realHeight: realHeight,
+      _marginY: isMes && margins ? margins[mesid] || 0 : 0,
       get isConnected() {
         let cur = this;
         while (cur) {
@@ -90,15 +92,15 @@ function createVirtualizerDomMock({ count = 40, heights = null } = {}) {
     if (ch.hasAttribute("data-lt-vspacer")) {
       return parseFloat(ch.style.height) || 0;
     }
-    return ch._realHeight || 220;
+    return (ch._realHeight || 220) + ch._marginY;
   }
 
   function getChildYBounds(target) {
     let y = 0;
     for (const ch of chatEl.children) {
       const h = childHeight(ch);
-      if (ch === target) return { top: y, bottom: y + h };
-      y += h;
+      if (ch === target) return { top: y, bottom: y + h - (ch._marginY || 0) };
+      y += h + cssGap;
     }
     return { top: 0, bottom: 0 };
   }
@@ -116,13 +118,16 @@ function createVirtualizerDomMock({ count = 40, heights = null } = {}) {
     get scrollHeight() {
       let sum = 0;
       for (const ch of this.children) sum += childHeight(ch);
-      return sum;
+      return sum + Math.max(0, this.children.length - 1) * cssGap;
     },
-    addEventListener(ev, fn) {
-      if (ev === "scroll") scrollListeners.add(fn);
+    addEventListener(ev, fn, opts) {
+      const listeners = ev === "scroll" ? scrollListeners : ev === "wheel" ? wheelListeners : null;
+      listeners?.add(fn);
+      opts?.signal?.addEventListener("abort", () => listeners?.delete(fn), { once:true });
     },
     removeEventListener(ev, fn) {
       if (ev === "scroll") scrollListeners.delete(fn);
+      if (ev === "wheel") wheelListeners.delete(fn);
     },
     contains: (other) => Boolean(other && (other === chatEl || other.parentElement === chatEl)),
     querySelector: (sel) => {
@@ -226,8 +231,8 @@ function createVirtualizerDomMock({ count = 40, heights = null } = {}) {
     },
     getComputedStyle(el) {
       computedStyleCalls += 1;
-      if (el === chatEl) return { rowGap: "0px" };
-      return { display: "block", marginTop: "0px", marginBottom: "0px" };
+      if (el === chatEl) return { rowGap: cssGap + "px" };
+      return { display: "block", marginTop: "0px", marginBottom: (el._marginY || 0) + "px" };
     },
     getSelection: () => null,
     addEventListener() {},
@@ -280,6 +285,7 @@ function createVirtualizerDomMock({ count = 40, heights = null } = {}) {
     chatEl,
     mesNodes,
     scrollListeners,
+    wheelListeners,
     flushRaf,
     deliverResize,
     resetCounters,
@@ -566,5 +572,102 @@ test("vEngine projects jumps into long spacer regions onto the requested floor, 
     suite?.cleanup();
     globalThis.window = prevWin;
     globalThis.document = prevDoc;
+  }
+});
+
+test("vEngine reaches the last floor through modeled unequal CSS margins around floors 1770–1772", async () => {
+  const count = 1800;
+  const heights = Array.from({ length: count }, (_, i) => i < 1745 ? 180 : 180 + (i % 3) * 60);
+  // A theme/hidden-floor presentation can yield different actual outer heights
+  // from the one sampled margin. Each wheel step must still advance.
+  const margins = Array.from({ length: count }, (_, i) => i < 1745 ? 100 : 0);
+  const env = createVirtualizerDomMock({ count, heights, margins, cssGap: 8 });
+  const previous = [globalThis.window, globalThis.document];
+  globalThis.window = env.win;
+  globalThis.document = env.doc;
+  let suite;
+  try {
+    suite = createTurboSuite(); suite.boot(); suite.setVListEnabled(true);
+    await new Promise(r => setTimeout(r, 35)); env.flushRaf();
+    const mounted = () => env.chatEl.children.filter(c => c.classList.contains("mes"));
+    const visible = () => mounted().filter(c => {
+      const r = c.getBoundingClientRect();
+      return r.bottom > 0 && r.top < env.chatEl.clientHeight;
+    }).map(c => Number(c.getAttribute("mesid")));
+    const scroll = top => {
+      env.chatEl.scrollTop = Math.max(0, Math.min(top, env.chatEl.scrollHeight - env.chatEl.clientHeight));
+      for (const fn of env.scrollListeners) fn();
+      env.flushRaf(); env.deliverResize(mounted()); env.flushRaf();
+    };
+    env.deliverResize(mounted());
+    const gap = env.chatEl.children.find(c => c.hasAttribute("data-lt-vspacer") && parseFloat(c.style.height) > 100000);
+    const [a,b] = gap.getAttribute("data-lt-vspacer").split(":").map(Number);
+    const r = gap.getBoundingClientRect();
+    scroll(env.chatEl.scrollTop + r.top + r.height * (1765-a)/(b-a));
+    let last = visible()[0];
+    const path = [last];
+    for (let i = 0; i < 400 && !visible().includes(1799); i++) {
+      for (const fn of env.wheelListeners) fn({ deltaY:120, deltaX:0, deltaMode:0 });
+      scroll(env.chatEl.scrollTop + 120);
+      const next = visible()[0];
+      path.push(next);
+      if (next < last) {
+        assert.fail(`downward wheel jumped back at step ${i}: ${last} -> ${next}; recent ${path.slice(-25).join(",")}`);
+      }
+      last = next;
+    }
+    assert.ok(visible().includes(1799), `stuck before tail: ${path.slice(-25).join(",")}`);
+    assert.equal(suite.virtualizerStatus().active, true, "normal forward progress must not trigger the safety fallback");
+    assert.ok(mounted().length < 70);
+  } finally {
+    suite?.setVListEnabled(false); suite?.cleanup();
+    [globalThis.window, globalThis.document] = previous;
+  }
+});
+
+test("vEngine fails open if repeated forward wheel frames never advance past the same floor interval", async () => {
+  const count = 1800;
+  const env = createVirtualizerDomMock({ count, heights: Array(count).fill(240) });
+  const previous = [globalThis.window, globalThis.document];
+  globalThis.window = env.win;
+  globalThis.document = env.doc;
+  let suite;
+  try {
+    suite = createTurboSuite(); suite.boot(); suite.setVListEnabled(true);
+    await new Promise(r => setTimeout(r, 35)); env.flushRaf();
+    const mounted = () => env.chatEl.children.filter(c => c.classList.contains("mes"));
+    const scroll = top => {
+      env.chatEl.scrollTop = Math.max(0, Math.min(top, env.chatEl.scrollHeight - env.chatEl.clientHeight));
+      for (const fn of env.scrollListeners) fn();
+      env.flushRaf(); env.deliverResize(mounted()); env.flushRaf();
+    };
+    env.deliverResize(mounted());
+    scroll(1770 * 240);
+    assert.ok(env.mesNodes[1770].isConnected, "start inside the reported interval");
+    // Reproduce an asynchronous host/theme correction that repeatedly resets
+    // the same physical interval despite genuine forward wheel inputs.
+    for (let i = 0; i < 10 && suite.virtualizerStatus().active; i++) {
+      const base = env.mesNodes[1770].getBoundingClientRect().top + env.chatEl.scrollTop;
+      scroll(base); // Host's asynchronous reset; no wheel intent.
+      for (const fn of env.wheelListeners) fn({ deltaY:360, deltaX:0, deltaMode:0 });
+      scroll(env.chatEl.scrollTop + 360); // Genuine forward scroll from the reset position.
+    }
+    const result = suite.virtualizerStatus();
+    assert.equal(result.active, false, "unrecoverable wheel loop must return scrolling to ST");
+    assert.match(result.reason, /恢复原生聊天滚动/);
+    assert.equal(mounted().length, count, "return every original row, not a partial list");
+    assert.ok(env.chatEl.children.every(c => !c.hasAttribute("data-lt-vspacer")));
+    assert.equal(env.scrollListeners.size, 0);
+    assert.equal(env.wheelListeners.size, 0);
+    // Native scrolling can reach the actual end; user can manually retry virtualizer.
+    env.chatEl.scrollTop = env.chatEl.scrollHeight - env.chatEl.clientHeight;
+    const tail = env.mesNodes[count-1].getBoundingClientRect();
+    assert.ok(tail.bottom <= env.chatEl.clientHeight + 1 && tail.bottom > 0);
+    suite.setVListEnabled(false); suite.setVListEnabled(true);
+    env.flushRaf();
+    assert.equal(suite.virtualizerStatus().active, true, "manual re-enable clears the page-local fallback");
+  } finally {
+    suite?.setVListEnabled(false); suite?.cleanup();
+    [globalThis.window, globalThis.document] = previous;
   }
 });

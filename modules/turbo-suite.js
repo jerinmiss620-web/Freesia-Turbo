@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.85)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.86)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -295,7 +295,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.85";
+  const VERSION = "1.4.86";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -1512,6 +1512,8 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     metricsDirty: true,
     ignoreNextScrollTop: null,
     ignoreScrollUntil: 0,
+    wheelProgress: null,
+    pausedReason: "",
     earlyCroppedAt: 0,
     pendingBulkCrop: false,
     pendingBulkTimer: null,
@@ -1851,7 +1853,8 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
       const rect = node.getBoundingClientRect();
       if (rect.height <= 0 || rect.bottom <= viewTop) continue;
       const project = (y) => {
-        if (item) return { index: item.index, topRel: rect.top - chatRect.top, fraction: null, mounted: true };
+        if (item) return { index: item.index, topRel: rect.top - chatRect.top, fraction: null,
+          progress: item.index + Math.max(0, Math.min(0.999999, (y - rect.top) / rect.height)) };
         const span = offsets[gapEnd] - offsets[gapStart];
         const ratio = Math.max(0, Math.min(1, (y - rect.top) / rect.height));
         const modelY = offsets[gapStart] + ratio * span;
@@ -1861,7 +1864,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
         // 而不是把远处固定挂载的末楼当作锚点拖回去。
         const fraction = itemHeight > 0 ? Math.max(0, Math.min(0.999999, (modelY - offsets[index]) / itemHeight)) : 0;
         return { index, topRel: rect.top - chatRect.top,
-          fraction: y >= rect.top ? fraction : null, mounted: false };
+          fraction: y >= rect.top ? fraction : null, progress: index + fraction };
       };
       if (!first) {
         first = project(viewTop);
@@ -1872,6 +1875,46 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
       if (rect.bottom >= viewBottom) break;
     }
     return first ? { first, last } : null;
+  }
+
+  // 只消费真实滚轮输入对应的滚动帧。若无法继续推进楼层位置，
+  // 不允许加速器无限反向拉扯；本页面安全退出虚拟化，其余加速不受影响。
+  function recordVListWheel(event) {
+    if (event.defaultPrevented || event.ctrlKey || Math.abs(event.deltaX || 0) >= Math.abs(event.deltaY || 0)) return;
+    const direction = Math.sign(event.deltaY);
+    if (!direction) return;
+    const now = WIN.performance.now();
+    let wheel = vEngine.wheelProgress;
+    if (!wheel || wheel.direction !== direction || now - wheel.at > 1250) {
+      wheel = vEngine.wheelProgress = { direction, at: now, pending: 0, best: null, stalled: 0, frames: 0 };
+    }
+    const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? (vEngine.chatEl?.clientHeight || 800) : 1;
+    wheel.pending += Math.abs(event.deltaY) * scale;
+    wheel.at = now;
+  }
+
+  function checkVListWheelProgress(projection, viewHeight, scrollTop, atBottom) {
+    const wheel = vEngine.wheelProgress;
+    if (!wheel || !wheel.pending) return false;
+    const distance = wheel.pending;
+    wheel.pending = 0;
+    if (WIN.performance.now() - wheel.at > 1250 || !projection?.first.visible
+        || (wheel.direction > 0 ? atBottom : scrollTop <= 1)) {
+      wheel.best = null; wheel.stalled = 0; wheel.frames = 0;
+      return false;
+    }
+    const position = wheel.direction * projection.first.progress;
+    if (wheel.best === null || position > wheel.best + 0.000001) {
+      wheel.best = position; wheel.stalled = 0; wheel.frames = 0;
+      return false;
+    }
+    wheel.stalled += Math.min(distance, viewHeight * 2);
+    wheel.frames += 1;
+    if (wheel.frames < 4 || wheel.stalled < Math.max(900, viewHeight * 1.5)) return false;
+    vEngine.pausedReason = "检测到同向滚动反复无法推进 · 已恢复原生聊天滚动";
+    log(`聊天滚动保护退出虚拟化：楼层 ${vEngine.items[projection.first.index]?.mesid ?? projection.first.index}，恢复全部楼层`);
+    stopVirtualizer();
+    return true;
   }
 
   function ingestCurrentDomMessages(...args) {
@@ -2037,14 +2080,13 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     let anchorIdx = -1;
     let anchorTopRel = 0;
     let anchorFraction = null;
-    let anchorWasMounted = false;
     const projection = wasAtBottom ? null : projectChatViewport(chatEl, chatRect, viewHeight);
+    if (checkVListWheelProgress(projection, viewHeight, scrollTop, wasAtBottom)) return;
     if (projection?.first.visible) {
       anchorIdx = projection.first.index;
       anchorItem = vEngine.items[anchorIdx];
       anchorTopRel = projection.first.topRel;
       anchorFraction = projection.first.fraction;
-      anchorWasMounted = projection.first.mounted;
     }
 
     const wantedSet = collectPinnedIndices(chatEl);
@@ -2109,56 +2151,23 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     for (let i = winStart; i <= winEnd; i++) wantedSet.add(i);
     const wantedIndices = Array.from(wantedSet).sort((a, b) => a - b);
 
-    // 向下滚动等无需在锚点上方挂载历史节点时：提前读取即将被卸载楼层的真实高度，彻底避免 DOM 写入后的强制同步回流
-    let hasMountAboveAnchor = false;
-    let preComputedDelta = null;
-    if (!wasAtBottom && anchorWasMounted && anchorItem && anchorIdx > 0 && !metricsChanged) {
-      for (let i = 0; i < wantedIndices.length; i++) {
-        const idx = wantedIndices[i];
-        if (idx >= anchorIdx) break;
-        if (!vEngine.items[idx]?.el?.isConnected) {
-          hasMountAboveAnchor = true;
-          break;
+    // 在卸载前记录真实高度，保留高度缓存，但不再把近似外边距或
+    // 占位的声明高度当作滚动补偿真值。DOM 写入后仅用实际可见锚点校正。
+    let outgoingMeasured = false;
+    // 初次批量切入不扫描1800楼的真实布局，只在已裁切的小窗口换窗时补测。
+    if (vEngine.lastLayoutSig && chatEl.children.length <= Math.max(64, overscan * 8 + 16)) {
+      for (const node of chatEl.children) {
+        const item = isMesElement(node) ? vEngine.itemByEl.get(node) : null;
+        if (!item || wantedSet.has(item.index)) continue;
+        const height = measureOuterHeight(node);
+        if (height !== null && (!item.measured || Math.abs(height - item.height) > 1.5)) {
+          item.height = height;
+          item.measured = true;
+          outgoingMeasured = true;
         }
-      }
-      if (!hasMountAboveAnchor) {
-        let oldAboveH = 0;
-        let preMeasuredAny = false;
-        let canPreCompute = true;
-        for (const gap of vEngine.gaps.values()) {
-          if (vEngine.items[gap.start] !== gap.firstItem || vEngine.items[gap.end - 1] !== gap.lastItem) {
-            canPreCompute = false;
-            break;
-          }
-          if (gap.end <= anchorIdx) {
-            const gh = Number.isFinite(gap.lastHeight) ? gap.lastHeight : (parseFloat(gap.el.style.height) || 0);
-            oldAboveH += gh + vEngine.rowGap;
-          } else if (gap.start < anchorIdx) {
-            canPreCompute = false;
-            break;
-          }
-        }
-        if (canPreCompute) {
-          for (let idx = 0; idx < anchorIdx; idx++) {
-            const it = vEngine.items[idx];
-            if (!it?.el?.isConnected || wantedSet.has(idx)) continue;
-            const curH = measureOuterHeight(it.el);
-            if (curH === null) {
-              canPreCompute = false;
-              break;
-            }
-            if (!it.measured || Math.abs(curH - it.height) > 1.5) {
-              it.height = curH;
-              it.measured = true;
-              preMeasuredAny = true;
-            }
-            oldAboveH += curH;
-          }
-        }
-        if (preMeasuredAny) rebuildOffsets();
-        if (canPreCompute) preComputedDelta = { oldAboveH };
       }
     }
+    if (outgoingMeasured) rebuildOffsets();
 
     // 预计算多段间隙占位（兼容任意位置的固定楼层与末楼锚点）
     const gapSpecs = [];
@@ -2172,24 +2181,6 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
         }
       }
       gapCursor = idx + 1;
-    }
-
-    let expectedAboveDelta = null;
-    if (preComputedDelta !== null) {
-      let newAboveH = 0;
-      let canFinishPre = true;
-      for (let i = 0; i < gapSpecs.length; i++) {
-        const spec = gapSpecs[i];
-        if (spec.end <= anchorIdx) {
-          newAboveH += spec.height + vEngine.rowGap;
-        } else if (spec.start < anchorIdx) {
-          canFinishPre = false;
-          break;
-        }
-      }
-      if (canFinishPre) {
-        expectedAboveDelta = newAboveH - preComputedDelta.oldAboveH;
-      }
     }
 
     const layoutSig =
@@ -2351,16 +2342,6 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
             setChatScrollTopInstant(chatEl, targetTop);
           }
           scrMode = "bottom";
-        } else if (expectedAboveDelta !== null) {
-          const nextTop = Math.max(0, scrollTop + expectedAboveDelta);
-          // DOM 摘挂可能让浏览器临时 clamp scrollTop；以写入前的位置为基准。
-          if (Math.abs(nextTop - chatEl.scrollTop) > 0.5) {
-            vEngine.ignoreNextScrollTop = nextTop;
-            vEngine.ignoreScrollUntil = WIN.performance.now() + 260;
-            setChatScrollTopInstant(chatEl, nextTop);
-            scrDelta = expectedAboveDelta;
-          }
-          scrMode = "anchor-pre";
         } else if (anchorItem && anchorItem.el.isConnected) {
           const newRect = anchorItem.el.getBoundingClientRect();
           const newTopRel = newRect.top - chatRect.top;
@@ -2544,10 +2525,11 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     vEngine.lastVisStart = -1;
     vEngine.lastVisEnd = -1;
     vEngine.lastLayoutSig = "";
+    vEngine.wheelProgress = null;
   }
 
   function startVirtualizer() {
-    if (vEngine.active) return;
+    if (vEngine.active || vEngine.pausedReason) return;
     const ext = getExternalSurfaceInfo();
     if (ext.active) {
       log(`检测到 ${ext.owner} 聊天接口，加速侠 DOM 虚拟化自动避让`);
@@ -2595,6 +2577,8 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
 
     vEngine.scrollAbort = new WIN.AbortController();
     const opts = { passive: true, signal: vEngine.scrollAbort.signal };
+    // 单一 passive 监听，随现有 scrollAbort 一起释放；仅真实滚动帧执行守卫。
+    chatEl.addEventListener("wheel", recordVListWheel, opts);
     chatEl.addEventListener(
       "scroll",
       () => {
@@ -2913,6 +2897,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
     }
     vEngine.scrollAbort?.abort();
     vEngine.scrollAbort = null;
+    vEngine.wheelProgress = null;
 
     if (vEngine.mutationObserver) {
       vEngine.mutationObserver.disconnect();
@@ -2980,7 +2965,8 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
           managed === false ? "TT 原生虚拟化已关，使用酒馆普通分页" : "检测到 TT 聊天接口，原生虚拟化状态未知";
       }
     } else if (ext.active) reason = ext.owner + " 已接管";
-    return {active:vEngine.active && !ext.active, reason};
+    if (!vEngine.active && vEngine.pausedReason) reason = vEngine.pausedReason;
+    return {active:vEngine.active && !ext.active, reason, paused:Boolean(vEngine.pausedReason)};
   }
 
   function getVirtualizerStats() {
@@ -3009,6 +2995,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   }
 
   function setVListEnabled(enabled) {
+    vEngine.pausedReason = "";
     state.vListEnabled = Boolean(enabled);
     saveVListPrefs();
     if (state.vListEnabled) {
@@ -3058,7 +3045,10 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
       ttOverrideChk.disabled = Boolean(ext.ttManaged);
     }
     if (badge) {
-      if (state.vListEnabled && ext.active) {
+      if (state.vListEnabled && vEngine.pausedReason) {
+        badge.textContent = "已保护回退";
+        badge.classList.remove("on");
+      } else if (state.vListEnabled && ext.active) {
         badge.textContent = "已避让";
         badge.classList.remove("on");
       } else {
@@ -3077,7 +3067,9 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
           : ext.ltReason
             ? ` · 轻酒馆状态：${ext.ltReason}`
             : "";
-      if (state.vListEnabled && ext.active) {
+      if (state.vListEnabled && vEngine.pausedReason) {
+        status.textContent = `${vEngine.pausedReason} · 当前实装 ${s.mountedMes} 楼 · 如需重试可关闭再开启`;
+      } else if (state.vListEnabled && ext.active) {
         const overrideTip =
           ext.ttApiPresent && !ext.ttManaged && !state.vListAllowTtOverride
             ? " · 如需对比加速侠虚拟化，可勾选上方「TT 关原生时允许加速侠接管」"
