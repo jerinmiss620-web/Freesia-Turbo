@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.86) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.87) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -16,7 +16,7 @@ import { createChatMediaGuard } from "./modules/chat-media-guard.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.86";
+const VERSION = "1.4.87";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -168,6 +168,7 @@ function syncSettingsDrawer() {
   const vline = drawer.querySelector(".ft-d-vlist-note");
   if (vline) {
     const label = status.paused ? status.reason + " · 关闭再开启可重试" :
+      status.nativeTail ? `历史虚拟化运行中 · 末段原生连续滚动 ${status.nativeTailFloors} 楼` :
       status.reason ? status.reason + " · 加速侠已避让" :
       status.active ? "加速侠虚拟化运行中" : st.vlist ? "等待聊天挂载" : "";
     if (vline.textContent !== label) vline.textContent = label;

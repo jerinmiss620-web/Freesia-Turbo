@@ -8,6 +8,7 @@ function createVirtualizerDomMock({ count = 40, heights = null, margins = null, 
   let insertBeforeCalls = 0;
   let removeCalls = 0;
   let resizeObserverCallback = null;
+  let mutationObserverCallback = null;
   const observedSet = new Set();
   const scrollListeners = new Set();
   const wheelListeners = new Set();
@@ -225,6 +226,7 @@ function createVirtualizerDomMock({ count = 40, heights = null, margins = null, 
       disconnect() { observedSet.clear(); }
     },
     MutationObserver: class FakeMutationObserver {
+      constructor(cb) { mutationObserverCallback = cb; }
       observe() {}
       disconnect() {}
       takeRecords() { return []; }
@@ -288,6 +290,7 @@ function createVirtualizerDomMock({ count = 40, heights = null, margins = null, 
     wheelListeners,
     flushRaf,
     deliverResize,
+    deliverMutation: (addedNodes, removedNodes) => mutationObserverCallback?.([{type:"childList",target:chatEl,addedNodes,removedNodes}]),
     resetCounters,
     getCounts: () => ({ computedStyleCalls, rectCalls, insertBeforeCalls, removeCalls }),
   };
@@ -393,7 +396,7 @@ test("vEngine disables CSS smooth scroll-behavior during virtualization and skip
   const env = createVirtualizerDomMock({ count: 40, heights });
   const scrollToCalls = [];
   env.chatEl.style = {
-    _props: new Map([["scroll-behavior", { value: "smooth", priority: "" }], ["overflow-anchor", { value: "auto", priority: "important" }]]),
+    _props: new Map([["scroll-behavior", { value: "smooth", priority: "" }], ["overflow-anchor", { value: "auto", priority: "important" }], ["scroll-snap-type", { value:"y mandatory", priority:"important" }]]),
     scrollBehavior: "smooth",
     getPropertyValue(k) { return this._props.get(k)?.value || ""; },
     getPropertyPriority(k) { return this._props.get(k)?.priority || ""; },
@@ -425,6 +428,8 @@ test("vEngine disables CSS smooth scroll-behavior during virtualization and skip
     assert.equal(env.chatEl.style.scrollBehavior, "auto", "虚拟化开启期间应压制 CSS smooth scroll-behavior");
     assert.equal(env.chatEl.style.getPropertyValue("overflow-anchor"), "none");
     assert.equal(env.chatEl.style.getPropertyPriority("overflow-anchor"), "important");
+    assert.equal(env.chatEl.style.getPropertyValue("scroll-snap-type"), "none");
+    assert.equal(env.chatEl.style.getPropertyPriority("scroll-snap-type"), "important");
 
     // 先完成首次虚拟化挂载，再触发 ResizeObserver 高度变化：不应自己触发 DOM 重排换窗
     env.flushRaf();
@@ -448,6 +453,8 @@ test("vEngine disables CSS smooth scroll-behavior during virtualization and skip
     assert.equal(env.chatEl.style.getPropertyValue("scroll-behavior"), "smooth", "停用虚拟化后应原样恢复宿主 scroll-behavior");
     assert.equal(env.chatEl.style.getPropertyValue("overflow-anchor"), "auto");
     assert.equal(env.chatEl.style.getPropertyPriority("overflow-anchor"), "important");
+    assert.equal(env.chatEl.style.getPropertyValue("scroll-snap-type"), "y mandatory");
+    assert.equal(env.chatEl.style.getPropertyPriority("scroll-snap-type"), "important");
     suite.cleanup();
   } finally {
     globalThis.window = prevWin;
@@ -669,5 +676,118 @@ test("vEngine fails open if repeated forward wheel frames never advance past the
   } finally {
     suite?.setVListEnabled(false); suite?.cleanup();
     [globalThis.window, globalThis.document] = previous;
+  }
+});
+
+test("native tail is contiguous before floor 1770 and never mutates DOM or scrollTop through final floor", async () => {
+  const count = 1800;
+  const env = createVirtualizerDomMock({ count, heights: Array(count).fill(240) });
+  const {chatEl, mesNodes} = env;
+  const previous = [globalThis.window, globalThis.document];
+  globalThis.window = env.win;
+  globalThis.document = env.doc;
+  let suite;
+  let corrections=0;
+  chatEl.scrollTo = ({top}) => { corrections++; chatEl.scrollTop = top; };
+  const mounted = () => chatEl.children.filter(c => c.classList.contains("mes"));
+  const move = top => {
+    chatEl.scrollTop=Math.max(0,Math.min(top,chatEl.scrollHeight-chatEl.clientHeight));
+    for(const fn of env.scrollListeners)fn();
+    env.flushRaf(); env.deliverResize(mounted()); env.flushRaf();
+  };
+  try {
+    // Ordinary opening at bottom remains a small window until user interaction.
+    chatEl.scrollTop = chatEl.scrollHeight - chatEl.clientHeight;
+    suite=createTurboSuite();suite.boot();suite.setVListEnabled(true);
+    await new Promise(r=>setTimeout(r,35));env.flushRaf();
+    assert.equal(Boolean(suite.virtualizerStatus().nativeTail),false);
+    assert.ok(mounted().length < 30, "initial bottom crop must not mount the entire tail");
+    move(0);
+    move(1754*240);
+    assert.ok(mesNodes.slice(1744).every(el=>el.parentElement===chatEl), "every original tail row is connected");
+    assert.equal(suite.virtualizerStatus().nativeTail,true);
+    const gaps=chatEl.children.filter(n=>n.hasAttribute("data-lt-vspacer")).map(n=>[n,n.style.height]);
+    env.resetCounters(); corrections=0;
+    // Change real heights after remounting, simulating delayed card/iframe rendering.
+    for(let i=1758;i<1778;i+=3) mesNodes[i]._realHeight+=180;
+    env.deliverResize(mounted()); env.flushRaf();
+    for(let i=0;i<180;i++){
+      for(const fn of env.wheelListeners)fn({deltaY:120,deltaX:0,deltaMode:0});
+      move(chatEl.scrollTop+120);
+      if(chatEl.scrollHeight-chatEl.clientHeight-chatEl.scrollTop<=1)break;
+    }
+    assert.ok(chatEl.scrollHeight-chatEl.clientHeight-chatEl.scrollTop<=1, "native scrolling can reach its physical end");
+    assert.equal(suite.virtualizerStatus().nativeTail,true);
+    assert.equal(suite.virtualizerStatus().active,true);
+    assert.ok(mesNodes[1799].getBoundingClientRect().bottom <= chatEl.clientHeight+1);
+    assert.equal(env.getCounts().insertBeforeCalls,0,"no mounting inside the native tail");
+    assert.equal(env.getCounts().removeCalls,0,"no unmounting inside the native tail");
+    assert.equal(corrections,0,"no programmatic scroll correction inside native tail");
+    for(const [node,height] of gaps) {
+      assert.equal(node.parentElement,chatEl);
+      assert.equal(node.style.height,height,"historical spacers must not change inside native tail");
+    }
+    move(240*900);
+    assert.equal(suite.virtualizerStatus().nativeTail,false,"return to ordinary history virtualization when leaving the tail");
+    assert.ok(mounted().length < 40);
+  } finally {
+    suite?.setVListEnabled(false);suite?.cleanup();
+    [globalThis.window,globalThis.document]=previous;
+  }
+});
+
+test("wheel fallback works even when no native scroll event is emitted", async () => {
+  const count=1800;
+  const env=createVirtualizerDomMock({count,heights:Array(count).fill(240)});
+  const previous=[globalThis.window,globalThis.document];
+  globalThis.window=env.win;globalThis.document=env.doc;
+  let suite;
+  try {
+    suite=createTurboSuite();suite.boot();suite.setVListEnabled(true);
+    await new Promise(r=>setTimeout(r,35));env.flushRaf();
+    env.chatEl.scrollTop=1770*240;
+    for(const fn of env.scrollListeners)fn();
+    env.flushRaf();
+    for(let i=0;i<12 && suite.virtualizerStatus().active;i++){
+      // The host/browser consumes the wheel but never emits a scroll event.
+      for(const fn of env.wheelListeners)fn({deltaY:360,deltaX:0,deltaMode:0});
+      env.flushRaf();
+    }
+    assert.equal(suite.virtualizerStatus().active,false);
+    assert.match(suite.virtualizerStatus().reason,/恢复原生聊天滚动/);
+    assert.equal(env.chatEl.children.filter(c=>c.classList.contains("mes")).length,count);
+    assert.equal(env.wheelListeners.size,0);
+  } finally {
+    suite?.setVListEnabled(false);suite?.cleanup();
+    [globalThis.window,globalThis.document]=previous;
+  }
+});
+
+test("external same-batch DOM move and removed spacer do not discard the detached history", async () => {
+  const count=1800;
+  const env=createVirtualizerDomMock({count,heights:Array(count).fill(240)});
+  const previous=[globalThis.window,globalThis.document];
+  globalThis.window=env.win;globalThis.document=env.doc;
+  let suite;
+  try {
+    suite=createTurboSuite();suite.boot();suite.setVListEnabled(true);
+    await new Promise(r=>setTimeout(r,35));env.flushRaf();
+    const runSoon=async()=>{await new Promise(r=>setTimeout(r,30));env.flushRaf();};
+    const gap=env.chatEl.children.find(c=>c.hasAttribute("data-lt-vspacer"));
+    const moved=env.chatEl.children.find(c=>c.classList.contains("mes"));
+    assert.ok(gap&&moved);
+    // Reparenting within the same batch is not a deletion.
+    moved.remove();env.chatEl.insertBefore(moved,env.chatEl.firstChild);
+    env.deliverMutation([moved],[moved]);await runSoon();
+    // A third-party removes an isolated spacer; old mounted rows still exist.
+    const realGap=env.chatEl.children.find(c=>c.hasAttribute("data-lt-vspacer"));
+    realGap.remove();env.deliverMutation([], [realGap]);await runSoon();
+    suite.setVListEnabled(false);
+    const rows=env.chatEl.children.filter(c=>c.classList.contains("mes"));
+    assert.equal(rows.length,count,"do not lose any actual floor when a third-party moves DOM");
+    assert.deepEqual(rows.map(c=>Number(c.getAttribute("mesid"))),Array.from({length:count},(_,i)=>i));
+  } finally {
+    suite?.setVListEnabled(false);suite?.cleanup();
+    [globalThis.window,globalThis.document]=previous;
   }
 });
