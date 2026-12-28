@@ -11,8 +11,17 @@ export function normalizeStoryTags(input) {
   const accepted = [], rejected = [];
   // Preserve pasted opening tags (including attributes) as one input item.
   // Both commas and newlines work, plus punctuation used by Chinese IMEs.
-  const parts = source.match(/<[^<>\r\n]*>|[^\s,，、;；|<>`]+/gu)||[];
+  const parts=source.split(/[,，、;；|\r\n]+/u).flatMap(line=>{
+    const path=line.trim().split(/\s*>\s*/u);
+    if(path.length>=2&&path.length<=4&&path.every(n=>NAME.test(n)))return [path.map(n=>n.toLowerCase()).join(" > ")];
+    return line.match(/<[^<>\r\n]*>|[^\s,，、;；|<>`]+/gu)||[];
+  });
   for (const p of parts) {
+    if(p.includes(" > ")){
+      const path=p.split(" > ");
+      if(path.every(n=>NAME.test(n)&&!PROTECTED.has(n))){if(!accepted.includes(p)){if(accepted.length<32)accepted.push(p);else rejected.push(p);}continue;}
+      rejected.push(p);continue;
+    }
     const literal=p.startsWith('<')?tagAt(p,0):null;
     const name=(literal&&literal.end===p.length?literal.name:p.trim().replace(/^<\/?|\/?\s*>$/g,'').toLowerCase());
     if (!name) continue;
@@ -23,6 +32,9 @@ export function normalizeStoryTags(input) {
   }
   return {tags:accepted,rejected:[...new Set(rejected)]};
 }
+export const storyLeafTags=tags=>[...new Set(tags.map(t=>t.split(" > ").at(-1)))];
+const storyPaths=tags=>tags.map(t=>t.split(" > "));
+const VOID=new Set("area base br col embed hr img input link meta param source track wbr".split(" "));
 // Recognise only exact, empty-replacement, whole-container deletion rules.
 // Never execute arbitrary preset regexes during archive indexing.
 export function wholeStoryDeletionRule(rule){
@@ -58,7 +70,7 @@ function mergeRanges(ranges){
   }return out;
 }
 export function createStoryExclusionPlan({rules=[],captureTags=[],manualTags=[]}={}){
-  const manual=normalizeStoryTags(manualTags).tags, captured=new Set(captureTags);
+  const manual=normalizeStoryTags(manualTags).tags.filter(t=>!t.includes(" > ")), captured=new Set(captureTags);
   const rulesByKey=new Map();
   for(const rule of rules){
     const hit=wholeStoryDeletionRule(rule);
@@ -103,6 +115,39 @@ export function sliceStoryText(raw,start,end,excluded=[]){
     cursor=Math.min(end,Math.max(cursor,r.end));
   }
   out.push(raw.slice(cursor,end));return out.join("");
+}
+export function buildNativeStoryPattern(tags,excludedTags=[],kind="display"){
+  const flat=tags.filter(t=>NAME.test(t)),scoped=tags.some(t=>t.includes(" > ")),soloPath=tags.length===1&&scoped?tags[0].split(" > "):null;
+  const names=flat.join("|")||(soloPath?.at(-1)||""),mark="(?!)freesia_turbo_sidestory_"+kind+"_v2";
+  if(!names)return {findRegex:"/"+mark+"/g",replaceString:"",scoped};
+  const opening="(?=[\\s>])(?![^<>]*\\/\\s*>)(?:[^<>\"']|\"[^\"\\r\\n]*\"|'[^'\\r\\n]*')*?>";
+  const simpleOpen="<(?:"+names+")"+opening;
+  const atom="(?:[^<]|<(?!/?(?:"+names+")(?=[\\s/>])))";
+  // First alternative preserves fenced/inline code, comments, literal HTML code,
+  // and explicitly excluded parents. No user-supplied regex is interpolated.
+  const escapedTick="\x60";
+  const protections=[
+    "(?:^|\\n)[ \\t]{0,3}(?:>[ \\t]?)*"+escapedTick+"{3,}[^\\r\\n]*\\r?\\n[\\s\\S]*?(?:\\r?\\n[ \\t]{0,3}"+escapedTick+"{3,}[ \\t]*(?=\\r?\\n|$)|$(?![\\s\\S]))",
+    "(?:^|\\n)[ \\t]{0,3}(?:>[ \\t]?)*~{3,}[^\\r\\n]*\\r?\\n[\\s\\S]*?(?:\\r?\\n[ \\t]{0,3}~{3,}[ \\t]*(?=\\r?\\n|$)|$(?![\\s\\S]))",
+    escapedTick+"[^"+escapedTick+"\\r\\n]*"+escapedTick,
+    "<!--[\\s\\S]*?(?:-->|$(?![\\s\\S]))",
+    "\\\\<[^>]*>",
+    ...[...new Set(["pre","code","script","style","textarea",...excludedTags.filter(t=>NAME.test(t))])].map(t=>"<"+t+"(?=[\\s>])[^>]*>[\\s\\S]*?(?:</"+t+"\\s*>|$(?![\\s\\S]))")
+  ];
+  // Bounded native compatibility matcher, with exact matching closing tags.
+  // A deeply nested or malformed block is preserved rather than deleting normal
+  // text. The enhanced provider uses the unlimited structural parser instead.
+  const depth=4;
+  function block(level){
+    const name="ft"+level;
+    return "<(?<"+name+">"+names+")"+opening+"(?:"+atom+(level<depth?"|"+block(level+1):"")+")*</\\k<"+name+">\\s*>";
+  }
+  const parents=soloPath?.slice(0,-1)||[];
+  const rootOpen=parents.length?"<"+parents[0]+opening:simpleOpen;
+  const valid=parents.length?parents.map(t=>"<"+t+opening+"\\s*").join("")+"(?:"+block(1)+"\\s*)+"+parents.slice().reverse().map(t=>"</"+t+">\\s*").join("").replace(/\\s\*$/,""):block(1);
+  const keepTail=parents.length?rootOpen+"[\\s\\S]*?(?:</"+parents[0]+">|$(?![\\s\\S]))":simpleOpen+"[\\s\\S]*$(?![\\s\\S])";
+  const source="("+protections.join("|")+")|"+valid+"|("+keepTail+")|"+mark;
+  return {findRegex:"/"+source+"/gimu",replaceString:"$1$"+(depth+2),scoped};
 }
 function escaped(s,i) {
   let n=0; while(i>0 && s[--i]==='\\') n++; return n%2===1;
@@ -184,16 +229,26 @@ function* tokens(s,excluded=[]) {
 export function parseStoryRanges(text,tags,{excluded=[]}={}) {
   const s=typeof text==='string'?text:'';
   if(!s.includes('<')||!tags?.length)return {ranges:[],unfinished:null,malformed:false};
-  const allowed=new Set(tags), stack=[], ranges=[];
+  const paths=storyPaths(tags),allowed=new Set(storyLeafTags(tags)),flat=new Set(paths.filter(p=>p.length===1).map(p=>p[0])),scoped=paths.filter(p=>p.length>1);
+  const stack=[],ranges=[],ancestors=[];
   let malformed=false, bad=false;
   for(const t of tokens(s,excluded)){
+    let matches=flat.has(t.name),selector=t.name;
+    if(scoped.length&&!t.self){
+      if(!t.close){
+        if(allowed.has(t.name)&&!matches){const path=scoped.find(path=>path.at(-1)===t.name&&path.slice(0,-1).every((name,i)=>ancestors[ancestors.length-path.length+1+i]===name));if(path){matches=true;selector=path.join(" > ");}}
+        if(!VOID.has(t.name))ancestors.push(t.name);
+      }else{
+        const last=ancestors.lastIndexOf(t.name);if(stack.length&&last>=0&&t.name!==stack.at(-1).name&&stack[0].selector?.split(" > ").slice(0,-1).includes(t.name)){malformed=true;bad=true;}if(last>=0)ancestors.length=last;
+      }
+    }
     if(!allowed.has(t.name)||t.self)continue;
-    if(!t.close){stack.push(t);continue;}
+    if(!t.close){if(matches||stack.length)stack.push({...t,selector});continue;}
     if(!stack.length)continue;
     if(stack.at(-1).name!==t.name){malformed=true;bad=true;continue;}
     const open=stack.pop();
     if(!stack.length){
-      if(!bad)ranges.push({tag:open.name,start:open.start,bodyStart:open.end,bodyEnd:t.start,end:t.end});
+      if(!bad)ranges.push({tag:open.name,...(open.selector!==open.name?{selector:open.selector}:{}),start:open.start,bodyStart:open.end,bodyEnd:t.start,end:t.end});
       bad=false;
     }
   }
@@ -232,7 +287,7 @@ export function indexMessage(message,tags,plan){
   const raw=message.mes, excluded=plan?.ranges(raw)||[], parsed=parseStoryRanges(raw,tags,{excluded}), parts=[];
   for(const range of parsed.ranges){
     for(const part of range.tag==="details"?[{start:range.bodyStart,end:range.bodyEnd}]:splitStoryParts(raw,range,excluded)){
-      parts.push({...part,tag:range.tag,outerStart:range.start,outerEnd:range.end,bodyStart:range.bodyStart,bodyEnd:range.bodyEnd,excluded:excluded.filter(r=>r.end>range.start&&r.start<range.end),title:titleFor(sliceStoryText(raw,part.start,Math.min(part.end,part.start+3000),excluded))});
+      parts.push({...part,tag:range.selector||range.tag,outerStart:range.start,outerEnd:range.end,bodyStart:range.bodyStart,bodyEnd:range.bodyEnd,excluded:excluded.filter(r=>r.end>range.start&&r.start<range.end),title:titleFor(sliceStoryText(raw,part.start,Math.min(part.end,part.start+3000),excluded))});
     }
   }
   return {parts,malformed:parsed.malformed,excludedCount:excluded.length};

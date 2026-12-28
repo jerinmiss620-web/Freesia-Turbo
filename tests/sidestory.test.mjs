@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
-import {normalizeStoryTags,parseStoryRanges,stripStoryRanges,indexMessage,createStoryIndex,createStoryExclusionPlan,wholeStoryDeletionRule,sliceStoryText} from "../modules/sidestory-parser.js";
+import {normalizeStoryTags,parseStoryRanges,stripStoryRanges,indexMessage,createStoryIndex,createStoryExclusionPlan,wholeStoryDeletionRule,sliceStoryText,buildNativeStoryPattern} from "../modules/sidestory-parser.js";
 import {createSideStoryIsolation,STORY_PREF,STORY_TAG_PREF,STORY_TAG_STORAGE} from "../modules/sidestory-isolation.js";
 import {renderStoryMarkdown,selectStorySource,detectStoryTags} from "../modules/sidestory-reader.js";
 import {createRegexShield} from "../modules/regex-shield.js";
@@ -230,4 +230,31 @@ test("native allowed regex list includes preset branch deletion without rerunnin
   const plan=iso.capturePlan();assert.equal(plan.native,true);assert.deepEqual(plan.autoTags,["branches"]);assert.ok(allowedCalls);
   iso.saveExclusionTags("choices");assert.deepEqual(iso.snapshot().excludedTags,["choices"]);assert.equal(indexMessage({mes:"<choices><details>A</details></choices><details>B</details>"},["details"],iso.capturePlan()).parts.length,1);
   assert.deepEqual(h.prefs.get("sidestoryExcludedContainers"),["choices"]);iso.destroy();
+});
+
+test("scoped section > details captures and strips only direct children, retains surrounding prose",()=>{
+ const tags=normalizeStoryTags("section > details, 小剧场").tags;
+ assert.deepEqual(tags,["section > details","小剧场"]);
+ const raw="<details>外层状态</details><section>普通文字<details><summary>番外</summary>内部<details>嵌套</details></details>结尾<div><details>非直接子标签</details></div></section><小剧场>另一篇</小剧场>";
+ const parsed=parseStoryRanges(raw,tags);
+ assert.equal(parsed.ranges.length,2);
+ assert.equal(stripStoryRanges(raw,parsed),"<details>外层状态</details><section>普通文字结尾<div><details>非直接子标签</details></div></section>");
+ assert.equal(indexMessage({mes:raw},tags).parts[0].tag,"section > details");
+});
+test("native regex fallback installs real display/prompt patterns and removes stored stories before render",async()=>{
+ const h=mockHost(),store={get:(k,d)=>h.prefs.get(k)??d,set:(k,v)=>h.prefs.set(k,v)};
+ const engine={getRegexScripts:()=>h.es.regex,runRegexScript(rule,raw){const p=rule.findRegex,last=p.lastIndexOf("/");return raw.replace(new RegExp(p.slice(1,last),p.slice(last+1)),rule.replaceString);},getRegexedString(raw,p,opt){for(const r of h.es.regex)if(!r.disabled&&r.placement.includes(p)&&((opt.isMarkdown&&r.markdownOnly)||(opt.isPrompt&&r.promptOnly)))raw=this.runRegexScript(r,raw);return raw;}};
+ const iso=createSideStoryIsolation({win:{document:{querySelector:()=>null},setTimeout},context:()=>h.ctx,settingsStore:store,regexShield:{getReaderRegexEngine:async()=>engine,registerOwnedRegexTransforms:async()=>null}});
+ iso.saveCaptureTags("details");assert.equal(iso.requestAutomaticIsolation(),true);
+ assert.equal((await iso.apply({enabled:true,reload:false})).ok,true);
+ assert.equal(iso.snapshot().installMode,"native");assert.equal(h.es.regex.length,2);assert.ok(h.es.regex.every(r=>r.findRegex.includes("details")));
+ const raw="正文<details><summary>番外</summary>外层<details>内层</details>结尾</details>续文";
+ assert.equal(engine.getRegexedString(raw,2,{isMarkdown:true}),"正文续文");
+ assert.equal(engine.getRegexedString(raw,2,{isPrompt:true}),"正文续文");
+ assert.match(iso.readerFormat(raw),/番外/);assert.equal(h.es.regex[0].disabled,false);
+ assert.equal(engine.getRegexedString("正文<details>未完成",2,{isMarkdown:true}),"正文<details>未完成");
+ await iso.apply({enabled:true,nextTags:"section > details",reload:false});
+ assert.equal(iso.snapshot().active,true);assert.equal(engine.getRegexedString("<details>普通</details><section><details>番外</details></section>",2,{isMarkdown:true}),"<details>普通</details>");
+ await iso.apply({enabled:false,reload:false});assert.equal(h.es.regex.length,0);assert.equal(iso.requestAutomaticIsolation(),false);
+ iso.destroy();
 });

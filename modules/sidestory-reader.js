@@ -1,4 +1,4 @@
-import { createStoryIndex, normalizeStoryTags, parseStoryRanges, isStoryMessage, indexMessage, sliceStoryText } from "./sidestory-parser.js";
+import { createStoryIndex, normalizeStoryTags, parseStoryRanges, isStoryMessage, indexMessage, sliceStoryText, storyLeafTags } from "./sidestory-parser.js";
 
 const READER_ID="ft-sidestory-reader", DRAWER_ID="ft-sidestory-entry", PAGE=40;
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -126,7 +126,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   const malformedFloors=new Set();
   let mode=pref.get("sidestoryReadMode","rich"),fontSize=pref.get("sidestoryFontSize",16),floorEnabled=pref.get("sidestoryFloorEntry",true),directory=false,openTab="read",dirty=false,applying=false;
   let feedback="",feedbackError=false,scanSummary="",newestFirst=true,activeChatKey=null,draftTags=null;
-  let capturePlan=null,planDirty=true,engineReady=false,enginePending=null;
+  let capturePlan=null,planDirty=true,engineReady=false,enginePending=null,deferredAuto=false;
   let source=null,eventCleanups=[],observer=null,chatHost=null,floorTimer=null,floorButton=null,latestCache=null,generating=false;
   const ctx=()=>{try{return context()||null;}catch{return null;}};
   const chat=()=>storyChat(win,ctx());
@@ -170,7 +170,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
       setText($("saved-tags"),"已生效："+s.tags.map(t=>"<"+t+">").join("、"));
       setText($("saved-excluded"),"手动排除："+((s.excludedTags||[]).map(t=>"<"+t+">").join("、")||"无"));
       $("generic-note").hidden=!s.tags.some(t=>["details","summary","div","span","article","section","p","think","thinking","reasoning","status","statusblock","table"].includes(t));
-      if(!applying)$("isolation-apply").textContent=s.requested?"关闭隔离":"启用隔离";
+      if(!applying)$("isolation-apply").textContent=s.requested?"关闭隔离（仅阅读）":"启用隔离";
       $("enabled").textContent=s.pending?"待同步":s.active?"已启用":s.requested?"未生效":"未启用";
       $("retry").hidden=!s.requested||s.active&&!s.pending;
       $("retry").disabled=applying||s.busy;
@@ -253,11 +253,12 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
       scanSummary+=" 最新角色楼层 #"+last+"："+tags.map(t=>{
         const count=counts.get(t)||0;
         if(count)return "<"+t+"> "+count+" 篇";
-        const exists=new RegExp("<"+t+"(?=[\\s/>])","iu").test(raw);
+        const exists=new RegExp("<"+storyLeafTags([t])[0]+"(?=[\\s/>])","iu").test(raw);
         return "<"+t+"> "+(exists?"有原始标签，未形成完整可收录篇目":"原始消息未找到");
       }).join("；")+(latestSkipped?"；本楼已排除 "+latestSkipped+" 个区块":"")+"。";
     }
     updateFeedback();select(entries.find(e=>samePick(e,previous))||entries[0]);paintDirectory();
+    const state=isolation.snapshot();if(state.requested&&state.active&&state.pending&&!state.busy&&!applying){if(isGenerating())deferredAuto=true;else void apply(true,{auto:true});}
   }
   function scheduleRebuild(latest=false){
     if(!dialog||disposed||applying)return;
@@ -325,7 +326,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     const bind=(key,fallback,fn)=>{const e=et[key]||fallback,off=source.on(e,fn);const src=source;eventCleanups.push(()=>{try{if(typeof off==="function")off();else(src.removeListener||src.off)?.call(src,e,fn);}catch{}});};
     bind("CHAT_CHANGED","chat_id_changed",()=>{generating=false;latestCache=null;planDirty=true;observeChat();queueFloor();scheduleRebuild(true);});
     bind("GENERATION_STARTED","generation_started",(type,opts,dry)=>{if(dry||opts?.dryRun||opts?.quiet_prompt||["quiet","impersonate"].includes(type))return;generating=true;queueFloor();});
-    const done=()=>{generating=false;planDirty=true;queueFloor();updateOne(latestActor(chat()),{latest:true});};
+    const done=()=>{generating=false;planDirty=true;queueFloor();updateOne(latestActor(chat()),{latest:true});if(deferredAuto){deferredAuto=false;void apply(true,{auto:true});}};
     bind("GENERATION_ENDED","generation_ended",done);bind("GENERATION_STOPPED","generation_stopped",done);
     for(const [key,fallback] of [["MESSAGE_EDITED","message_edited"],["MESSAGE_UPDATED","message_updated"],["MESSAGE_SWIPED","message_swiped"],["CHARACTER_MESSAGE_RENDERED","character_message_rendered"]])
       bind(key,fallback,id=>{if(!isGenerating()){queueFloor();updateOne(id);}});
@@ -343,13 +344,16 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     const result=isolation.saveCaptureTags(raw);
     feedback=result.message;feedbackError=!result.ok||!result.persisted||!!result.rejected?.length;
     if(!result.ok){dirty=true;draftTags=raw;updateFeedback();syncStatus();return;}
-    dirty=false;draftTags=null;latestCache=null;planDirty=true;syncStatus();updateFeedback();queueFloor();
+    dirty=false;draftTags=null;latestCache=null;planDirty=true;isolation.requestAutomaticIsolation?.();syncStatus();updateFeedback();queueFloor();
     // Capture and its result are independent of native regex registration.
     // Index even if the host is editing, generating, or validating isolation.
     await rebuild({latest:true});
     if(disposed)return;
     const s=isolation.snapshot();
-    if(s.requested&&s.pending&&!s.busy&&!applying)void apply(true,{auto:true});
+    if(s.requested&&!s.busy&&!applying){
+      if(isGenerating()){deferredAuto=true;feedback+=" 生成完成后自动安装消除正则。";updateFeedback();}
+      else void apply(true,{auto:true});
+    }
   }
   async function apply(enabled,{auto=false}={}){
     if(applying||disposed)return;
@@ -360,7 +364,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
       const result=await isolation.apply({enabled,nextTags:isolation.snapshot().tags});
       if(disposed)return;
       if(!auto){feedback=result.ok?result.message:"隔离未生效："+result.message;feedbackError=!result.ok;}
-      else if(!result.ok){feedback+=" 隔离待同步："+result.message;feedbackError=true;}
+      else if(!result.ok){feedback+=" 隔离待同步："+result.message;feedbackError=true;}else{feedback+=" 正文与 AI 上下文消除正则已安装。";feedbackError=false;}
       // A host reload can replace the chat array. Keep the reader open.
       if(dialog&&result.ok)await rebuild({latest:true});
     }catch(err){feedback+=(auto?" 隔离待同步：":"隔离操作失败：")+String(err?.message||err);feedbackError=true;}
@@ -389,8 +393,8 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
           <label class="ft-sr-setting-row"><span><b>阅读字号</b><small>阅读窗顶栏也可以切换。</small></span><select data-sr="size"><option value="14">小</option><option value="16">标准</option><option value="18">大</option><option value="20">特大</option></select></label>
           <label class="ft-sr-setting-row"><span><b>阅读模式</b><small>安全静态美化或轻量文字阅读。</small></span><select data-sr="mode"><option value="rich">原版美化</option><option value="light">轻量阅读</option></select></label>
         </section>
-        <section><strong class="standoutHeader">捕获标签与历史收录</strong><small>每行一个标签，也支持逗号分隔、中英文和带尖括号的标签。应用后立即生效，无需开启隔离。</small>
-          <textarea data-sr="tags" rows="3" aria-label="捕获标签" placeholder="sidestory&#10;details&#10;小剧场" autocomplete="off" spellcheck="false"></textarea>
+        <section><strong class="standoutHeader">捕获标签与历史收录</strong><small>每行一个标签，也支持逗号分隔。填写 section &gt; details 可限定父子结构。应用标签自动安装正文与上下文消除正则。</small>
+          <textarea data-sr="tags" rows="3" aria-label="捕获标签" placeholder="sidestory&#10;section &gt; details&#10;小剧场" autocomplete="off" spellcheck="false"></textarea>
           <div class="ft-sr-actions"><button type="button" class="menu_button ft-sr-primary" data-sr="apply">应用标签</button><button type="button" class="menu_button" data-sr="detect">识别近期标签</button><button type="button" class="menu_button" data-sr="rescan">重新收录历史</button></div>
           <div class="ft-sr-saved" data-sr="saved-tags"></div>
           <div class="ft-sr-note" data-sr="auto-excluded" role="status"></div>
@@ -400,10 +404,10 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
           <div data-sr="suggest" class="ft-sr-note"></div><div data-sr="feedback" class="ft-sr-status" role="status"></div><div data-sr="summary" class="ft-sr-note" role="status"></div>
         </section>
         <section><div class="ft-sr-nav"><strong class="standoutHeader">性能优化 · 番外隔离</strong><small data-sr="enabled"></small></div>
-          <small>启用后在正文渲染及 AI 历史上下文组装前移除完整番外，减少重卡 DOM 和输入 Token。原始聊天不删改，主题样式不变；阅读窗只渲染一篇，关闭即卸载。</small>
+          <small>应用标签默认自动启用两条内置消除正则，在正文渲染及 AI 历史上下文组装前移除完整番外，减少重卡 DOM 和输入 Token。原始聊天不删改，主题样式不变；阅读窗只渲染一篇，关闭即卸载。</small>
           <div data-sr="status" class="ft-sr-status" role="status"></div>
           <div class="ft-sr-actions"><button type="button" class="menu_button" data-sr="isolation-apply"></button><button type="button" class="menu_button" data-sr="retry" hidden>重新验证隔离</button></div>
-          <small>宿主不兼容时仅保留阅读。代码示例及未闭合最终文本不剔除。启停隔离可能重新载入当前聊天。</small>
+          <small>只有主动关闭隔离才进入纯阅读模式。未验证通过会明确提示，不能算性能优化已生效。代码示例及异常未闭合最终文本不剔除。</small>
         </section></div>`;
     doc.body.append(dialog);dialog.addEventListener("close",close);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});
     $("close").onclick=close;$("read-tab").onclick=()=>showTab("read");$("settings-tab").onclick=()=>showTab("settings");
@@ -431,7 +435,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
       e.preventDefault();e.stopPropagation();
       const result=isolation.saveExclusionTags($("excluded-tags").value);
       feedback=result.message;feedbackError=!result.ok||!result.persisted;
-      if(result.ok){$("excluded-tags").value=(isolation.snapshot().excludedTags||[]).join("\n");planDirty=true;latestCache=null;queueFloor();void rebuild({latest:true});}
+      if(result.ok){$("excluded-tags").value=(isolation.snapshot().excludedTags||[]).join("\n");planDirty=true;latestCache=null;queueFloor();void rebuild({latest:true});const state=isolation.snapshot();if(state.requested&&!state.busy&&!applying){if(isGenerating())deferredAuto=true;else void apply(true,{auto:true});}}
       syncStatus();updateFeedback();
     };
     $("isolation-apply").onclick=()=>void apply(!isolation.snapshot().requested);
