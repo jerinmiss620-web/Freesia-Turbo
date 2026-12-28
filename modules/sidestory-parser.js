@@ -4,7 +4,7 @@ const NAME = /^[\p{L}_][\p{L}\p{N}_-]{0,63}$/u;
 const RESERVED = new Set(['html','head','body','div','span','p','a','img','script','style','iframe','object','embed','template','pre','code','details','summary','think','thinking','reasoning','updatevariable','statusblock','mvu','variables','table','section','article','br','hr','ul','ol','li','form','input','button','svg','math']);
 export const DEFAULT_STORY_TAGS = ['sidestory'];
 export function normalizeStoryTags(input) {
-  const parts = Array.isArray(input) ? input : String(input || '').split(/[\s,，、;；|]+/u);
+  const parts = (Array.isArray(input) ? input : [input]).flatMap(value => String(value || '').replace(/＜/g,'<').replace(/＞/g,'>').replace(/>\s*</g,'> <').split(/[\s,，、;；|]+/u));
   const accepted = [], rejected = [];
   for (const p of parts) {
     const name = String(p).trim().replace(/^<\/?|\/?\s*>$/g,'').toLowerCase();

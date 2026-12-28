@@ -1,10 +1,11 @@
 <!doctype html><meta charset="utf-8"><title>Side story reader regression</title>
 <link rel="stylesheet" href="/style.css">
 <style>:root{--SmartThemeBodyColor:rgb(31,41,51);--SmartThemeBlurTintColor:rgb(244,246,248);--SmartThemeBorderColor:rgb(102,102,102);--SmartThemeQuoteColor:rgb(70,90,150)}#chat .mes_text {backdrop-filter:blur(8px); background:rgba(255,255,255,.3);container-type:inline-size}#chat .test-cqw{width:30cqw}</style>
-<div id="extensions_settings2"></div><div id="chat"><div class="mes"><div class="mes_text"><div class="test-cqw">正文不变</div></div></div></div>
+<div id="extensions_settings2"><div id="freesia_turbo_drawer"><div class="inline-drawer-header">加速侠</div><div class="ft-drawer-body"></div></div></div><div id="chat"><div class="mes" mesid="1799"><div class="mes_block"><div class="mes_text"><div class="test-cqw">正文不变</div></div></div></div></div>
 <div id="result" data-ft-result="WAIT">WAIT</div>
 <script type="module">
 import {createSideStoryReader,makeStoryDocument} from "/modules/sidestory-reader.js";
+import {createSideStoryIsolation} from "/modules/sidestory-isolation.js";
 const result=document.getElementById("result");
 const assert=(value,message)=>{if(!value)throw new Error(message)};
 const wait=()=>new Promise(r=>setTimeout(r,20));
@@ -19,13 +20,19 @@ try{
   const md=new DOMParser().parseFromString(makeStoryDocument(document,"第一段\n\n第二段\n第三行"),"text/html");
   assert(md.body.querySelectorAll("p").length===2&&md.body.querySelector("br"),"Markdown paragraphs lost");
   const chat=Array.from({length:1800},(_,i)=>({name:"角色",swipe_id:0,mes:`正文${i}<sidestory><details><summary>番外一</summary><p>正文${i}一</p></details><details><summary>番外二</summary>正文二</details><details><summary>番外三</summary>正文三</details></sidestory>`}));
-  const c={chat,chatId:"fixture"};
-  const status={requested:true,active:true,tags:["sidestory"],reason:"已启用",busy:false,generating:false};
-  const reader=createSideStoryReader({win:window,context:()=>c,isolation:{snapshot:()=>status,readerFormat:r=>r,apply:async()=>({ok:true,message:"完成"})}});
-  assert(reader.mountDrawer(),"separate drawer not mounted");
+  const listeners=new Map(), source={on(e,f){if(!listeners.has(e))listeners.set(e,new Set());listeners.get(e).add(f);return()=>listeners.get(e).delete(f);},emit(e,...args){for(const f of listeners.get(e)||[])f(...args);}};
+  const prefs=new Map(),store={get:(k,d)=>prefs.get(k)??d,set:(k,v)=>prefs.set(k,v)};
+  const c={get chat(){return chat.map(m=>({...m}));},chatId:"fixture",eventSource:source,extensionSettings:{regex:[],disabledExtensions:[]}};
+  const iso=createSideStoryIsolation({win:window,context:()=>c,settingsStore:store,regexShield:{async registerOwnedRegexTransforms(){throw Error("fixture unsupported");}}});
+  const reader=createSideStoryReader({win:window,context:()=>c,isolation:iso,settingsStore:store});
+  assert(reader.mountDrawer(),"existing drawer entry not mounted");
+  assert(document.querySelectorAll("#extensions_settings2 .inline-drawer-header").length===1,"extra folding header created");
+  assert(document.querySelector("#freesia_turbo_drawer .ft-drawer-body #ft-sidestory-entry"),"entry outside existing drawer");
   assert(!document.querySelector("#ft-sidestory-reader"),"reader preconstructed at rest");
+  for(let i=0;i<20&&!document.querySelector("#ft-sidestory-floor-entry");i++)await wait();
+  assert(document.querySelector("#ft-sidestory-floor-entry small")?.textContent==="3 篇","latest floor entry missing");
+  document.querySelector("#ft-sidestory-floor-entry").click();
   const text=document.querySelector("#chat .mes_text"), before=getComputedStyle(text).backdropFilter;
-  reader.open();
   for(let i=0;i<240;i++){if(document.querySelector('[data-sr="progress"]')?.textContent==="5400 篇")break;await wait();}
   assert(document.querySelector('[data-sr="progress"]').textContent==="5400 篇","5400 story index not complete");
   assert(document.querySelector('[data-sr="title"]').textContent.includes("#1799"),"latest floor not selected");
@@ -41,12 +48,38 @@ try{
   assert(document.querySelectorAll("#ft-sidestory-reader iframe").length===0,"settings retained hidden document");
   document.querySelector('[data-sr="read-tab"]').click();
   assert(document.querySelectorAll("#ft-sidestory-reader iframe").length===1,"reading not restored");
+  document.querySelector('[data-sr="settings-tab"]').click();
+  chat[0].mes+="<小剧场>历史中文番外</小剧场>";
+  const tags=document.querySelector('[data-sr="tags"]');tags.value="＜小剧场＞</小剧场>";tags.dispatchEvent(new Event("input"));
+  document.querySelector('[data-sr="apply"]').click();
+  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="summary"]')?.textContent.includes("收录 1 篇"))break;await wait();}
+  assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 1 篇"),"historical capture with new tags failed");
+  assert(document.querySelector('[data-sr="feedback"]').textContent.includes("标签已保存"),"save status absent");
+  assert(prefs.get("sidestoryTags")[0]==="小剧场","tag not persisted");
+  document.querySelector('[data-sr="isolation-apply"]').click();
+  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="feedback"]')?.textContent.includes("隔离未生效")&&!document.querySelector('[data-sr="apply"]').disabled)break;await wait();}
+  assert(document.querySelector('[data-sr="feedback"]').textContent.includes("隔离未生效"),"unsupported isolation failure hidden");
+  assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 1 篇"),"unsupported isolation prevented capture");
   reader.close();
+  document.querySelector("#ft-sidestory-entry button").click();
+  assert(document.querySelector('[data-sr="tags"]').value==="小剧场","saved tag missing after reopen");
+  reader.close();
+  chat.push({name:"角色",mes:"<小剧场>新的番外</小剧场>",swipe_id:0});
+  source.emit("generation_started","normal",{},false);
+  const row=document.createElement("div");row.className="mes";row.setAttribute("mesid","1800");row.innerHTML='<div class="mes_block"><div class="mes_text">本轮正文</div></div>';document.querySelector("#chat").append(row);
+  source.emit("generation_ended");
+  for(let i=0;i<30;i++){if(row.querySelector("#ft-sidestory-floor-entry small")?.textContent==="1 篇")break;await wait();}
+  assert(row.querySelector("#ft-sidestory-floor-entry small")?.textContent==="1 篇","new generation floor entry not moved");
+  assert(document.querySelectorAll("#ft-sidestory-floor-entry").length===1,"duplicate floor buttons");
+  row.querySelector("#ft-sidestory-floor-entry").click();
+  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="progress"]')?.textContent==="2 篇")break;await wait();}
+  assert(document.querySelector('[data-sr="title"]').textContent.includes("#1800"),"new generation not opened at latest");
+  reader.close();iso.destroy();
   assert(!document.querySelector("#ft-sidestory-reader")&&!document.querySelector("iframe"),"close retained reader document");
   assert(getComputedStyle(text).backdropFilter===before&&before!=="none","host glass changed");
   assert(text.querySelector(".test-cqw").textContent==="正文不变","host text changed");
   reader.destroy();
-  assert(!document.querySelector("#ft-sidestory-drawer"),"drawer leaked");
-  result.dataset.ftResult="PASS";result.textContent="PASS: 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, close and host theme intact";
+  assert(!document.querySelector("#ft-sidestory-entry")&&!document.querySelector("#ft-sidestory-floor-entry"),"entries leaked");
+  result.dataset.ftResult="PASS";result.textContent="PASS: 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, tag apply/reopen, unsupported isolation, generation entry, close and host theme intact";
 }catch(e){result.dataset.ftResult="FAIL";result.textContent=String(e.stack||e)}
 </script>

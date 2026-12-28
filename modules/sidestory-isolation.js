@@ -50,7 +50,7 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
   function parse(raw){
     return parseStoryRanges(raw,tags);
   }
-  let probe=false;
+  let probe=false, readerEngine=null;
   function transform(raw,mode){
     if(disposed||bypass||(!probe&&!active()))return raw;
     if(typeof raw!=="string"||!raw.includes("<")||!needle.test(raw))return raw;
@@ -143,17 +143,17 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
     return generating||hostGenerating||Boolean(p&&p.isFinished===false&&!p.isStopped&&p.messageId>=0);
   }
   async function apply({enabled,nextTags,reload=true}){
-    if(disposed||busy)return {ok:false,message:"正在处理，请稍后"};
-    if(isGeneratingNow()||win.document?.querySelector?.("#chat .edit_textarea,#chat .reasoning_edit_textarea"))return {ok:false,message:"请先停止生成并退出消息编辑，再应用设置"};
+    if(disposed||busy)return {ok:false,tagsSaved:false,message:"正在处理，请稍后"};
+    if((requested||enabled)&&(isGeneratingNow()||win.document?.querySelector?.("#chat .edit_textarea,#chat .reasoning_edit_textarea")))return {ok:false,tagsSaved:false,message:"请先停止生成并退出消息编辑，再应用设置"};
     const valid=normalizeStoryTags(nextTags);
-    if(!valid.tags.length||valid.rejected.length)return {ok:false,message:"标签无效或属于受保护的通用 HTML / 状态标签："+valid.rejected.join("、")};
+    if(!valid.tags.length||valid.rejected.length)return {ok:false,tagsSaved:false,message:valid.rejected.length?"标签无效或属于受保护的通用 HTML / 状态标签："+valid.rejected.join("、"):"请至少填写一个捕获标签"};
     const previousRequested=requested, previousActive=active(), previousTags=tags.join(",");
     tags=valid.tags;needle=needleFor();requested=!!enabled;
     settingsStore.set(STORY_TAG_PREF,tags);settingsStore.set(STORY_PREF,requested);
     bindEvents();
     let ok=true;
     if(requested)ok=await install();else{++epoch;stop();for(const off of eventCleanups.splice(0))off();eventSource=null;reason="未启用：仅阅读，不剔除正文或上下文";notify();}
-    if(reload&&(previousRequested||previousActive||ok&&requested)&&(previousRequested!==requested||previousActive!==active()||previousTags!==tags.join(",")||ok&&requested)){
+    if(reload&&(previousActive||ok&&requested)&&(previousRequested!==requested||previousActive!==active()||previousTags!==tags.join(",")||ok&&requested)){
       const c=ctx();
       if(c?.chat?.length && typeof c.reloadCurrentChat==="function"){
         busy=true;notify();
@@ -162,7 +162,7 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
         finally{busy=false;notify();}
       } else if(c?.chat?.length)reason+="；请重新打开聊天以刷新现有楼层";
     }
-    notify();return {ok,message:reason};
+    notify();return {ok,tagsSaved:true,tags:[...tags],isolationActive:active(),message:reason};
   }
   async function boot(){
     if(disposed)return;
@@ -186,13 +186,17 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
   function readerFormat(raw,{name,depth}={}){
     // Apply other display-only regex on demand, not our own stripping rule or
     // non-display regex. No host messageFormatter call, which could mutate #0.
-    const engine=binding?.engine;
+    const engine=binding?.engine||readerEngine;
     if(!engine?.getRegexedString)return raw;
     bypass++;
     try{return engine.getRegexedString(raw,2,{isMarkdown:true,characterOverride:name,depth})||raw;}
     catch{return raw;}
     finally{bypass--;}
   }
-  return {boot,apply,snapshot,active,readerFormat,promptInterceptor,
+  async function prepareReaderFormat(){
+    if(binding?.engine||readerEngine)return false;
+    readerEngine=await regexShield.getReaderRegexEngine?.();return !!readerEngine?.getRegexedString;
+  }
+  return {boot,apply,snapshot,active,readerFormat,prepareReaderFormat,promptInterceptor,
     destroy(){disposed=true;++epoch;stop();for(const off of eventCleanups.splice(0))off();eventSource=null;}};
 }

@@ -155,3 +155,13 @@ test("real shared RegexShield provider seam leaves TT shielding and WASM off; tw
   iso.destroy();assert.equal(rules.length,0);assert.equal(engine.RegexProvider.instance.get,original);
   shield.destroy();
 });
+test("capture tags are saved even if isolation is unsupported, including pasted pairs",async()=>{
+  const h=mockHost();
+  h.es.disabledExtensions.push("regex");
+  const result=await h.iso.apply({enabled:true,nextTags:"＜小剧场＞</小剧场>, <Theater>",reload:false});
+  assert.equal(result.ok,false);assert.equal(result.tagsSaved,true);
+  assert.deepEqual(h.prefs.get(STORY_TAG_PREF),["小剧场","theater"]);
+  assert.deepEqual(h.iso.snapshot().tags,["小剧场","theater"]);
+  const invalid=await h.iso.apply({enabled:false,nextTags:"details",reload:false});
+  assert.equal(invalid.tagsSaved,false);assert.deepEqual(h.iso.snapshot().tags,["小剧场","theater"]);
+});

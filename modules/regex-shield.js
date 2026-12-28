@@ -3346,6 +3346,8 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     boot,
     destroy,
     registerOwnedRegexTransforms,
+    // Read-only native formatting seam; no provider hook or WASM on reader open.
+    async getReaderRegexEngine(){try{return state.engine||await import(resolveRegexEngineUrl());}catch{return null;}},
     prefs,
     setEnabled,
     setPref,

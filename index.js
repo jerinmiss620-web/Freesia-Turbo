@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.92) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.93) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -18,7 +18,7 @@ import { createSideStoryReader } from "./modules/sidestory-reader.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.92";
+const VERSION = "1.4.93";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -739,7 +739,7 @@ async function main() {
   extUpdater = createExtensionUpdater({ currentVersion: VERSION, channel: CHANNEL, moduleUrl: import.meta.url });
   hiddenFloors = createHiddenFloors({ win: window, context: getSTContext, settingsStore });
   sideStory = createSideStoryIsolation({ win: window, context: getSTContext, settingsStore, regexShield, onChange: () => sideStoryReader?.syncStatus() });
-  sideStoryReader = createSideStoryReader({ win: window, context: getSTContext, isolation: sideStory });
+  sideStoryReader = createSideStoryReader({ win: window, context: getSTContext, isolation: sideStory, settingsStore });
   storyInterceptor = (chat) => sideStory?.promptInterceptor(chat);
   window[STORY_INTERCEPTOR] = storyInterceptor;
   chatMediaGuard = createChatMediaGuard({ win: window, context: getSTContext, settingsStore });
