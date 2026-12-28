@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
 import {normalizeStoryTags,parseStoryRanges,stripStoryRanges,indexMessage,createStoryIndex,createStoryExclusionPlan,wholeStoryDeletionRule,sliceStoryText,buildNativeStoryPattern} from "../modules/sidestory-parser.js";
 import {createSideStoryIsolation,STORY_PREF,STORY_TAG_PREF,STORY_TAG_STORAGE} from "../modules/sidestory-isolation.js";
-import {renderStoryMarkdown,selectStorySource,detectStoryTags,storyFavoriteKeys} from "../modules/sidestory-reader.js";
+import {renderStoryMarkdown,selectStorySource,detectStoryTags,storyFavoriteKeys,storyTypography,scaleStoryFontValue} from "../modules/sidestory-reader.js";
 import {createRegexShield} from "../modules/regex-shield.js";
 
 const tags=["sidestory","小剧场","番外"];
@@ -281,4 +281,16 @@ test("standalone favorites hash remains discoverable from wrapper details and in
  for(const char of legacy){hash^=char.charCodeAt(0);hash=Math.imul(hash,16777619);}
  const entry={...indexMessage({mes:raw},["sidestory"]).parts[0],rawRef:raw};
  assert.ok(storyFavoriteKeys(entry).includes(legacy.length+"|"+(hash>>>0).toString(36)));
+});
+
+
+test("reading typography follows host, reduces and enlarges proportionally, with 12px floor",()=>{
+  assert.deepEqual(storyTypography(18),{size:18,pxScale:1.2});
+  assert.equal(storyTypography(20,.8).size,16);
+  assert.equal(storyTypography(13,.8).size,12);
+  assert.equal(storyTypography(20,1.3).size,26);
+  assert.equal(storyTypography(20,99).size,20);
+  assert.match(scaleStoryFontValue("18px"),/max\(12px, calc\(18px \* var\(--ft-story-px-scale\)\)\)/);
+  assert.equal(scaleStoryFontValue(".9em"),"max(12px, .9em)");
+  assert.equal(scaleStoryFontValue("inherit"),"inherit");
 });

@@ -76,7 +76,81 @@ function safeImage(src){
   const s=String(src||"").trim();
   return /^https:\/\//i.test(s)||/^data:image\/(?:png|jpeg|gif|webp|avif);base64,/i.test(s)?s:"";
 }
-export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=16}={}){
+const READING_SCALES=[0.8,0.9,1,1.1,1.2,1.3];
+const readingScale=value=>READING_SCALES.includes(Number(value))?Number(value):1;
+const READING_SCALE_OPTIONS=READING_SCALES.map(n=>'<option value="'+n+'">'+(n===1?"跟随酒馆（100%）":Math.round(n*100)+"%")+'</option>').join("");
+export function storyTypography(hostSize,scale=1){
+  const base=Number(hostSize);
+  const size=Math.round(Math.max(12,(Number.isFinite(base)&&base>0?base:15)*readingScale(scale))*1000)/1000;
+  return {size,pxScale:Math.round(size/15*10000)/10000};
+}
+// CSSOM keeps declaration boundaries intact. Scale absolute card typography
+// without touching unrelated px widths, margins, or custom theme colours.
+export function scaleStoryFontValue(value){
+  const v=String(value||"").trim();
+  if(!v||/^(?:inherit|initial|unset|revert|revert-layer)$/i.test(v))return v;
+  const keywords={xxsmall:".6rem","xx-small":".6rem","x-small":".75rem",small:".89rem",medium:"1rem",large:"1.2rem","x-large":"1.5rem","xx-large":"2rem","xxx-large":"3rem",smaller:".83em",larger:"1.2em"};
+  const mapped=keywords[v.toLowerCase()]||v;
+  const scaled=mapped.replace(/(^|[^\w.-])(\d*\.?\d+)(px|pt|pc|in|cm|mm|q)\b/gi,(_m,prefix,n,unit)=>prefix+"calc("+n+unit+" * var(--ft-story-px-scale))");
+  return "max(12px, "+scaled+")";
+}
+function normalizeFontStyle(style){
+  if(!style)return;
+  const value=style.fontSize;if(value)style.setProperty("font-size",scaleStoryFontValue(value),style.getPropertyPriority("font-size"));
+  // Common named font-size custom properties, e.g. --card-font-size:14px.
+  for(const name of Array.from(style))if(/^--[\w-]*(?:font[-_]?size|text[-_]?size)$/i.test(name)){
+    const val=style.getPropertyValue(name).trim();
+    if(/^\d*\.?\d+(?:px|pt|pc|in|cm|mm|q)$/i.test(val))style.setProperty(name,scaleStoryFontValue(val),style.getPropertyPriority(name));
+  }
+}
+function normalizeStoryCSS(doc,css){
+  const Sheet=doc.defaultView?.CSSStyleSheet;
+  if(!Sheet)return css;
+  try{
+    const sheet=new Sheet();sheet.replaceSync(css);
+    const walk=rules=>{for(const r of rules){normalizeFontStyle(r.style);if(r.cssRules)walk(r.cssRules);}};
+    walk(sheet.cssRules);
+    return Array.from(sheet.cssRules,r=>r.cssText).join("\n");
+  }catch{return css;}
+}
+function normalizedTitle(doc,value){
+  const t=doc.createElement("textarea");t.innerHTML=String(value||"").replace(/</g,"&lt;");
+  return t.value.normalize("NFKC").replace(/\s+/g," ").trim();
+}
+// Remove exactly the displayed outer title, not inner details, headings or
+// unrelated narrative. Unwrap an outer details so no default "Details" label
+// takes the place of the removed summary.
+function removeDuplicateStoryTitle(doc,fragment,title){
+  const expected=normalizedTitle(doc,title);if(!expected)return;
+  const meaningful=parent=>Array.from(parent.childNodes).filter(n=>n.nodeType===3?n.textContent.trim():n.nodeType===1&&!["STYLE","SCRIPT","META","LINK"].includes(n.tagName));
+  const matches=node=>{const name=normalizedTitle(doc,node?.textContent);return name===expected||(String(title).length===100&&name.startsWith(expected));};
+  const top=meaningful(fragment);
+  // Split chapters can retain a genuine introduction before the outer details.
+  const outer=top.find(n=>n.nodeType===1&&n.tagName==="DETAILS");
+  const summary=outer&&Array.from(outer.children).find(n=>n.tagName==="SUMMARY");
+  if(summary&&matches(summary)){
+    summary.remove();
+    const kids=meaningful(outer),inner=kids.length===1&&kids[0].tagName==="DIV"?kids[0]:null;
+    if(inner&&(inner.style.maxHeight||/^(?:auto|scroll)$/.test(inner.style.overflowY))){
+      for(const key of ["max-height","overflow-y","padding-right","margin-top"])inner.style.removeProperty(key);
+      if(/^(?:auto|scroll)$/.test(inner.style.overflow))inner.style.removeProperty("overflow");
+    }
+    // Retain meaningful wrapper styling while eliminating the collapse control.
+    if(outer.hasAttribute("class")||outer.hasAttribute("style")||outer.hasAttribute("id")){
+      const replacement=doc.createElement("div");
+      for(const attr of Array.from(outer.attributes))if(["class","style","id","dir","title"].includes(attr.name))replacement.setAttribute(attr.name,attr.value);
+      replacement.append(...outer.childNodes);outer.replaceWith(replacement);
+    }else outer.replaceWith(...outer.childNodes);
+    return;
+  }
+  // The parser already extracted the body of a directly captured <details>.
+  let candidate=top[0];
+  while(candidate?.nodeType===1&&["DIV","SECTION","ARTICLE","HEADER"].includes(candidate.tagName)){
+    const next=meaningful(candidate)[0];if(!next||next.nodeType!==1)break;candidate=next;
+  }
+  if(candidate?.nodeType===1&&/^(?:SUMMARY|H[1-6])$/.test(candidate.tagName)&&matches(candidate))candidate.remove();
+}
+export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=15,scale=1,displayTitle=""}={}){
   const raw=unwrapFullHtmlFence(String(input??""));
   const tpl=doc.createElement("template");
   // Markdown containing angle brackets (e.g. math or an example) is not
@@ -84,6 +158,7 @@ export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=16}={})
   const hasHtml=/<\/?(?:p|div|span|br|details|summary|h[1-6]|table|ul|ol|li|blockquote|strong|em|b|i|img|style|html|body|head|pre|section|article|hr)\b/i.test(raw);
   const guarded=hasHtml?raw.replace(/^(?:[ \t]{0,3})(`{3,}|~{3,})[^\r\n]*\r?\n([\s\S]*?)(?:\r?\n)\1[ \t]*$/gm,(_m,_f,code)=>"<pre><code>"+esc(code)+"</code></pre>"):raw;
   tpl.innerHTML=hasHtml?guarded:renderStoryMarkdown(raw);
+  removeDuplicateStoryTitle(doc,tpl.content,displayTitle);
   const result=doc.createElement("div");
   function append(parent,node,pre=false){
     if(node.nodeType===3){
@@ -96,10 +171,10 @@ export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=16}={})
     if(node.nodeType!==1)return;
     const tag=node.localName.toLowerCase();
     if(DROP.has(tag))return;
-    if(tag==="style"){if(rich){const el=doc.createElement("style");el.textContent=node.textContent;parent.append(el);}return;}
+    if(tag==="style"){if(rich){const el=doc.createElement("style");el.textContent=normalizeStoryCSS(doc,node.textContent);parent.append(el);}return;}
     if(!STATIC.has(tag)){for(const child of node.childNodes)append(parent,child,pre);return;}
     const el=doc.createElement(tag==="a"?"span":tag);
-    if(rich){if(node.hasAttribute("class"))el.className=node.getAttribute("class");if(node.hasAttribute("id"))el.id=node.id;if(node.hasAttribute("style"))el.setAttribute("style",node.getAttribute("style"));}
+    if(rich){if(node.hasAttribute("class"))el.className=node.getAttribute("class");if(node.hasAttribute("id"))el.id=node.id;if(node.hasAttribute("style")){el.setAttribute("style",node.getAttribute("style"));normalizeFontStyle(el.style);}}
     for(const attr of ["title","alt","colspan","rowspan","start","dir"]){if(node.hasAttribute(attr))el.setAttribute(attr,node.getAttribute(attr));}
     if(tag==="details")el.open=true;
     if(tag==="img"){
@@ -117,8 +192,11 @@ export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=16}={})
   const color=v=>/^#[\da-f]{3,8}$|^rgba?\([\d.,%\s]+\)$/i.test(v||"")?v:"";
   const fg=color(theme.fg)||"#333333",bg=color(theme.bg)||"#f5f5f5";
   const accent=color(theme.accent)||fg;
-  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src https: data:; form-action \'none\'; base-uri \'none\'"><style>'+
-    ':root{color-scheme:light dark;color:'+fg+';background:'+bg+'}body{font:'+([14,16,18,20].includes(fontSize)?fontSize:16)+'px/1.8 system-ui,sans-serif;margin:0;padding:16px;overflow-wrap:anywhere;white-space:pre-wrap}small,sub,sup,code{font-size:max(12px,.9em)}p{margin:0 0 1em}h1,h2,h3,h4{line-height:1.35;margin:.8em 0 .4em;color:'+accent+'}hr{border:0;border-top:1px solid currentColor;opacity:.25}blockquote{margin:1em 0;padding:0 .8em;border-left:2px solid currentColor}pre{white-space:pre-wrap;overflow:auto}img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse;display:block;overflow:auto}td,th{padding:.3em .5em;border:1px solid #8888}details{margin:.5em 0}summary{cursor:pointer}'+
+  const typography=storyTypography(fontSize,scale);
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'; img-src https: data:; form-action \'none\'; base-uri \'none\'"><style>'+
+    ':root{--ft-story-base:'+typography.size+'px;--ft-story-px-scale:'+typography.pxScale+';--ft-story-family:system-ui,sans-serif;--mainFontSize:var(--ft-story-base);--mainFontFamily:var(--ft-story-family);color-scheme:light dark;color:'+fg+';background:'+bg+';font-size:var(--ft-story-base)!important;font-family:var(--ft-story-family)}body{font-size:inherit;font-family:var(--ft-story-family);line-height:1.78;margin:0;padding:10px 12px 16px;overflow-wrap:anywhere;white-space:pre-wrap}'+
+    '@media(max-width:480px){body{padding:4px 4px 10px}}'+
+    'small,sub,sup,code{font-size:max(12px,.88em)}p{margin:0 0 .95em}p:last-child{margin-bottom:0}h1,h2,h3,h4{line-height:1.38;margin:1.05em 0 .5em;color:'+accent+';font-weight:650}h1:first-child,h2:first-child,h3:first-child,h4:first-child{margin-top:0}h1{font-size:1.24em}h2{font-size:1.14em}h3{font-size:1.05em}h4{font-size:1em}hr{border:0;border-top:1px solid currentColor;opacity:.22;margin:1.1em 0}blockquote{margin:.75em 0;padding:.45em .75em;border-left:2px solid '+accent+';border-radius:0 8px 8px 0;background:rgba(128,128,128,.08)}ul,ol{margin:.6em 0 .9em;padding-left:1.4em}li{margin:.28em 0}code{padding:1px 4px;border-radius:5px;background:rgba(128,128,128,.12);font-family:Consolas,Menlo,monospace}pre{white-space:pre-wrap;overflow:auto;margin:.75em 0;padding:.6em .75em;border-radius:9px;border:1px solid #8884;background:#8881}pre code{padding:0;background:transparent}img{max-width:100%;height:auto;border-radius:8px}table{max-width:100%;border-collapse:collapse;display:block;overflow:auto;margin:.8em 0}td,th{padding:.3em .5em;border:1px solid #8888}details{margin:.5em 0}summary{cursor:pointer}'+
     '</style></head><body>'+result.innerHTML+'<style>'+storyScrollbar(fg)+'</style></body></html>';
 }
 export function detectStoryTags(chat,plan){
@@ -179,7 +257,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
   let dialog=null,frame=null,drawer=null,disposed=false,index=null,indexTags="";
   let entries=[],selected=null,page=0,query="",building=false,malformed=0,buildEpoch=0,pending=null;
   const malformedFloors=new Set();
-  let mode=pref.get("sidestoryReadMode","rich"),fontSize=pref.get("sidestoryFontSize",16),entryMode=pref.get("sidestoryEntryMode",pref.get("sidestoryFloorEntry",true)?"floor":"fab")==="fab"?"fab":"floor",directory=false,openTab="read",dirty=false,applying=false;
+  let mode=pref.get("sidestoryReadMode","rich"),fontScale=readingScale(pref.get("sidestoryReadingScale",1)),entryMode=pref.get("sidestoryEntryMode",pref.get("sidestoryFloorEntry",true)?"floor":"fab")==="fab"?"fab":"floor",directory=false,openTab="read",dirty=false,applying=false;
   let feedback="",feedbackError=false,scanSummary="",newestFirst=true,activeChatKey=null,draftTags=null;
   let capturePlan=null,planDirty=true,engineReady=false,enginePending=null,deferredAuto=false;
   let source=null,eventCleanups=[],observer=null,chatHost=null,floorTimer=null,floorButton=null,fab=null,latestCache=null,generating=false,runtimeEnabled=false;
@@ -240,7 +318,46 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
   const icon=(name)=>'<i class="fa-solid fa-'+name+'" aria-hidden="true"></i>';
   const btn=(id,name,label)=>'<button type="button" class="menu_button ft-sr-icon" data-sr="'+id+'" title="'+label+'" aria-label="'+label+'">'+icon(name)+'</button>';
   const setText=(node,value)=>{if(node&&node.textContent!==value)node.textContent=value;};
-  function clearFrame(){frame?.remove();frame=null;}
+  let fontObserver=null,fontAttributes=null,frameKey=null,lastFontSignature="";
+  const scrollMemory=new Map();
+  function entryScrollKey(entry){return currentKey()+"|"+entry.floor+"|"+entry.swipe+"|"+entry.part+"|"+favoriteHash(entry.rawRef);}
+  function clearFrame(){
+    if(frame&&frameKey){
+      try{const scroll=frame.contentDocument?.scrollingElement?.scrollTop||0;scrollMemory.delete(frameKey);if(scroll>0)scrollMemory.set(frameKey,scroll);if(scrollMemory.size>80)scrollMemory.delete(scrollMemory.keys().next().value);}catch{}
+    }
+    frame?.remove();frame=null;frameKey=null;lastFontSignature="";
+  }
+  function syncTypography(){
+    if(!dialog)return;
+    const style=win.getComputedStyle(dialog),base=parseFloat(style.fontSize)||15,font=storyTypography(base,fontScale),family=style.fontFamily;
+    const label="阅读字号 "+Math.round(fontScale*100)+"%（"+font.size+"px）";
+    $("font").title=label;$("font").setAttribute("aria-label",label);
+    const quick=$("quick-size"),settings=$("size");
+    if(quick.value!==String(fontScale))quick.value=String(fontScale);
+    if(settings.value!==String(fontScale))settings.value=String(fontScale);
+    try{
+      const root=frame?.contentDocument?.documentElement,signature=font.size+"|"+font.pxScale+"|"+family;
+      if(root&&lastFontSignature!==signature){
+        const scroller=frame.contentDocument.scrollingElement,position=scroller?.scrollTop||0;
+        root.style.setProperty("--ft-story-base",font.size+"px","important");
+        root.style.setProperty("--ft-story-px-scale",String(font.pxScale),"important");
+        root.style.setProperty("--ft-story-family",family,"important");
+        if(position>0&&scroller)scroller.scrollTop=position;
+        lastFontSignature=signature;
+      }
+    }catch{}
+  }
+  function setReadingScale(value){fontScale=readingScale(value);pref.set("sidestoryReadingScale",fontScale);syncTypography();}
+  function watchTypography(){
+    if(win.ResizeObserver){fontObserver=new win.ResizeObserver(syncTypography);fontObserver.observe($("font-probe"));}
+    if(win.MutationObserver){
+      fontAttributes=new win.MutationObserver(syncTypography);
+      for(const target of [doc.documentElement,doc.body])fontAttributes.observe(target,{attributes:true,attributeFilter:["style","class"]});
+    }
+    syncTypography();
+  }
+  function unwatchTypography(){fontObserver?.disconnect();fontObserver=null;fontAttributes?.disconnect();fontAttributes=null;}
+  function closeFontMenu(){if(dialog){$("font-menu").hidden=true;$("font").setAttribute("aria-expanded","false");}}
   function updateFeedback(){
     if(!dialog)return;
     setText($("feedback"),feedback);
@@ -295,7 +412,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
   function closeDirectory(){directory=false;if(dialog){$("dir-pane").hidden=true;$("directory").setAttribute("aria-expanded","false");}}
   function paintDirectory(){
     if(!dialog)return;
-    setText($("progress"),(building?"收录中 · ":"")+entries.length+" 篇"+(malformed?" · "+malformed+" 楼标签异常，原文保留":""));
+    setText($("progress"),(building?"收录中 · ":"")+entries.length+" 篇"+(malformed?" · "+malformed+" 楼标签异常，原文保留":""));$("progress").classList.toggle("ft-sr-live-count",!building&&!malformed);
     const pos=entries.indexOf(selected);setText($("position"),pos>=0?(pos+1)+" / "+entries.length:"0 / "+entries.length);
     $("prev").disabled=pos<=0;$("next").disabled=pos<0||pos>=entries.length-1;
     syncFavoriteUi();
@@ -306,7 +423,11 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     const list=$("list");list.replaceChildren();
     for(const entry of matches.slice(page*PAGE,(page+1)*PAGE)){
       const row=el("div",undefined,"ft-sr-list-row"),fav=isFavorite(entry);
-      const b=el("button","#"+entry.floor+" · "+(entry.title||"番外 "+entry.part),"menu_button ft-sr-list-title");b.type="button";b.title=b.textContent;b.dataset.selected=String(entry===selected);
+      const b=el("button",undefined,"menu_button ft-sr-list-title");b.type="button";
+      const name=entry.title||"番外 "+entry.part,top=el("span",undefined,"ft-sr-list-top"),floor=el("span","#"+entry.floor+(entry.partTotal>1?"·"+entry.part:""),"ft-sr-list-floor"),nameEl=el("span",name,"ft-sr-list-name");
+      top.append(floor,nameEl);b.append(top);b.title="#"+entry.floor+" · "+name;b.dataset.selected=String(entry===selected);
+      const meta=[entry.sender,entry.partTotal>1?"第 "+entry.part+"/"+entry.partTotal+" 篇":"",entry.floor===entries[0]?.floor?"本轮":""].filter(Boolean).join(" · ");
+      if(meta)b.append(el("small",meta,"ft-sr-list-meta"));
       b.onclick=()=>{closeDirectory();select(entry);};
       const star=el("button",undefined,"ft-sr-list-star");star.type="button";star.title=fav?"取消收藏":"收藏";star.setAttribute("aria-label",star.title);star.setAttribute("aria-pressed",String(fav));star.innerHTML='<i class="fa-'+(fav?"solid":"regular")+' fa-star" aria-hidden="true"></i>';
       star.onclick=()=>toggleFavorite(entry);row.append(b,star);list.append(row);
@@ -321,12 +442,14 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     if(!dialog)return;
     const title=$("title"),host=$("content"),parts=$("parts");
     parts.replaceChildren();parts.hidden=true;
-    if(!entry){setText(title,building?"正在收录历史番外…":"当前聊天没有匹配的番外");$("empty").hidden=false;setText($("empty"),building?"正在读取原始消息…":scanSummary||"请在设置中确认捕获标签。");paintDirectory();return;}
+    if(!entry){setText(title,openTab==="settings"?"番外阅读器设置":"番外阅读器");title.title=title.textContent;setText($("meta"),building?"正在收录历史番外…":"当前聊天没有匹配的番外");$("empty").hidden=false;setText($("empty"),building?"正在读取原始消息…":scanSummary||"请在设置中确认捕获标签。");paintDirectory();return;}
     const m=chat()?.[entry.floor];
-    if(!m||m.swipe_id!==entry.swipe||m.mes!==entry.rawRef){setText(title,"消息已修改，正在更新…");scheduleRebuild();return;}
-    setText(title,"#"+entry.floor+" · "+(entry.title||"番外 "+entry.part));
+    if(!m||m.swipe_id!==entry.swipe||m.mes!==entry.rawRef){setText($("meta"),"消息已修改，正在更新…");scheduleRebuild();return;}
+    setText(title,openTab==="settings"?"番外阅读器设置":entry.title||"番外 "+entry.part);title.title=title.textContent;
     $("empty").hidden=true;
     const sameFloor=entries.filter(e=>e.floor===entry.floor);
+    const meta="第 #"+entry.floor+" 楼"+(sameFloor.length>1?" · 第 "+entry.part+"/"+sameFloor.length+" 篇":"")+(m.name?" · "+m.name:"");
+    setText($("meta"),meta);$("meta").title=meta;
     if(sameFloor.length>1){parts.hidden=false;for(const part of sameFloor){const b=el("button",String(part.part),"menu_button");b.type="button";b.title=part.title||"本楼番外 "+part.part;b.dataset.selected=String(part===entry);b.onclick=()=>select(part);parts.append(b);}}
     if(openTab!=="read"){paintDirectory();return;}
     const live=chat()||[];let depth=0;for(let i=entry.floor+1;i<live.length;i++)if(!live[i]?.is_system)depth++;
@@ -334,8 +457,12 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     const raw=selectStorySource(m,entry,r=>isolation.readerFormat(r,{name:m.name,depth}),isolation.snapshot().tags,rich);
     const st=win.getComputedStyle(doc.body),root=win.getComputedStyle(doc.documentElement);
     const theme={fg:root.getPropertyValue("--SmartThemeBodyColor").trim()||st.color,bg:root.getPropertyValue("--SmartThemeBlurTintColor").trim()||st.backgroundColor,accent:root.getPropertyValue("--SmartThemeQuoteColor").trim()||st.color};
-    frame=el("iframe");frame.title="番外正文";frame.setAttribute("sandbox","");frame.setAttribute("referrerpolicy","no-referrer");
-    frame.srcdoc=makeStoryDocument(doc,raw,{rich,theme,fontSize});host.append(frame);
+    // Sandbox still forbids all script and navigation; same-origin alone gives
+    // the parent read/write access for live typography and scroll restoration.
+    frame=el("iframe");frame.title="番外正文";frame.setAttribute("sandbox","allow-same-origin");frame.setAttribute("referrerpolicy","no-referrer");
+    const currentFrame=frame;frameKey=entryScrollKey(entry);lastFontSignature="";
+    currentFrame.onload=()=>{if(frame!==currentFrame)return;lastFontSignature="";syncTypography();try{const scroller=currentFrame.contentDocument.scrollingElement,saved=scrollMemory.get(frameKey);if(saved>0&&scroller&&scroller.scrollTop===0)scroller.scrollTop=saved;}catch{}};
+    frame.srcdoc=makeStoryDocument(doc,raw,{rich,theme,fontSize:parseFloat(win.getComputedStyle(dialog).fontSize)||15,scale:fontScale,displayTitle:entry.title});host.append(frame);
     paintDirectory();
   }
   async function rebuild({latest=false}={}){
@@ -355,7 +482,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
       if(ticket!==buildEpoch||!dialog||disposed)return;
       const message=snapshot[i];if(isStoryMessage(message))actors++;
       const data=index.get(message);excludedCount+=data.excludedCount||0;if(i===last)latestSkipped=data.excludedCount||0;if(data.malformed){malformedCount++;malformedFloors.add(i);}
-      for(let j=0;j<data.parts.length;j++)out.push({...data.parts[j],floor:i,part:j+1,swipe:message.swipe_id,rawRef:message.mes});
+      for(let j=0;j<data.parts.length;j++)out.push({...data.parts[j],floor:i,part:j+1,partTotal:data.parts.length,sender:message.name||"",swipe:message.swipe_id,rawRef:message.mes});
       if(i%24===0||(win.performance?.now?.()??Date.now())-batchStart>=10){
         await new Promise(resolve=>win.setTimeout(resolve,0));
         if(ticket!==buildEpoch||!dialog||disposed)return;
@@ -393,7 +520,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     const msg=c[n],old=entries.filter(e=>e.floor===n),data=index.get(msg);
     if(data.malformed)malformedFloors.add(n);else malformedFloors.delete(n);
     malformed=malformedFloors.size;
-    const next=data.parts.map((p,j)=>({...p,floor:n,part:j+1,swipe:msg.swipe_id,rawRef:msg.mes}));
+    const next=data.parts.map((p,j)=>({...p,floor:n,part:j+1,partTotal:data.parts.length,sender:msg.name||"",swipe:msg.swipe_id,rawRef:msg.mes}));
     if(!latest&&old.length===next.length&&old.every((e,j)=>samePick(e,next[j]))){paintDirectory();return;}
     const previous=selected;
     entries=entries.filter(e=>e.floor!==n).concat(next).sort((a,b)=>b.floor-a.floor||a.part-b.part);refreshFavoriteCount();
@@ -495,10 +622,10 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     bind("MESSAGE_DELETED","message_deleted",()=>{queueFloor();scheduleRebuild();});
   }
   function showTab(which){
-    openTab=which;$("read-pane").hidden=which!=="read";$("settings-pane").hidden=which!=="settings";
+    openTab=which;closeFontMenu();$("read-pane").hidden=which!=="read";$("settings-pane").hidden=which!=="settings";
     $("settings-tab").hidden=which==="settings";$("read-tab").hidden=which==="read";
     $("directory").hidden=which!=="read";$("font").hidden=which!=="read";$("favorite").hidden=which!=="read";
-    if(which==="settings"){clearFrame();closeDirectory();}else{seenLatest=latestNotice;select(selected);queueFloor();}
+    if(which==="settings"){clearFrame();closeDirectory();setText($("title"),"番外阅读器设置");}else{seenLatest=latestNotice;select(selected);queueFloor();}syncTypography();
   }
   function queueAutomatic(){
     if(disposed)return;
@@ -545,11 +672,13 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     doc.getElementById(READER_ID)?.remove();
     dialog=el("dialog");dialog.id=READER_ID;dialog.className="ft-sr-dialog";dialog.setAttribute("aria-label","番外阅读器");
     dialog.innerHTML=`
-      <div class="ft-sr-head"><strong>${icon("book-open")} <span>番外阅读器</span></strong><div class="ft-sr-actions">
+      <div class="ft-sr-head"><strong class="ft-sr-head-title">${icon("book-open")} <span data-sr="title">番外阅读器</span></strong><div class="ft-sr-actions">
       ${btn("favorite","star","收藏本篇番外")}${btn("font","text-height","切换阅读字号")}${btn("directory","list","番外目录")}${btn("settings-tab","gear","设置")}${btn("read-tab","book-open","返回阅读")}${btn("close","xmark","关闭")}</div></div>
+      <span class="ft-sr-font-probe" data-sr="font-probe" aria-hidden="true"></span>
+      <div class="ft-sr-font-menu" data-sr="font-menu" hidden><label>阅读字号 <select data-sr="quick-size" aria-label="阅读字号">${READING_SCALE_OPTIONS}</select></label></div>
       <div class="ft-sr-pane" data-sr="read-pane">
-        <div class="ft-sr-nav"><small data-sr="progress" role="status"></small><div class="ft-sr-actions">${btn("prev","chevron-left","上一篇")}<button type="button" class="menu_button" data-sr="position" title="打开目录">0 / 0</button>${btn("next","chevron-right","下一篇")}</div></div>
-        <strong class="ft-sr-title" data-sr="title">正在收录历史番外…</strong><div class="ft-sr-parts" data-sr="parts" hidden></div>
+        <div class="ft-sr-nav"><div class="ft-sr-meta"><small data-sr="meta">当前对话</small><small class="ft-sr-live-count" data-sr="progress" role="status"></small></div><div class="ft-sr-actions">${btn("prev","chevron-left","上一篇")}<button type="button" class="menu_button" data-sr="position" title="打开目录">0 / 0</button>${btn("next","chevron-right","下一篇")}</div></div>
+        <div class="ft-sr-parts" data-sr="parts" hidden></div>
         <div class="ft-sr-stage"><div data-sr="content" class="ft-sr-content"><div data-sr="empty" class="ft-sr-empty"></div></div>
           <aside data-sr="dir-pane" class="ft-sr-directory" hidden aria-label="番外目录"><div class="ft-sr-nav"><strong>番外目录</strong><div class="ft-sr-actions">${btn("sort","sort","切换顺序")}${btn("dir-close","xmark","关闭目录")}</div></div>
             <input type="search" data-sr="search" placeholder="搜索楼层、标题或标签"><div class="ft-sr-filters"><button type="button" data-sr="all-stories" aria-pressed="true">全部</button><button type="button" data-sr="favorites-only" aria-pressed="false">已收藏 0</button></div><div data-sr="list" class="ft-sr-list"></div>
@@ -559,7 +688,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
       <div data-sr="settings-pane" class="ft-sr-pane ft-sr-settings" hidden>
         <section><strong class="standoutHeader">阅读窗与入口</strong>
           <label class="ft-sr-setting-row"><span><b>阅读入口位置</b><small>二选一，生成新番外后显示本轮篇数。</small></span><select data-sr="entry-mode"><option value="floor">最新楼层底部</option><option value="fab">全局悬浮球</option></select></label>
-          <label class="ft-sr-setting-row"><span><b>阅读字号</b><small>阅读窗顶栏也可以切换。</small></span><select data-sr="size"><option value="14">小</option><option value="16">标准</option><option value="18">大</option><option value="20">特大</option></select></label>
+          <label class="ft-sr-setting-row"><span><b>阅读字号</b><small>默认跟随酒馆字体比例；可独立缩小或放大正文，最小 12px。顶栏也能直接调节。</small></span><select data-sr="size">${READING_SCALE_OPTIONS}</select></label>
           <label class="ft-sr-setting-row"><span><b>阅读模式</b><small>安全静态美化或轻量文字阅读。</small></span><select data-sr="mode"><option value="rich">原版美化</option><option value="light">轻量阅读</option></select></label>
         </section>
         <section><strong class="standoutHeader">捕获标签与历史收录</strong><small>每行一个标签，也支持逗号分隔。填写 section &gt; details 可限定父子结构。功能开启时，应用标签同步正文与上下文消除正则。</small>
@@ -581,7 +710,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
         <section><strong class="standoutHeader">番外导出与收藏</strong><small data-sr="favorite-stats"></small><div class="ft-sr-actions"><button type="button" class="menu_button" data-sr="export-fav">导出收藏 (.txt)</button><button type="button" class="menu_button" data-sr="export-all">导出全部 (.txt)</button><button type="button" class="menu_button" data-sr="clear-fav">清空本对话收藏</button></div></section></div>`;
     doc.body.append(dialog);dialog.addEventListener("close",close);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});
     $("close").onclick=close;$("read-tab").onclick=()=>showTab("read");$("settings-tab").onclick=()=>showTab("settings");
-    const toggle=()=>{directory=!directory;$("dir-pane").hidden=!directory;$("directory").setAttribute("aria-expanded",String(directory));paintDirectory();};
+    const toggle=()=>{closeFontMenu();directory=!directory;$("dir-pane").hidden=!directory;$("directory").setAttribute("aria-expanded",String(directory));paintDirectory();};
     $("directory").onclick=toggle;$("position").onclick=toggle;$("dir-close").onclick=closeDirectory;
     $("favorite").onclick=()=>toggleFavorite(selected);
     $("all-stories").onclick=()=>{favoriteOnly=false;page=0;paintDirectory();};
@@ -593,8 +722,10 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     $("page-prev").onclick=()=>{page--;paintDirectory();};$("page-next").onclick=()=>{page++;paintDirectory();};
     $("search").oninput=e=>{query=e.target.value;page=0;paintDirectory();};
     $("mode").value=mode;$("mode").onchange=e=>{mode=e.target.value;pref.set("sidestoryReadMode",mode);};
-    $("size").value=String(fontSize);$("size").onchange=e=>{fontSize=Number(e.target.value);pref.set("sidestoryFontSize",fontSize);};
-    $("font").onclick=()=>{const sizes=[14,16,18,20];fontSize=sizes[(sizes.indexOf(fontSize)+1)%sizes.length];$("size").value=String(fontSize);pref.set("sidestoryFontSize",fontSize);select(selected);};
+    $("size").onchange=e=>setReadingScale(e.target.value);
+    $("quick-size").onchange=e=>{setReadingScale(e.target.value);closeFontMenu();};
+    $("font").onclick=()=>{const open=$("font-menu").hidden;$("font-menu").hidden=!open;$("font").setAttribute("aria-expanded",String(open));if(open)$("quick-size").focus();};
+    dialog.addEventListener("pointerdown",e=>{if(!e.target.closest('[data-sr="font"],[data-sr="font-menu"]'))closeFontMenu();});
     $("entry-mode").value=entryMode;$("entry-mode").onchange=e=>{entryMode=e.target.value==="fab"?"fab":"floor";pref.set("sidestoryEntryMode",entryMode);observer?.disconnect();observer=null;chatHost=null;observeChat();updateFloor();};
     $("tags").oninput=()=>{dirty=true;draftTags=$("tags").value;feedback="标签尚未保存";feedbackError=false;updateFeedback();};
     $("detect").onclick=()=>{const found=detectStoryTags(chat()||[],getPlan(true));$("suggest").replaceChildren();
@@ -617,12 +748,12 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     $("rescan").onclick=()=>void rebuild({latest:true});
     dirty=draftTags!==null;if(dirty)$("tags").value=draftTags;syncStatus();updateFeedback();showTab(tab);bindEvents();
     if(typeof dialog.showModal==="function")dialog.showModal();else dialog.setAttribute("open","");
-    void rebuild({latest});return true;
+    watchTypography();void rebuild({latest});return true;
   }
   function close(){
     if(!dialog)return;
     ++buildEpoch;if(pending!==null){win.clearTimeout(pending);pending=null;}
-    clearFrame();const d=dialog;dialog=null;d.remove();entries=[];selected=null;building=false;directory=false;page=0;query="";favoriteOnly=false;favoriteChat=null;favorites=new Set();favoriteKeys=new WeakMap();favoriteCount=0;index=null;malformedFloors.clear();activeChatKey=null;scanSummary="";
+    unwatchTypography();clearFrame();const d=dialog;dialog=null;d.remove();entries=[];selected=null;building=false;directory=false;page=0;query="";favoriteOnly=false;favoriteChat=null;favorites=new Set();favoriteKeys=new WeakMap();favoriteCount=0;index=null;malformedFloors.clear();activeChatKey=null;scanSummary="";
   }
   function mountDrawer(){
     if(disposed)return false;
