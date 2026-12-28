@@ -2,6 +2,7 @@ import { DEFAULT_STORY_TAGS, normalizeStoryTags, parseStoryRanges, stripStoryRan
 
 export const STORY_PREF = "sidestoryIsolation";
 export const STORY_TAG_PREF = "sidestoryTags";
+export const STORY_TAG_STORAGE = "freesia-turbo:sidestory-tags:v2";
 export const STORY_INTERCEPTOR = "FreesiaTurboSideStoryPrompt";
 const IDS = ["d17796af-9a0a-4a18-a3b3-5d6731dfe101","d17796af-9a0a-4a18-a3b3-5d6731dfe102"];
 const MARKERS = ["/(?!)freesia_turbo_sidestory_display_v1/g","/(?!)freesia_turbo_sidestory_prompt_v1/g"];
@@ -25,8 +26,14 @@ function removeOwned(ctx){
 function actorMessage(m){return m&&!m.is_user&&!m.is_system&&typeof m.mes==="string";}
 
 export function createSideStoryIsolation({win,context,settingsStore,regexShield,onChange=()=>{}}){
-  let tags=normalizeStoryTags(settingsStore.get(STORY_TAG_PREF,DEFAULT_STORY_TAGS)).tags;
-  if(!tags.length)tags=[...DEFAULT_STORY_TAGS];
+  let stored;
+  // Mirror capture choices locally just like the original standalone reader,
+  // so delayed/missing host settings cannot restore the default on reload.
+  try{stored=JSON.parse(win.localStorage?.getItem(STORY_TAG_STORAGE)||"null");}catch{}
+  let captureTags=normalizeStoryTags(stored?.tags||settingsStore.get(STORY_TAG_PREF,DEFAULT_STORY_TAGS)).tags;
+  if(!captureTags.length)captureTags=[...DEFAULT_STORY_TAGS];
+  let tags=[...captureTags];
+  const pendingTags=()=>tags.join(",")!==captureTags.join(",");
   const needleFor=()=>new RegExp("<(?:"+tags.join("|")+")(?=[\\s/>])","iu");
   let needle=needleFor();
   let requested=settingsStore.get(STORY_PREF,false)===true, binding=null,boundContext=null, disposed=false, busy=false, epoch=0, bypass=0;
@@ -43,8 +50,8 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
   }
   const active=()=>requested&&recordStatus();
   function snapshot(){
-    return {requested, active:active(), busy,tags:[...tags],generating,
-      reason:requested&&!busy&&binding&&!active()?"番外隔离规则已被移动、停用或替换；请重新应用，当前不剔除内容":reason,
+    return {requested, active:active(), busy,tags:[...captureTags],isolationTags:[...tags],pending:requested&&pendingTags(),generating,
+      reason:requested&&pendingTags()?"捕获标签已保存；隔离仍使用旧标签，请同步隔离后刷新聊天。":requested&&!busy&&binding&&!active()?"番外隔离规则已被移动、停用或替换；请重新应用，当前不剔除内容":reason,
       filterCalls,removed};
   }
   function parse(raw){
@@ -142,14 +149,34 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
     try{hostGenerating=typeof c?.isGenerating==="function"?Boolean(c.isGenerating()):c?.isGenerating===true;}catch{}
     return generating||hostGenerating||Boolean(p&&p.isFinished===false&&!p.isStopped&&p.messageId>=0);
   }
-  async function apply({enabled,nextTags,reload=true}){
-    if(disposed||busy)return {ok:false,tagsSaved:false,message:"正在处理，请稍后"};
-    if((requested||enabled)&&(isGeneratingNow()||win.document?.querySelector?.("#chat .edit_textarea,#chat .reasoning_edit_textarea")))return {ok:false,tagsSaved:false,message:"请先停止生成并退出消息编辑，再应用设置"};
+  function saveCaptureTags(nextTags){
+    if(disposed)return {ok:false,tagsSaved:false,message:"阅读器已卸载"};
     const valid=normalizeStoryTags(nextTags);
-    if(!valid.tags.length||valid.rejected.length)return {ok:false,tagsSaved:false,message:valid.rejected.length?"标签无效或属于受保护的通用 HTML / 状态标签："+valid.rejected.join("、"):"请至少填写一个捕获标签"};
+    if(!valid.tags.length)return {ok:false,tagsSaved:false,rejected:valid.rejected,message:valid.rejected.length?"没有可用标签："+valid.rejected.join("、")+"。原已保存设置未改动。":"请至少填写一个捕获标签。原已保存设置未改动。"};
+    captureTags=[...valid.tags];
+    let localSaved=false,hostSaved=false;
+    try{
+      const json=JSON.stringify({tags:captureTags});
+      win.localStorage?.setItem(STORY_TAG_STORAGE,json);
+      localSaved=win.localStorage?.getItem(STORY_TAG_STORAGE)===json;
+    }catch{}
+    try{settingsStore.set(STORY_TAG_PREF,[...captureTags]);hostSaved=JSON.stringify(settingsStore.get(STORY_TAG_PREF,[]))===JSON.stringify(captureTags);}catch{}
+    notify();
+    return {ok:true,tagsSaved:true,persisted:localSaved||hostSaved,tags:[...captureTags],rejected:valid.rejected,message:(localSaved||hostSaved?"标签已保存":"标签已在本次会话生效，持久化失败")+"："+captureTags.map(t=>"<"+t+">").join("、")+(valid.rejected.length?"；以下无效或代码保护标签未采纳："+valid.rejected.join("、"):"")+"。"};
+  }
+  function isEditingMessage(){
+    const nodes=win.document?.querySelectorAll?.("#chat .edit_textarea,#chat .reasoning_edit_textarea");
+    if(!nodes)return Boolean(win.document?.querySelector?.("#chat .edit_textarea:not([hidden]),#chat .reasoning_edit_textarea:not([hidden])"));
+    return [...nodes].some(node=>!node.hidden&&node.getClientRects().length>0);
+  }
+  async function apply({enabled,nextTags=captureTags,reload=true}){
+    if(disposed||busy)return {ok:false,tagsSaved:false,message:"隔离正在处理，请稍后同步"};
+    if((requested||enabled)&&(isGeneratingNow()||isEditingMessage()))return {ok:false,tagsSaved:false,message:"请先停止生成并退出消息编辑，再同步隔离；已保存的捕获标签不受影响"};
+    const saved=saveCaptureTags(nextTags);
+    if(!saved.ok)return saved;
     const previousRequested=requested, previousActive=active(), previousTags=tags.join(",");
-    tags=valid.tags;needle=needleFor();requested=!!enabled;
-    settingsStore.set(STORY_TAG_PREF,tags);settingsStore.set(STORY_PREF,requested);
+    tags=[...captureTags];needle=needleFor();requested=!!enabled;
+    settingsStore.set(STORY_PREF,requested);
     bindEvents();
     let ok=true;
     if(requested)ok=await install();else{++epoch;stop();for(const off of eventCleanups.splice(0))off();eventSource=null;reason="未启用：仅阅读，不剔除正文或上下文";notify();}
@@ -162,7 +189,7 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
         finally{busy=false;notify();}
       } else if(c?.chat?.length)reason+="；请重新打开聊天以刷新现有楼层";
     }
-    notify();return {ok,tagsSaved:true,tags:[...tags],isolationActive:active(),message:reason};
+    notify();return {...saved,ok,tagsSaved:true,tags:[...captureTags],isolationActive:active(),message:reason};
   }
   async function boot(){
     if(disposed)return;
@@ -197,6 +224,6 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
     if(binding?.engine||readerEngine)return false;
     readerEngine=await regexShield.getReaderRegexEngine?.();return !!readerEngine?.getRegexedString;
   }
-  return {boot,apply,snapshot,active,readerFormat,prepareReaderFormat,promptInterceptor,
+  return {boot,apply,saveCaptureTags,snapshot,active,readerFormat,prepareReaderFormat,promptInterceptor,
     destroy(){disposed=true;++epoch;stop();for(const off of eventCleanups.splice(0))off();eventSource=null;}};
 }

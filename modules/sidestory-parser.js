@@ -1,20 +1,27 @@
 // One conservative parser shared by display, prompt and the archive. Offsets
 // reference the untouched chat string; the index does not cache rendered DOM.
 const NAME = /^[\p{L}_][\p{L}\p{N}_-]{0,63}$/u;
-const RESERVED = new Set(['html','head','body','div','span','p','a','img','script','style','iframe','object','embed','template','pre','code','details','summary','think','thinking','reasoning','updatevariable','statusblock','mvu','variables','table','section','article','br','hr','ul','ol','li','form','input','button','svg','math']);
+// Only literal code/script containers are protected: details and ordinary
+// custom/HTML tags are valid explicit capture choices.
+const PROTECTED = new Set(['script','style','pre','code','textarea']);
 export const DEFAULT_STORY_TAGS = ['sidestory'];
 export function normalizeStoryTags(input) {
-  const parts = (Array.isArray(input) ? input : [input]).flatMap(value => String(value || '').replace(/＜/g,'<').replace(/＞/g,'>').replace(/>\s*</g,'> <').split(/[\s,，、;；|]+/u));
+  const source = (Array.isArray(input) ? input : [input]).map(v=>String(v??'')).join("\n")
+    .replace(/＜/g,'<').replace(/＞/g,'>').replace(/&lt;/gi,'<').replace(/&gt;/gi,'>');
   const accepted = [], rejected = [];
+  // Preserve pasted opening tags (including attributes) as one input item.
+  // Both commas and newlines work, plus punctuation used by Chinese IMEs.
+  const parts = source.match(/<[^<>\r\n]*>|[^\s,，、;；|<>`]+/gu)||[];
   for (const p of parts) {
-    const name = String(p).trim().replace(/^<\/?|\/?\s*>$/g,'').toLowerCase();
+    const literal=p.startsWith('<')?tagAt(p,0):null;
+    const name=(literal&&literal.end===p.length?literal.name:p.trim().replace(/^<\/?|\/?\s*>$/g,'').toLowerCase());
     if (!name) continue;
-    if (!NAME.test(name) || RESERVED.has(name)) { rejected.push(name); continue; }
+    if (!NAME.test(name) || PROTECTED.has(name)) { rejected.push(name); continue; }
     if (!accepted.includes(name)) {
       if (accepted.length < 32) accepted.push(name); else rejected.push(name);
     }
   }
-  return { tags: accepted, rejected };
+  return {tags:accepted,rejected:[...new Set(rejected)]};
 }
 function escaped(s,i) {
   let n=0; while(i>0 && s[--i]==='\\') n++; return n%2===1;
@@ -140,7 +147,7 @@ export function indexMessage(message,tags){
   if(!isStoryMessage(message))return {parts:[],malformed:false};
   const raw=message.mes, parsed=parseStoryRanges(raw,tags), parts=[];
   for(const range of parsed.ranges){
-    for(const part of splitStoryParts(raw,range)){
+    for(const part of range.tag==="details"?[{start:range.bodyStart,end:range.bodyEnd}]:splitStoryParts(raw,range)){
       parts.push({...part,tag:range.tag,outerStart:range.start,outerEnd:range.end,bodyStart:range.bodyStart,bodyEnd:range.bodyEnd,title:titleFor(raw.slice(part.start,Math.min(part.end,part.start+3000)))});
     }
   }

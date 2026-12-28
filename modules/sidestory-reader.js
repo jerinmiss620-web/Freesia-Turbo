@@ -96,7 +96,7 @@ export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=16}={})
   const fg=color(theme.fg)||"#333333",bg=color(theme.bg)||"#f5f5f5";
   const accent=color(theme.accent)||fg;
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src https: data:; form-action \'none\'; base-uri \'none\'"><style>'+
-    ':root{color-scheme:light dark;color:'+fg+';background:'+bg+'}body{font:'+([14,16,18,20].includes(fontSize)?fontSize:16)+'px/1.8 system-ui,sans-serif;margin:0;padding:16px;overflow-wrap:anywhere;white-space:pre-wrap}p{margin:0 0 1em}h1,h2,h3,h4{line-height:1.35;margin:.8em 0 .4em;color:'+accent+'}hr{border:0;border-top:1px solid currentColor;opacity:.25}blockquote{margin:1em 0;padding:0 .8em;border-left:2px solid currentColor}pre{white-space:pre-wrap;overflow:auto}img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse;display:block;overflow:auto}td,th{padding:.3em .5em;border:1px solid #8888}details{margin:.5em 0}summary{cursor:pointer}'+
+    ':root{color-scheme:light dark;color:'+fg+';background:'+bg+'}body{font:'+([14,16,18,20].includes(fontSize)?fontSize:16)+'px/1.8 system-ui,sans-serif;margin:0;padding:16px;overflow-wrap:anywhere;white-space:pre-wrap}small,sub,sup,code{font-size:max(12px,.9em)}p{margin:0 0 1em}h1,h2,h3,h4{line-height:1.35;margin:.8em 0 .4em;color:'+accent+'}hr{border:0;border-top:1px solid currentColor;opacity:.25}blockquote{margin:1em 0;padding:0 .8em;border-left:2px solid currentColor}pre{white-space:pre-wrap;overflow:auto}img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse;display:block;overflow:auto}td,th{padding:.3em .5em;border:1px solid #8888}details{margin:.5em 0}summary{cursor:pointer}'+
     '</style></head><body>'+result.innerHTML+'</body></html>';
 }
 export function detectStoryTags(chat){
@@ -107,7 +107,7 @@ export function detectStoryTags(chat){
     const raw=m.mes;const names=new Set();
     for(const match of raw.matchAll(/<([\p{L}_][\p{L}\p{N}_-]{0,63})(?=[\s>])/gu)){
       const name=match[1].toLowerCase();
-      if(/(?:side[-_]?story|extra[-_]?story|bonus[-_]?story|theat(?:er|re)|番外|小剧场|外传)/iu.test(name))names.add(name);
+      if(name==="details"||/(?:side[-_]?story|extra[-_]?story|bonus[-_]?story|theat(?:er|re)|番外|小剧场|外传)/iu.test(name))names.add(name);
     }
     const valid=normalizeStoryTags([...names]).tags;
     if(valid.length)for(const r of parseStoryRanges(raw,valid).ranges)seen.add(r.tag);
@@ -125,7 +125,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   let entries=[],selected=null,page=0,query="",building=false,malformed=0,buildEpoch=0,pending=null;
   const malformedFloors=new Set();
   let mode=pref.get("sidestoryReadMode","rich"),fontSize=pref.get("sidestoryFontSize",16),floorEnabled=pref.get("sidestoryFloorEntry",true),directory=false,openTab="read",dirty=false,applying=false;
-  let feedback="",feedbackError=false,scanSummary="",newestFirst=true,activeChatKey=null;
+  let feedback="",feedbackError=false,scanSummary="",newestFirst=true,activeChatKey=null,draftTags=null;
   let source=null,eventCleanups=[],observer=null,chatHost=null,floorTimer=null,floorButton=null,latestCache=null,generating=false;
   const ctx=()=>{try{return context()||null;}catch{return null;}};
   const chat=()=>storyChat(win,ctx());
@@ -145,15 +145,19 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   }
   function syncStatus(){
     const s=isolation.snapshot();
-    if(drawer)setText(drawer.querySelector(".ft-sr-drawer-status"),s.active?"正文与上下文隔离已启用":s.requested?"隔离未生效 · 可正常阅读":"仅阅读 · 未启用隔离");
+    if(drawer)setText(drawer.querySelector(".ft-sr-drawer-status"),s.pending?"捕获已更新 · 隔离待同步":s.active?"正文与上下文隔离已启用":s.requested?"隔离未生效 · 可正常阅读":"仅阅读 · 未启用隔离");
     if(dialog){
       setText($("status"),s.reason);
-      $("apply").disabled=applying||s.busy;
+      $("apply").disabled=false;
       $("isolation-apply").disabled=applying||s.busy;
-      if(!dirty&&!applying)$("tags").value=s.tags.join(", ");
+      if(!dirty){const text=s.tags.join("\n");if($("tags").value!==text)$("tags").value=text;}
+      setText($("saved-tags"),"已生效："+s.tags.map(t=>"<"+t+">").join("、"));
+      $("generic-note").hidden=!s.tags.some(t=>["details","summary","div","span","article","section","p","think","thinking","reasoning","status","statusblock","table"].includes(t));
       if(!applying)$("isolation-apply").textContent=s.requested?"关闭隔离":"启用隔离";
-      $("enabled").textContent=s.active?"已启用":s.requested?"未生效":"未启用";
-      $("retry").hidden=!s.requested||s.active;
+      $("enabled").textContent=s.pending?"待同步":s.active?"已启用":s.requested?"未生效":"未启用";
+      $("retry").hidden=!s.requested||s.active&&!s.pending;
+      $("retry").disabled=applying||s.busy;
+      $("retry").textContent=s.pending?"同步隔离标签":"重新验证隔离";
     }
   }
   function closeDirectory(){directory=false;if(dialog){$("dir-pane").hidden=true;$("directory").setAttribute("aria-expanded","false");}}
@@ -224,7 +228,17 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     if(ticket!==buildEpoch||!dialog)return;
     entries=out;malformed=malformedCount;building=false;
     scanSummary="已检查 "+snapshot.length+" 楼（角色消息 "+actors+" 条），收录 "+entries.length+" 篇"+(malformed?"；"+malformed+" 楼标签异常":"")+"。";
-    if(!entries.length)scanSummary+=" 当前标签："+tags.map(t=>"<"+t+">").join("、")+"；请确认原始消息中的标签完整闭合。";
+    const last=latestActor(snapshot);
+    if(last>=0){
+      const latestEntries=out.filter(e=>e.floor===last),raw=snapshot[last].mes;
+      const counts=new Map();for(const e of latestEntries)counts.set(e.tag,(counts.get(e.tag)||0)+1);
+      scanSummary+=" 最新角色楼层 #"+last+"："+tags.map(t=>{
+        const count=counts.get(t)||0;
+        if(count)return "<"+t+"> "+count+" 篇";
+        const exists=new RegExp("<"+t+"(?=[\\s/>])","iu").test(raw);
+        return "<"+t+"> "+(exists?"有原始标签，未形成完整可收录篇目":"原始消息未找到");
+      }).join("；")+"。";
+    }
     updateFeedback();select(entries.find(e=>samePick(e,previous))||entries[0]);paintDirectory();
   }
   function scheduleRebuild(latest=false){
@@ -303,19 +317,33 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     $("directory").hidden=which!=="read";$("font").hidden=which!=="read";
     if(which==="settings"){clearFrame();closeDirectory();}else select(selected);
   }
-  async function apply(enabled,{useSaved=false}={}){
-    if(applying)return;
-    if(useSaved&&dirty){feedback="请先应用修改后的标签，再调整隔离。";feedbackError=true;updateFeedback();return;}
-    const local=dialog,raw=useSaved?isolation.snapshot().tags:$("tags").value;
-    applying=true;feedback="正在保存…";feedbackError=false;updateFeedback();syncStatus();
+  async function applyTags(){
+    if(!dialog||disposed)return;
+    const raw=$("tags").value;
+    const result=isolation.saveCaptureTags(raw);
+    feedback=result.message;feedbackError=!result.ok||!result.persisted||!!result.rejected?.length;
+    if(!result.ok){dirty=true;draftTags=raw;updateFeedback();syncStatus();return;}
+    dirty=false;draftTags=null;latestCache=null;syncStatus();updateFeedback();queueFloor();
+    // Capture and its result are independent of native regex registration.
+    // Index even if the host is editing, generating, or validating isolation.
+    await rebuild({latest:true});
+    if(disposed)return;
+    const s=isolation.snapshot();
+    if(s.requested&&s.pending&&!s.busy&&!applying)void apply(true,{auto:true});
+  }
+  async function apply(enabled,{auto=false}={}){
+    if(applying||disposed)return;
+    if(dirty&&!auto){feedback="请先应用修改后的标签，再调整隔离。";feedbackError=true;updateFeedback();return;}
+    const local=dialog;
+    applying=true;syncStatus();
     try{
-      const result=await isolation.apply({enabled,nextTags:raw});
-      if(disposed||dialog!==local)return;
-      if(result.tagsSaved||result.ok){
-        dirty=false;latestCache=null;feedback="标签已保存："+isolation.snapshot().tags.map(t=>"<"+t+">").join("、")+"。"+(result.ok?"":" 隔离未生效："+result.message);
-        feedbackError=!result.ok;await rebuild({latest:true});queueFloor();
-      }else{feedback=result.message||"设置未保存，请重试。";feedbackError=true;}
-    }catch(err){feedback="应用失败："+String(err?.message||err);feedbackError=true;}
+      const result=await isolation.apply({enabled,nextTags:isolation.snapshot().tags});
+      if(disposed)return;
+      if(!auto){feedback=result.ok?result.message:"隔离未生效："+result.message;feedbackError=!result.ok;}
+      else if(!result.ok){feedback+=" 隔离待同步："+result.message;feedbackError=true;}
+      // A host reload can replace the chat array. Keep the reader open.
+      if(dialog&&result.ok)await rebuild({latest:true});
+    }catch(err){feedback+=(auto?" 隔离待同步：":"隔离操作失败：")+String(err?.message||err);feedbackError=true;}
     finally{applying=false;if(dialog){syncStatus();updateFeedback();if(dialog!==local)scheduleRebuild(true);}queueFloor();}
   }
   function open({tab="read",latest=false}={}){
@@ -341,9 +369,11 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
           <label class="ft-sr-setting-row"><span><b>阅读字号</b><small>阅读窗顶栏也可以切换。</small></span><select data-sr="size"><option value="14">小</option><option value="16">标准</option><option value="18">大</option><option value="20">特大</option></select></label>
           <label class="ft-sr-setting-row"><span><b>阅读模式</b><small>安全静态美化或轻量文字阅读。</small></span><select data-sr="mode"><option value="rich">原版美化</option><option value="light">轻量阅读</option></select></label>
         </section>
-        <section><strong class="standoutHeader">捕获标签与历史收录</strong><small>支持中英文标签，多个用逗号分隔。应用后立即扫描当前聊天的原始消息，无需开启隔离。</small>
-          <div class="ft-sr-tag-row"><input type="text" data-sr="tags" aria-label="捕获标签" placeholder="sidestory, 小剧场, 番外" autocomplete="off"><button type="button" class="menu_button" data-sr="apply">应用标签</button></div>
-          <div class="ft-sr-actions"><button type="button" class="menu_button" data-sr="detect">识别近期标签</button><button type="button" class="menu_button" data-sr="rescan">重新收录历史</button></div>
+        <section><strong class="standoutHeader">捕获标签与历史收录</strong><small>每行一个标签，也支持逗号分隔、中英文和带尖括号的标签。应用后立即生效，无需开启隔离。</small>
+          <textarea data-sr="tags" rows="3" aria-label="捕获标签" placeholder="sidestory&#10;details&#10;小剧场" autocomplete="off" spellcheck="false"></textarea>
+          <div class="ft-sr-actions"><button type="button" class="menu_button ft-sr-primary" data-sr="apply">应用标签</button><button type="button" class="menu_button" data-sr="detect">识别近期标签</button><button type="button" class="menu_button" data-sr="rescan">重新收录历史</button></div>
+          <div class="ft-sr-saved" data-sr="saved-tags"></div>
+          <small data-sr="generic-note" hidden>注意：details 等通用标签可能也包含状态栏或普通折叠内容；开启隔离会同时剔除匹配的全部完整标签，请仅填写确实用于番外的标签。</small>
           <div data-sr="suggest" class="ft-sr-note"></div><div data-sr="feedback" class="ft-sr-status" role="status"></div><div data-sr="summary" class="ft-sr-note" role="status"></div>
         </section>
         <section><div class="ft-sr-nav"><strong class="standoutHeader">性能优化 · 番外隔离</strong><small data-sr="enabled"></small></div>
@@ -364,17 +394,18 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     $("size").value=String(fontSize);$("size").onchange=e=>{fontSize=Number(e.target.value);pref.set("sidestoryFontSize",fontSize);};
     $("font").onclick=()=>{const sizes=[14,16,18,20];fontSize=sizes[(sizes.indexOf(fontSize)+1)%sizes.length];$("size").value=String(fontSize);pref.set("sidestoryFontSize",fontSize);select(selected);};
     $("floor").checked=floorEnabled;$("floor").onchange=e=>{floorEnabled=e.target.checked;pref.set("sidestoryFloorEntry",floorEnabled);observer?.disconnect();observer=null;chatHost=null;observeChat();updateFloor();};
-    $("tags").oninput=()=>{dirty=true;feedback="标签尚未保存";feedbackError=false;updateFeedback();};
+    $("tags").oninput=()=>{dirty=true;draftTags=$("tags").value;feedback="标签尚未保存";feedbackError=false;updateFeedback();};
     $("detect").onclick=()=>{const found=detectStoryTags(chat()||[]);$("suggest").replaceChildren();
       if(!found.length){setText($("suggest"),"近期未发现明确标签，请手动填写。");return;}
       $("suggest").append(el("span","候选（点击加入，再应用）："));
-      for(const tag of found){const b=el("button",tag,"menu_button");b.type="button";b.onclick=()=>{$("tags").value=[...new Set([...normalizeStoryTags($("tags").value).tags,tag])].join(", ");dirty=true;feedback="标签尚未保存";updateFeedback();};$("suggest").append(b);}
+      for(const tag of found){const b=el("button",tag,"menu_button");b.type="button";b.onclick=()=>{$("tags").value=[...new Set([...normalizeStoryTags($("tags").value).tags,tag])].join("\n");dirty=true;draftTags=$("tags").value;feedback="标签尚未保存";updateFeedback();};$("suggest").append(b);}
     };
-    $("apply").onclick=()=>void apply(isolation.snapshot().requested);
-    $("isolation-apply").onclick=()=>void apply(!isolation.snapshot().requested,{useSaved:true});
-    $("retry").onclick=()=>void apply(true,{useSaved:true});
+    $("apply").onclick=e=>{e.preventDefault();e.stopPropagation();void applyTags();};
+    $("tags").addEventListener("keydown",e=>e.stopPropagation());
+    $("isolation-apply").onclick=()=>void apply(!isolation.snapshot().requested);
+    $("retry").onclick=()=>void apply(true);
     $("rescan").onclick=()=>void rebuild({latest:true});
-    dirty=false;syncStatus();updateFeedback();showTab(tab);bindEvents();
+    dirty=draftTags!==null;if(dirty)$("tags").value=draftTags;syncStatus();updateFeedback();showTab(tab);bindEvents();
     if(typeof dialog.showModal==="function")dialog.showModal();else dialog.setAttribute("open","");
     void rebuild({latest});
     const local=dialog;void Promise.resolve(isolation.prepareReaderFormat?.()).then(ready=>{if(ready&&dialog===local&&openTab==="read"&&selected&&mode==="rich")select(selected);}).catch(()=>{});return true;
