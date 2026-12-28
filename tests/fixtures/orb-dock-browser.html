@@ -16,25 +16,30 @@ try{
   const chat=document.getElementById("chat"),frag=document.createDocumentFragment();
   for(let i=0;i<1800;i++){const m=document.createElement("div");m.className="mes";m.textContent="聊天楼层 "+i;frag.append(m);}
   const chatOrb=document.createElement("button");chatOrb.className="sim-orb";chatOrb.id="in-chat";frag.append(chatOrb);chat.append(frag);
-  const newOrb=(id,important=false)=>{
+  const newOrb=(id,important=false,parent=document.body)=>{
     const b=document.createElement("button");b.id=id;b.className="sim-orb";b.title="测试球 "+id;b.innerHTML='<span style="display:inline-block;color:#eee">●</span>';
-    if(important)b.style.setProperty("display","inline-flex","important");document.body.append(b);return b;
+    if(important)b.style.setProperty("display","inline-flex","important");parent.append(b);return b;
   };
   const orbs=Array.from({length:24},(_,i)=>newOrb("test-orb-"+i,i===0));
   const popup=document.createElement("div");popup.id="original-app-panel";popup.hidden=true;popup.style.cssText="position:fixed;left:65px;top:90px;width:130px;height:110px;background:#aaa";document.body.append(popup);
   let clicks=0;orbs[0].addEventListener("click",()=>{clicks++;popup.hidden=false;});
+  const selfApp=newOrb("self-expanding");
+  selfApp.addEventListener("click",e=>{if(e.target.closest?.(".minimize"))return;selfApp.style.width="140px";selfApp.style.height="120px";selfApp.innerHTML='<span class="minimize">最小化</span>';});
+  selfApp.addEventListener("click",e=>{if(!e.target.closest?.(".minimize"))return;selfApp.style.width="44px";selfApp.style.height="44px";selfApp.innerHTML='<span>●</span>';});
+  const nestedMount=document.createElement("div");nestedMount.id="nested-mount";document.body.append(nestedMount);
+  let recreated=newOrb("recreated-orb",false,nestedMount);
   let msgClicks=0;
   const host=document.createElement("div");host.id="freesia-messenger-root-host";host.style.cssText="position:fixed;inset:0;pointer-events:none;z-index:2147483001";
   const shadow=host.attachShadow({mode:"open"});
   shadow.innerHTML='<style>#freesia-messenger-chat-entry{position:fixed!important;display:grid!important;width:44px;height:44px;border:0;right:10px;top:20px;z-index:2147483000!important;pointer-events:auto!important;cursor:grab;border-radius:50%;background:linear-gradient(135deg,#a77d91,#806f88);color:#fffafd}#freesia-messenger-chat-entry[hidden]{display:none!important}svg{width:21px;fill:none;stroke:currentColor;stroke-width:2}#freesia-messenger-root{display:none}#freesia-messenger-root.open{display:block;position:fixed;width:100px;height:100px;right:15px;top:100px;pointer-events:auto}</style><div id="freesia-messenger-root">手机窗口</div><button id="freesia-messenger-chat-entry" title="通讯侠" data-fm-unread="3"><svg viewBox="0 0 24 24"><path d="M20.2 11.5a7.8 7.8 0 0 1-8.2 7.4 8.8 8.8 0 0 1-3.5-.7L4 19l1.2-3.4A7 7 0 0 1 3.8 11c0-4.1 3.7-7.4 8.2-7.4s8.2 3.3 8.2 7.9Z"/><path d="M8 10.5h8M8 13.5h5"/></svg></button>';
   document.body.append(host);const msg=shadow.getElementById("freesia-messenger-chat-entry"),phone=shadow.getElementById("freesia-messenger-root");
-  msg.addEventListener("click",()=>{msgClicks++;phone.classList.add("open");});
+  msg.addEventListener("click",()=>{msgClicks++;phone.classList.add("open");msg.hidden=true;});
   // Desk pet contract from original script (specialized direct menu proxy).
   const pet=document.createElement("div");pet.id="st-gf-pet-main";pet.innerHTML='<div class="gf-root-container" style="position:fixed;width:84px;height:84px;left:130px;top:120px"><div id="gf-visual" title="桌宠小江" style="width:80px;height:80px;background:#bfa9cc;border-radius:50%;cursor:pointer">🐿️</div><div id="gf-menu"><button>宠物菜单</button></div><div id="gf-bubble" hidden></div></div>';document.body.append(pet);
   const petVisual=pet.querySelector("#gf-visual"),petMenu=pet.querySelector("#gf-menu");
   const nativeMO=window.MutationObserver,active=new Set();
   window.MutationObserver=class extends nativeMO{
-    observe(node,opts){assert(node!==chat&&!chat.contains(node),"chat was observed");assert(!opts.subtree||node.classList?.contains("st-flat-dock-jailed"),"unexpected broad subtree observer");active.add(this);return super.observe(node,opts);}
+    observe(node,opts){assert(node!==chat&&!chat.contains(node),"chat was observed");assert(!opts.subtree||node.classList?.contains("st-flat-dock-jailed")||node===selfApp,"unexpected broad subtree observer");active.add(this);return super.observe(node,opts);}
     disconnect(){active.delete(this);return super.disconnect();}
   };
   localStorage.removeItem("st_flat_dock_config_v1");
@@ -65,6 +70,24 @@ try{
   assert(dock.capture(petVisual)&&parked(petVisual),"pet visual capture failed");
   await wait();
   assert(orbs.every(parked)&&orbs.every(o=>o.getAnimations().length===0)&&dock.snapshot().parked===26,"real hide/animation reduction failed");
+  assert(active.size===3&&dock.performance().observers===3,"per-ball observer growth was not eliminated: "+active.size);
+  // Background traffic on unrelated page nodes and child transform animation:
+  // no full scanner pass, no ancestor visibility inspection, no unread scan.
+  const idleBefore=dock.performance();
+  for(let i=0;i<12;i++){
+    const n=document.createElement("div");n.id="unrelated-test-"+i;document.body.append(n);n.remove();
+    orbs[3].firstElementChild.style.transform="translateX("+i+"px)";
+    await wait(12);
+  }
+  await wait(400);
+  const idleAfter=dock.performance();
+  assert(idleAfter.fullScans===idleBefore.fullScans&&idleAfter.scopeChecks===idleBefore.scopeChecks&&idleAfter.notificationChecks===idleBefore.notificationChecks,"idle churn triggered redundant work: "+JSON.stringify({idleBefore,idleAfter}));
+  const sameApp=app("top:id:test-orb-0"),oldMsgApp=app("top:id:freesia-messenger-chat-entry"),badgeBefore=dock.performance();
+  msg.setAttribute("data-fm-unread","7");orbs[4].setAttribute("data-dock-badge","2");orbs[5].setAttribute("data-dock-status","done");
+  await wait(230);
+  assert(app("top:id:test-orb-0")===sameApp&&app("top:id:freesia-messenger-chat-entry")===oldMsgApp&&oldMsgApp.querySelector(".fd-notif-badge").textContent==="7"&&app("top:id:test-orb-4").querySelector(".fd-notif-badge").textContent==="2","badge changes rebuilt original icons or lost unread data");
+  const badgeAfter=dock.performance();assert(badgeAfter.notificationChecks-badgeBefore.notificationChecks===3&&badgeAfter.notificationFlushes-badgeBefore.notificationFlushes===1&&badgeAfter.panelRenders===badgeBefore.panelRenders,"notification batching did not touch only 3 changed targets");
+
   const panel=find(".fd-panel"),r=panel.getBoundingClientRect();
   assert(r.left>=0&&r.right<=innerWidth+2&&r.top>=0&&r.bottom<=innerHeight+2,"panel viewport overflow");
   assert(getComputedStyle(panel).backgroundColor==="rgb(43, 34, 56)"&&getComputedStyle(panel).backdropFilter==="none"&&getComputedStyle(panel).boxShadow==="none","original solid theme changed");
@@ -75,8 +98,9 @@ try{
   assert(clicks===1&&!popup.hidden&&parked(orbs[0]),"direct original proxy click failed");
   popup.hidden=true;
   dock.open();app("top:id:freesia-messenger-chat-entry").click();await wait(310);
-  assert(msgClicks===1&&phone.classList.contains("open")&&parked(msg),"Messenger proxy did not activate");
-  phone.classList.remove("open");
+  assert(msgClicks===1&&phone.classList.contains("open")&&msg.hidden&&!msg.hasAttribute("data-st-flat-jailed"),"Messenger proxy did not activate or remove its hidden entry");
+  phone.classList.remove("open");msg.hidden=false;await wait(150);
+  assert(parked(msg)&&!dock.snapshot().open,"Messenger minimized: original ball not automatically collected");
   dock.open();app("top:id:gf-visual").click();await wait(110);
   assert(petMenu.classList.contains("show")&&getComputedStyle(petMenu).display!=="none"&&parked(petVisual),"desk pet dedicated menu proxy failed");
   dock.open();app("top:id:gf-visual").click();await wait(110);
@@ -86,11 +110,35 @@ try{
   dock.open();
   assert(!app("top:id:test-orb-2")&&!app("top:id:freesia-messenger-chat-entry")&&!orbs[2].hasAttribute("data-st-flat-jailed")&&!msg.hasAttribute("data-st-flat-jailed"),"closed app stayed in dock");
   assert(orbs[2].style.display==="none"&&msg.hidden,"dismissal reopened a script-hidden orb");
-  orbs[2].style.display="inline-flex";msg.hidden=false;dock.open();
-  assert(parked(orbs[2])&&parked(msg),"remembered reopened app not recaptured");
+  dock.close();assert(!dock.performance().outsideListener&&!find(".fd-panel").children.length,"closed idle dock retained outside listener or hidden icon DOM");
+  orbs[2].style.display="inline-flex";msg.hidden=false;await wait(160);
+  assert(parked(orbs[2])&&parked(msg)&&!dock.snapshot().open,"minimized application did not automatically repark without opening dock");
+  assert(dock.capture(recreated)&&dock.capture(selfApp),"extra fixture capture failed");dock.close();
+  recreated.remove();await wait(30);recreated=newOrb("recreated-orb",false,nestedMount);await wait(380);
+  assert(parked(recreated)&&!dock.snapshot().open,"recreated minimized orb did not repark at its known mount");
+  dock.open();app("top:id:self-expanding").click();await wait(340);
+  assert(!parked(selfApp)&&selfApp.querySelector(".minimize")&&dock.performance().expandedWatches===1,"self-expanding proxy did not keep actual app panel usable");
+  selfApp.querySelector(".minimize").click();await wait(170);
+  assert(parked(selfApp)&&!dock.snapshot().open&&dock.performance().expandedWatches===0,"self-expanding app failed to repark after minimizing");
+  dock.open();
+
   // Original global and per-ball settings are operational, not just markup.
   find('.fd-panel [data-act="settings"]').click();
   assert(find('[data-field="defaultSize"]')&&find('[data-set-rmode="skin"]')&&find('[data-act="toggle-auto"]'),"original global settings missing");
+  find('[data-act="toggle-notif"]').click();await wait(40);
+  assert(active.size===2&&dock.performance().observers===2,"notification-off retained subtree observer");
+  const quiet=dock.performance().notificationChecks;orbs[4].setAttribute("data-dock-badge","9");await wait(230);
+  assert(dock.performance().notificationChecks===quiet,"notification-off still scans badges");
+  find('[data-act="toggle-notif"]').click();await wait(40);assert(active.size===3,"notification observer was not restored");
+  find('[data-act="toggle-auto"]').click();
+  // Existing manual captures stay; the optional original automatic discovery
+  // collects a newly mounted orb without a whole-page rescan.
+  const beforeAuto=dock.performance().fullScans;const autoOrb=newOrb("new-auto-orb");await wait(2000);
+  // The original proxy suppresses speculative auto scans briefly; a second
+  // newly mounted target after suppression must still be captured.
+  const autoOrb2=newOrb("new-auto-orb-2");await wait(450);
+  assert(parked(autoOrb2)&&dock.performance().fullScans===beforeAuto,"automatic discovery failed or did a redundant full scan");
+  find('[data-act="toggle-auto"]').click();
   const globalRange=find('[data-field="defaultSize"]');globalRange.value=36;globalRange.dispatchEvent(new Event("input",{bubbles:true}));
   assert(cfg().defaultSize===36,"global size not saved");
   find('[data-tab="items"]').click();
@@ -106,6 +154,6 @@ try{
   card.querySelector(".lt-orbdock-chk").click();dock.open();
   assert(parked(msg)&&parked(orbs[0])&&cfg().items["top:id:test-orb-0"].size===40,"original configuration failed across enable cycle");
   dock.destroy();assert(active.size===0&&!root()&&chat.children.length===1801&&!chatOrb.hasAttribute("data-st-flat-jailed"),"destroy leaked/modified chat");
-  result.dataset.ftResult="PASS";result.textContent="PASS: original flush-edge handle, full original skin and 24–40px settings, continuous three-way pick including Messenger ShadowRoot, direct proxy click, desk-pet menu open/close, script-hidden orb removal and reappearance, 24 heavy animated orbs parked, original settings and shadow selectors persisted, complete opt-out teardown, no chat DOM touched";
+  result.dataset.ftResult="PASS";result.textContent="PASS: original flush-edge handle, full original skin and 24–40px settings, continuous three-way pick including Messenger ShadowRoot, direct proxy click, desk-pet menu open/close, script-hidden orb removal and reappearance, 24 heavy animated orbs parked with 3 shared observers, notification-off removes subtree observer, three badge changes batched with no icon rebuild, no scans during unrelated churn, automatic re-park on minimize/recreation/self-collapse without opening dock, incremental auto-discovery, original settings and shadow selectors persisted, complete opt-out teardown, no chat DOM touched";
 }catch(e){result.dataset.ftResult="FAIL";result.textContent=e.stack||String(e);}
 </script>

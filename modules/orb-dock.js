@@ -27,7 +27,7 @@ export function createOrbDock({win=window,settingsStore,onChange=()=>{}}={}){
     if(wanted&&!engine&&!win.__ST_FLAT_DOCK_DESTROY__)start();else notify();
   }
   function destroy(){if(disposed)return;disposed=true;const old=engine;engine=null;old?.destroy();notify();}
-  return {boot,setEnabled,snapshot,open:()=>{if(!engine)return false;engine.open();return true;},close:()=>engine?.close(),capture:target=>engine?.capture(target)||false,reconcile:()=>engine?.reconcile(),destroy};
+  return {boot,setEnabled,snapshot,open:()=>{if(!engine)return false;engine.open();return true;},close:()=>engine?.close(),capture:target=>engine?.capture(target)||false,reconcile:()=>engine?.reconcile(),performance:()=>engine?.performance(),destroy};
 }
 export function orbDockCardMarkup(state={}){
   return '<div class="lt-box lt-boost-box lt-orbdock-card"><div class="lt-row"><label class="lt-switch-label"><input type="checkbox" class="lt-orbdock-chk" '+(state.enabled?"checked":"")+'><span>悬浮寮 · 收纳闲置悬浮球</span></label><span class="lt-badge-pill lt-orbdock-badge"></span></div><div class="lt-sub-status">将悬浮球集中在贴边收纳栏，直接点图标使用；减少原球毛玻璃、动画和阴影的绘制。可设置球体外观、大小与触发方式。</div><div class="lt-row"><button class="lt-btn lt-orbdock-open" type="button" '+(state.enabled?"":"disabled")+'>悬浮球管理</button><span class="lt-sub-status lt-orbdock-status"></span></div></div>';
