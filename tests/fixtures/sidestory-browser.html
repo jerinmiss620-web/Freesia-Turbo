@@ -4,7 +4,7 @@
 <div id="extensions_settings2"><div id="freesia_turbo_drawer"><div class="inline-drawer-header">加速侠</div><div class="ft-drawer-body"></div></div></div><div id="chat"><div class="mes" mesid="1799"><div class="mes_block"><div class="mes_text"><div class="test-cqw">正文不变</div></div></div></div></div>
 <div id="result" data-ft-result="WAIT">WAIT</div>
 <script type="module">
-import {createSideStoryReader,makeStoryDocument,storyFavoriteKeys} from "/modules/sidestory-reader.js";
+import {createSideStoryReader,makeStoryDocument,storyFavoriteKeys,sideStoryCardMarkup,syncSideStoryCard,bindSideStoryCard} from "/modules/sidestory-reader.js";
 import {createSideStoryIsolation} from "/modules/sidestory-isolation.js";
 const result=document.getElementById("result");
 const assert=(value,message)=>{if(!value)throw new Error(message)};
@@ -42,7 +42,10 @@ try{
   renderLatest();
   assert(document.querySelector("[data-story-render] details"),"test did not start with story DOM");
   let reader;const iso=createSideStoryIsolation({win:window,context:()=>c,settingsStore:store,onChange:()=>reader?.syncStatus(),regexShield:{async getReaderRegexEngine(){return nativeEngine},async registerOwnedRegexTransforms(){return null;}}});
-  reader=createSideStoryReader({win:window,context:()=>c,isolation:iso,settingsStore:store});
+  const cardRoot=document.createElement("div");cardRoot.innerHTML=sideStoryCardMarkup();document.body.append(cardRoot);
+  reader=createSideStoryReader({win:window,context:()=>c,isolation:iso,settingsStore:store,onControlChange:state=>syncSideStoryCard(cardRoot,state)});
+  bindSideStoryCard(cardRoot,{getState:()=>reader.getControlState(),setEnabled:value=>reader.setEnabled(value),open:()=>reader.open({tab:"settings"})});
+  const cardToggle=cardRoot.querySelector(".lt-sidestory-chk"),cardSettings=cardRoot.querySelector(".lt-sidestory-open"),cardBadge=cardRoot.querySelector(".lt-sidestory-badge");
   assert(reader.mountDrawer(),"existing drawer entry not mounted");
   assert(document.querySelectorAll("#extensions_settings2 .inline-drawer-header").length===1,"extra folding header created");
   assert(document.querySelector("#freesia_turbo_drawer .ft-drawer-body #ft-sidestory-entry"),"entry outside existing drawer");
@@ -51,9 +54,12 @@ try{
   assert(!toggle.checked&&document.querySelector(".ft-sr-open").hidden,"feature did not start genuinely off");
   assert(!reader.open()&&!document.querySelector("#ft-sidestory-floor-entry,#ft-sidestory-fab")&&!c.extensionSettings.regex.length,"disabled feature left entry/rules");
   assert([...listeners.values()].every(s=>s.size===0),"disabled feature attached chat listeners");
-  toggle.click();
+  assert(!cardToggle.checked&&cardSettings.disabled&&cardBadge.textContent==="未开启","card incorrectly enabled initially");
+  cardToggle.click();
   for(let i=0;i<80&&(!iso.snapshot().active||toggle.disabled||!document.querySelector("#ft-sidestory-floor-entry"));i++)await wait();
-  assert(toggle.checked&&!toggle.disabled&&iso.snapshot().active&&!document.querySelector(".ft-sr-open").hidden,"explicit opt-in failed");
+  assert(toggle.checked&&!toggle.disabled&&iso.snapshot().active&&!document.querySelector(".ft-sr-open").hidden,"explicit card opt-in did not sync drawer");
+  assert(cardToggle.checked&&!cardToggle.disabled&&!cardSettings.disabled&&cardBadge.textContent==="已开启","card did not reflect verified optimization");
+  cardSettings.click();assert(document.querySelector('[data-sr="settings-pane"]')&&!document.querySelector('[data-sr="settings-pane"]').hidden,"card settings inaccessible");reader.close();
   assert(document.querySelector("#ft-sidestory-floor-entry small")?.textContent.startsWith("3 篇"),"latest floor entry missing");
   const floorStyle=getComputedStyle(document.querySelector("#ft-sidestory-floor-entry"));
   assert(parseFloat(floorStyle.minHeight)>=32&&floorStyle.borderRadius==="12px"&&parseFloat(floorStyle.fontSize)>=12,"floor entry comfort bounds failed");
@@ -102,7 +108,9 @@ try{
   entryMode.value="fab";entryMode.dispatchEvent(new Event("change",{bubbles:true}));
   const fab=document.querySelector("#ft-sidestory-fab");
   assert(fab&&!document.querySelector("#ft-sidestory-floor-entry"),"fab and floor entry coexisted or missing");
-  assert(getComputedStyle(fab).backdropFilter==="none"&&getComputedStyle(fab).boxShadow==="none","fab has glass or shadow");
+  const orbStyle=getComputedStyle(fab);
+  assert(orbStyle.backdropFilter==="none"&&orbStyle.boxShadow==="none","fab has glass or shadow");
+  assert(orbStyle.width==="44px"&&orbStyle.height==="44px"&&orbStyle.borderTopWidth==="0px"&&orbStyle.backgroundImage.includes("linear-gradient")&&orbStyle.cursor==="grab"&&fab.querySelector(".fa-book-open"),"44px gradient book orb styling regression");
   assert(fab.querySelector("span").textContent==="3","fab lacks current story count");
   entryMode.value="floor";entryMode.dispatchEvent(new Event("change",{bubbles:true}));
   assert(!document.querySelector("#ft-sidestory-fab")&&document.querySelector("#ft-sidestory-floor-entry"),"floor mode failed to remove fab");
@@ -181,6 +189,14 @@ try{
   toggle.click();
   for(let i=0;i<80&&(toggle.disabled||iso.snapshot().requested);i++)await wait();
   assert(!toggle.checked&&!toggle.disabled&&!iso.snapshot().active&&c.extensionSettings.regex.length===0,"turning off left rules or stuck switch");
+  assert(!cardToggle.checked&&!cardToggle.disabled&&cardSettings.disabled&&cardBadge.textContent==="未开启","drawer off did not update card");
+  // Reverse direction as well: enable via drawer, then turn off in card.
+  toggle.click();
+  for(let i=0;i<80&&(!iso.snapshot().active||toggle.disabled);i++)await wait();
+  assert(cardToggle.checked&&!cardSettings.disabled&&cardBadge.textContent==="已开启","drawer opt-in did not update card");
+  cardToggle.click();
+  for(let i=0;i<80&&(cardToggle.disabled||iso.snapshot().requested);i++)await wait();
+  assert(!toggle.checked&&!toggle.disabled&&!cardToggle.checked&&cardSettings.disabled&&!iso.snapshot().active&&c.extensionSettings.regex.length===0,"card opt-out did not update drawer or clean rules");
   assert(!document.querySelector("#ft-sidestory-floor-entry,#ft-sidestory-fab,#ft-sidestory-reader")&&document.querySelector(".ft-sr-open").hidden,"disabled reader remained mounted");
   assert([...listeners.values()].every(s=>s.size===0),"disabled reader leaked listeners");
   assert(JSON.parse(localStorage.getItem("freesia.sidestory-knight.favorites.v1")).byChat["chat:fixture"].length===1,"disable deleted favorites");
@@ -191,6 +207,6 @@ try{
   assert(text.querySelector(".test-cqw").textContent==="正文不变","host text changed");
   reader.destroy();
   assert(!document.querySelector("#ft-sidestory-entry")&&!document.querySelector("#ft-sidestory-floor-entry"),"entries leaked");
-  result.dataset.ftResult="PASS";result.textContent="PASS: explicit opt-in/off, exclusive entry modes, favorites & scrollbar, 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, details + comma/newline tags, immediate save/reopen, dark input & 12px typography, automatically installed real native display/prompt regex, no captured story DOM, active preset branches exclusion, disabled/re-enabled rule, manual parent exclusions, generation entry, close and host theme intact";
+  result.dataset.ftResult="PASS";result.textContent="PASS: two synchronized switches, 44px gradient book orb, explicit opt-in/off, exclusive entry modes, favorites & scrollbar, 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, details + comma/newline tags, immediate save/reopen, dark input & 12px typography, automatically installed real native display/prompt regex, no captured story DOM, active preset branches exclusion, disabled/re-enabled rule, manual parent exclusions, generation entry, close and host theme intact";
 }catch(e){result.dataset.ftResult="FAIL";result.textContent=String(e.stack||e)}
 </script>

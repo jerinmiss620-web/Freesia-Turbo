@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.96) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.97) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -18,7 +18,7 @@ import { createSideStoryReader } from "./modules/sidestory-reader.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.96";
+const VERSION = "1.4.97";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -168,7 +168,6 @@ function syncSettingsDrawer() {
     const value = streamSummary(snap);
     if (fakeStatus.textContent !== value) fakeStatus.textContent = value;
   }
-  const { onCount, total, enabledNames } = suite.getEnabledBoostSummary();
   const status = suite.virtualizerStatus();
   const vline = drawer.querySelector(".ft-d-vlist-note");
   if (vline) {
@@ -179,6 +178,13 @@ function syncSettingsDrawer() {
     if (vline.textContent !== label) vline.textContent = label;
     vline.hidden = !label;
   }
+  syncBoostSummary(drawer);
+}
+
+function syncBoostSummary(drawer = document.getElementById(DRAWER_ID)) {
+  if(!drawer||!suite||instanceDestroyed)return;
+  const st=suite.getSummaryState();
+  const { onCount, total, enabledNames }=suite.getEnabledBoostSummary();
   const names = drawer.querySelector(".ft-d-boost-names");
   if (names) {
     const value = "计入项目 · " + (enabledNames.join("、") || "无") + "。自动清理和黑匣子单独统计。";
@@ -189,7 +195,8 @@ function syncSettingsDrawer() {
     const rxSnap = regexShield?.getUiSnapshot?.();
     const wasmTag = rxSnap?.wasmReady ? " · 🦀WASM就绪" : "";
     const bbTag = st.blackbox ? " · 🛫崩溃监测中" : "";
-    statusEl.textContent = `已启用 ${onCount}/${total} 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
+    const text = `已启用 ${onCount}/${total} 项性能加速${bbTag}${wasmTag} · 测速记录 ${st.records} 条`;
+    if(statusEl.textContent!==text)statusEl.textContent=text;
   }
 }
 
@@ -739,7 +746,13 @@ async function main() {
   extUpdater = createExtensionUpdater({ currentVersion: VERSION, channel: CHANNEL, moduleUrl: import.meta.url });
   hiddenFloors = createHiddenFloors({ win: window, context: getSTContext, settingsStore });
   sideStory = createSideStoryIsolation({ win: window, context: getSTContext, settingsStore, regexShield, onChange: () => sideStoryReader?.syncStatus() });
-  sideStoryReader = createSideStoryReader({ win: window, context: getSTContext, isolation: sideStory, settingsStore });
+  sideStoryReader = createSideStoryReader({ win: window, context: getSTContext, isolation: sideStory, settingsStore,
+    onControlChange: (current, previous) => {
+      const countChanged = !previous || current.active !== previous.active;
+      suite?.refreshSideStoryControl(countChanged);
+      if(countChanged) syncBoostSummary();
+    },
+  });
   storyInterceptor = (chat) => sideStory?.promptInterceptor(chat);
   window[STORY_INTERCEPTOR] = storyInterceptor;
   chatMediaGuard = createChatMediaGuard({ win: window, context: getSTContext, settingsStore });
@@ -762,7 +775,8 @@ async function main() {
   suite = createTurboSuite({
     fakeStream, hiddenFloors,
     openSideStory: () => { if(!sideStory?.snapshot().requested)return false;suite?.closePanel();return sideStoryReader?.open({tab:"settings"}); },
-    sideStoryEnabled: () => Boolean(sideStory?.snapshot().requested),
+    sideStoryState: () => sideStoryReader?.getControlState(),
+    setSideStoryEnabled: value => sideStoryReader?.setEnabled(value),
     regexShield,
     uiBoost,
     editorPerf,
