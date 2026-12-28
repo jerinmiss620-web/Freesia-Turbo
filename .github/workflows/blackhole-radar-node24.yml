@@ -54,5 +54,11 @@ jobs:
       - name: Verify side-story reader at a 390px mobile viewport
         run: CHROME_MOBILE=1 CHROME_BIN="$(command -v google-chrome)" node tests/sidestory-browser.mjs
 
+      - name: Verify idle floating-orb dock in desktop Chromium
+        run: CHROME_BIN="$(command -v google-chrome)" node tests/orb-dock-browser.mjs
+
+      - name: Verify floating-orb dock at a 390px mobile viewport
+        run: CHROME_MOBILE=1 CHROME_BIN="$(command -v google-chrome)" node tests/orb-dock-browser.mjs
+
       - name: Run repository regression tests
         run: node --test tests/*.test.mjs

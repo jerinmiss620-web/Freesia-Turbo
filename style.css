@@ -506,3 +506,31 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
 }
 
 #ft-sidestory-fab[data-unread="true"]::after{content:"";position:absolute;bottom:3px;left:3px;width:8px;height:8px;border-radius:50%;background:var(--SmartThemeQuoteColor,currentColor)}
+
+/* 悬浮寮 · flat, theme-inheriting and mounted only when enabled. */
+#ft-orb-dock{--ft-od-bg:var(--SmartThemeBlurTintColor,Canvas);--ft-od-fg:var(--SmartThemeBodyColor,CanvasText);--ft-od-border:var(--SmartThemeBorderColor,currentColor);--ft-od-accent:var(--SmartThemeQuoteColor,var(--ft-od-fg));--ft-od-top:42%;color:var(--ft-od-fg);font-family:var(--mainFontFamily,inherit);font-size:max(12px,var(--mainFontSize,1em));line-height:1.4}
+#ft-orb-dock *,#ft-orb-dock *::before,#ft-orb-dock *::after{box-sizing:border-box;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;filter:none!important;text-shadow:none!important;animation:none!important;transition:none!important}
+#ft-orb-dock [hidden]{display:none!important}
+#ft-orb-dock .ft-od-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;min-width:32px;width:auto;max-width:100%;padding:4px 9px;margin:0;font:inherit;font-size:max(12px,.95em);color:inherit;background:transparent;border:1px solid var(--ft-od-border);border-radius:10px;cursor:pointer;white-space:nowrap}
+#ft-orb-dock .ft-od-btn:disabled{opacity:.5;cursor:default}
+#ft-orb-dock .ft-od-handle{position:fixed!important;z-index:10021;top:clamp(8px,var(--ft-od-top),calc(100% - 64px));right:max(5px,env(safe-area-inset-right));left:auto;width:34px!important;min-width:34px!important;max-width:34px!important;min-height:54px;padding:5px 0!important;display:flex;flex-direction:column;gap:2px;border-radius:18px!important;border:1px solid var(--ft-od-border);background:var(--ft-od-bg)!important;color:var(--ft-od-fg)!important;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+#ft-orb-dock[data-side="left"] .ft-od-handle{left:max(5px,env(safe-area-inset-left));right:auto}
+#ft-orb-dock .ft-od-count{font-size:max(12px,.85em);font-variant-numeric:tabular-nums}
+#ft-orb-dock .ft-od-dot{position:absolute;top:5px;right:4px;width:7px;height:7px;background:var(--ft-od-accent);border-radius:50%}
+#ft-orb-dock .ft-od-panel{position:fixed!important;z-index:10022;right:max(46px,env(safe-area-inset-right));left:auto;top:clamp(8px,var(--ft-od-top),max(8px,calc(100dvh - min(68dvh,440px) - 12px)));width:min(340px,calc(100vw - 56px));max-height:min(68dvh,440px);display:flex;flex-direction:column;gap:8px;padding:8px;color:var(--ft-od-fg);background:var(--ft-od-bg);border:1px solid var(--ft-od-border);border-radius:12px;overflow:hidden}
+#ft-orb-dock[data-side="left"] .ft-od-panel{left:max(46px,env(safe-area-inset-left));right:auto}
+#ft-orb-dock .ft-od-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex:none}
+#ft-orb-dock .ft-od-head strong{font-size:max(12px,1em)}
+#ft-orb-dock .ft-od-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;flex:none}
+#ft-orb-dock .ft-od-pick{border-color:var(--ft-od-accent)}
+#ft-orb-dock .ft-od-note{font-size:max(12px,.9em);line-height:1.45;overflow-wrap:anywhere}
+#ft-orb-dock .ft-od-list{display:flex;flex-direction:column;gap:4px;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--ft-od-border) transparent}
+#ft-orb-dock .ft-od-list::-webkit-scrollbar{width:5px}
+#ft-orb-dock .ft-od-list::-webkit-scrollbar-thumb{background:var(--ft-od-border);border-radius:5px}
+#ft-orb-dock .ft-od-row{display:flex;align-items:center;gap:4px;min-width:0;min-height:38px;border:1px solid var(--ft-od-border);border-radius:10px;padding:3px;flex:none}
+#ft-orb-dock .ft-od-row[data-dragging="1"]{border-color:var(--ft-od-accent)}
+#ft-orb-dock .ft-od-grip{touch-action:none;cursor:grab;border:0;padding:4px;min-width:27px;width:27px}
+#ft-orb-dock .ft-od-detail{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+#ft-orb-dock .ft-od-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#ft-orb-dock .ft-od-item-state{font-size:max(12px,.86em);opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#ft-orb-dock .ft-od-picker{position:fixed!important;z-index:10023;left:50%;transform:translateX(-50%);top:max(8px,env(safe-area-inset-top));max-width:calc(100vw - 16px);display:flex;align-items:center;gap:8px;white-space:nowrap;padding:6px 8px;background:var(--ft-od-bg);border:1px solid var(--ft-od-accent);border-radius:12px;color:var(--ft-od-fg);font-size:max(12px,1em)}
