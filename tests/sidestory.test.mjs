@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
 import {normalizeStoryTags,parseStoryRanges,stripStoryRanges,indexMessage,createStoryIndex,createStoryExclusionPlan,wholeStoryDeletionRule,sliceStoryText,buildNativeStoryPattern} from "../modules/sidestory-parser.js";
 import {createSideStoryIsolation,STORY_PREF,STORY_TAG_PREF,STORY_TAG_STORAGE} from "../modules/sidestory-isolation.js";
-import {renderStoryMarkdown,selectStorySource,detectStoryTags} from "../modules/sidestory-reader.js";
+import {renderStoryMarkdown,selectStorySource,detectStoryTags,storyFavoriteKeys} from "../modules/sidestory-reader.js";
 import {createRegexShield} from "../modules/regex-shield.js";
 
 const tags=["sidestory","小剧场","番外"];
@@ -245,7 +245,7 @@ test("native regex fallback installs real display/prompt patterns and removes st
  const h=mockHost(),store={get:(k,d)=>h.prefs.get(k)??d,set:(k,v)=>h.prefs.set(k,v)};
  const engine={getRegexScripts:()=>h.es.regex,runRegexScript(rule,raw){const p=rule.findRegex,last=p.lastIndexOf("/");return raw.replace(new RegExp(p.slice(1,last),p.slice(last+1)),rule.replaceString);},getRegexedString(raw,p,opt){for(const r of h.es.regex)if(!r.disabled&&r.placement.includes(p)&&((opt.isMarkdown&&r.markdownOnly)||(opt.isPrompt&&r.promptOnly)))raw=this.runRegexScript(r,raw);return raw;}};
  const iso=createSideStoryIsolation({win:{document:{querySelector:()=>null},setTimeout},context:()=>h.ctx,settingsStore:store,regexShield:{getReaderRegexEngine:async()=>engine,registerOwnedRegexTransforms:async()=>null}});
- iso.saveCaptureTags("details");assert.equal(iso.requestAutomaticIsolation(),true);
+ iso.saveCaptureTags("details");assert.equal(iso.requestAutomaticIsolation(),false);
  assert.equal((await iso.apply({enabled:true,reload:false})).ok,true);
  assert.equal(iso.snapshot().installMode,"native");assert.equal(h.es.regex.length,2);assert.ok(h.es.regex.every(r=>r.findRegex.includes("details")));
  const raw="正文<details><summary>番外</summary>外层<details>内层</details>结尾</details>续文";
@@ -257,4 +257,28 @@ test("native regex fallback installs real display/prompt patterns and removes st
  assert.equal(iso.snapshot().active,true);assert.equal(engine.getRegexedString("<details>普通</details><section><details>番外</details></section>",2,{isMarkdown:true}),"<details>普通</details>");
  await iso.apply({enabled:false,reload:false});assert.equal(h.es.regex.length,0);assert.equal(iso.requestAutomaticIsolation(),false);
  iso.destroy();
+});
+
+test("legacy auto-enabled preferences cannot enable story feature; explicit opt-in persists, removes only owned rules on disabled boot",async()=>{
+  const h=mockHost(),store={get:(k,d)=>h.prefs.get(k)??d,set:(k,v)=>h.prefs.set(k,v)};
+  await h.iso.apply({enabled:true,reload:false});const owned=h.es.regex.map(r=>({...r}));
+  h.iso.destroy();h.prefs.delete(STORY_PREF);h.prefs.set("sidestoryIsolation",true);h.prefs.set(STORY_TAG_PREF,["details"]);
+  h.es.regex.push(...owned,{id:"user-regex"});let saveCount=0;h.ctx.saveSettingsDebounced=()=>saveCount++;
+  const fresh=createSideStoryIsolation({win:{document:{querySelector:()=>null},setTimeout},context:()=>h.ctx,settingsStore:store,regexShield:h.shield});
+  assert.equal(fresh.snapshot().requested,false);assert.deepEqual(fresh.snapshot().tags,["details"]);
+  await fresh.boot();assert.deepEqual(h.es.regex.map(r=>r.id),["user-regex"]);assert.equal(saveCount,1);
+  assert.equal(h.ctx.eventSource.listenerCount("start"),0);fresh.saveCaptureTags("小剧场");assert.equal(fresh.requestAutomaticIsolation(),false);
+  assert.equal(fresh.snapshot().requested,false);assert.equal(h.es.regex.length,1);
+  assert.equal((await fresh.apply({enabled:true,nextTags:"sidestory",reload:false})).ok,true);
+  assert.equal(h.prefs.get(STORY_PREF),true);
+  await fresh.apply({enabled:false,reload:false});assert.equal(h.prefs.get(STORY_PREF),false);
+  assert.equal(h.ctx.eventSource.listenerCount("start"),0);fresh.destroy();
+});
+
+test("standalone favorites hash remains discoverable from wrapper details and interstitial prose",()=>{
+ const raw="<sidestory>引言<details><summary>A</summary>甲</details>补充<details><summary>B</summary>乙</details>结语</sidestory>";
+ const legacy="<details><summary>A</summary>甲</details>";let hash=2166136261;
+ for(const char of legacy){hash^=char.charCodeAt(0);hash=Math.imul(hash,16777619);}
+ const entry={...indexMessage({mes:raw},["sidestory"]).parts[0],rawRef:raw};
+ assert.ok(storyFavoriteKeys(entry).includes(legacy.length+"|"+(hash>>>0).toString(36)));
 });

@@ -1,7 +1,7 @@
 import { DEFAULT_STORY_TAGS, normalizeStoryTags, parseStoryRanges, stripStoryRanges, createStoryExclusionPlan, buildNativeStoryPattern, storyLeafTags } from "./sidestory-parser.js";
 
-export const STORY_PREF = "sidestoryIsolation";
-const READ_ONLY_PREF="sidestoryReadOnlyExplicit";
+// Fresh explicit opt-in: legacy settings could have been enabled by saving tags.
+export const STORY_PREF = "sidestoryEnabled";
 export const STORY_TAG_PREF = "sidestoryTags";
 export const STORY_EXCLUSION_PREF = "sidestoryExcludedContainers";
 export const STORY_TAG_STORAGE = "freesia-turbo:sidestory-tags:v2";
@@ -41,12 +41,8 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
   const pendingTags=()=>tags.join(",")!==captureTags.join(",");
   const needleFor=()=>new RegExp("<(?:"+storyLeafTags(tags).join("|")+")(?=[\\s/>])","iu");
   let needle=needleFor();
-  let readOnly=settingsStore.get(READ_ONLY_PREF,false)===true;
-  // Existing explicitly configured reader users migrate to performance mode.
-  // A new installation with no configured tags remains untouched.
-  const configured=Boolean(stored?.tags?.length||settingsStore.get(STORY_TAG_PREF,null)?.length);
-  let requested=!readOnly&&(settingsStore.get(STORY_PREF,false)===true||configured), binding=null,boundContext=null,installedRecords=null,installMode="", disposed=false,busy=false,epoch=0,bypass=0;
-  let reason=requested?"正在检测宿主渲染接口":"未启用：仅阅读，不剔除正文或上下文";
+  let requested=settingsStore.get(STORY_PREF,false)===true, binding=null,boundContext=null,installedRecords=null,installMode="", disposed=false,busy=false,epoch=0,bypass=0;
+  let reason=requested?"正在检测宿主渲染接口":"功能未开启";
   let generating=false, previewOwner=null, previewRepairPending=null, eventCleanups=[], eventSource=null;
   let filterCalls=0,removed=0;
   const ctx=()=>{try{return context()||null;}catch{return null;}};
@@ -59,7 +55,7 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
   }
   const active=()=>requested&&recordStatus();
   function snapshot(){
-    return {requested, readOnly, active:active(), installMode, busy,tags:[...captureTags],isolationTags:[...tags],pending:requested&&(pendingTags()||nativeDirty),generating,
+    return {requested, readOnly:!requested, active:active(), installMode, busy,tags:[...captureTags],isolationTags:[...tags],pending:requested&&(pendingTags()||nativeDirty),generating,
       excludedTags:[...excludedTags],reason:requested&&(pendingTags()||nativeDirty)?"捕获标签已保存；隔离仍使用旧标签，请同步隔离后刷新聊天。":requested&&!busy&&binding&&!active()?"番外隔离规则已被移动、停用或替换；请重新应用，当前不剔除内容":reason,
       filterCalls,removed};
   }
@@ -227,12 +223,8 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
     notify();
     return {ok:true,tagsSaved:true,persisted:localSaved||hostSaved,tags:[...captureTags],rejected:valid.rejected,message:(localSaved||hostSaved?"标签已保存":"标签已在本次会话生效，持久化失败")+"："+captureTags.map(t=>"<"+t+">").join("、")+(valid.rejected.length?"；以下无效或代码保护标签未采纳："+valid.rejected.join("、"):"")+"。"};
   }
-  function requestAutomaticIsolation(){
-    if(readOnly||disposed)return false;
-    requested=true;settingsStore.set(STORY_PREF,true);bindEvents();
-    if(!active())reason="已请求自动安装内置消除正则，等待验证";
-    notify();return true;
-  }
+  // Saving labels never grants permission to enable the feature.
+  function requestAutomaticIsolation(){return !disposed&&requested;}
   function saveExclusionTags(input){
     const valid=normalizeStoryTags(input);
     if(!valid.tags.length&&valid.rejected.length)return {ok:false,message:"排除标签无效："+valid.rejected.join("、")+"，原设置未改动。"};
@@ -254,11 +246,11 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
     const saved=saveCaptureTags(nextTags);
     if(!saved.ok)return saved;
     const previousRequested=requested, previousActive=active(), previousTags=tags.join(",");
-    tags=[...captureTags];needle=needleFor();requested=!!enabled;readOnly=!requested;capturePlan();
-    settingsStore.set(STORY_PREF,requested);settingsStore.set(READ_ONLY_PREF,readOnly);
+    tags=[...captureTags];needle=needleFor();requested=!!enabled;capturePlan();
+    settingsStore.set(STORY_PREF,requested);
     bindEvents();
     let ok=true;
-    if(requested)ok=await install();else{++epoch;stop();saveRules();for(const off of eventCleanups.splice(0))off();eventSource=null;reason="未启用：仅阅读，不剔除正文或上下文";notify();}
+    if(requested)ok=await install();else{++epoch;stop();saveRules();for(const off of eventCleanups.splice(0))off();eventSource=null;reason="功能已关闭；不再剔除番外";notify();}
     if(reload&&(previousActive||ok&&requested)&&(previousRequested!==requested||previousActive!==active()||previousTags!==tags.join(",")||ok&&requested)){
       const c=ctx();
       if(c?.chat?.length && typeof c.reloadCurrentChat==="function"){
@@ -283,7 +275,18 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
         busy=true;notify();try{await c.reloadCurrentChat();}catch{reason+="；请重新打开聊天以刷新已有楼层";}finally{busy=false;notify();}
       }
     }
-    else{removeOwned(ctx());notify();}
+    else{
+      // Previous releases could install rules without the player's consent.
+      // Retain labels and favorites, but remove only our obsolete rules.
+      const c=ctx(),old=c?.extensionSettings?.regex?.some(isOwn);
+      if(old){
+        removeOwned(c);saveRules();
+        if(win.document?.querySelector?.("#chat .mes")&&c?.chat?.length&&typeof c.reloadCurrentChat==="function"&&!isGeneratingNow()&&!isEditingMessage()){
+          busy=true;notify();try{await c.reloadCurrentChat();}catch{reason+="；请重新打开聊天以恢复已有楼层";}finally{busy=false;}
+        }
+      }
+      notify();
+    }
   }
   function promptInterceptor(coreChat){
     // ST passes a request-local copy after prompt regex; original_mes is a

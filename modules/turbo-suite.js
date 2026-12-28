@@ -271,7 +271,7 @@ export function listenerIndexForScan(build) {
   return () => (index ??= build());
 }
 
-export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryEnabled, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -295,7 +295,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, rege
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.95";
+  const VERSION = "1.4.96";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -15354,6 +15354,8 @@ button.lt-btn.danger {
     if (!root || !paneVisible(panel, state.activeTab)) return;
     updateTabBadges();
     if (state.activeTab === "boost") {
+      const storyButton=root.querySelector(".lt-sidestory-open"),storyStatus=root.querySelector(".lt-sidestory-status"),storyOn=Boolean(sideStoryEnabled?.());
+      if(storyButton)storyButton.disabled=!storyOn;if(storyStatus)storyStatus.textContent=storyOn?"已开启":"请先勾选「小剧场单独阅读」";
       renderBudget.refresh();
       updateRegexLiteUi(root);
       updateAvatarCacheUi();
@@ -16741,8 +16743,10 @@ button.lt-btn.danger {
               所有优化均纯前端运行、零修改酒馆核心。开关前后对比请切到「🔍 测速检测」。
             </div>
             <div class="lt-info-tip lt-overlap-banner" style="display:none;"></div>
-            <div class="lt-row">
-              <button type="button" class="lt-btn lt-sidestory-open" title="正文与 AI 上下文提前剔除番外，独立窗口按需渲染一篇，保留聊天主题">番外与小剧场按需渲染 · 打开阅读器与设置</button>
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row"><strong>番外与小剧场按需渲染 · 正文 DOM / AI 上下文隔离</strong></div>
+              <div class="lt-sub-status">把完整番外转入独立阅读窗，减少历史楼层的 DOM 渲染及发给 AI 的历史输入。原始记录不变，可在扩展程序的加速侠折叠内容中开启或关闭。</div>
+              <div class="lt-row"><button type="button" class="lt-btn lt-sidestory-open" ${sideStoryEnabled?.()?"":"disabled"}>番外阅读器设置</button><span class="lt-sub-status lt-sidestory-status">${sideStoryEnabled?.()?"已开启":"请先勾选「小剧场单独阅读」"}</span></div>
             </div>
 
             ${mobileBoostCoreMarkup}

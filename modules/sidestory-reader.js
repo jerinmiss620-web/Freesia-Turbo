@@ -1,6 +1,28 @@
 import { createStoryIndex, normalizeStoryTags, parseStoryRanges, isStoryMessage, indexMessage, sliceStoryText, storyLeafTags } from "./sidestory-parser.js";
 
 const READER_ID="ft-sidestory-reader", DRAWER_ID="ft-sidestory-entry", PAGE=40;
+const FAVORITES_KEY="freesia.sidestory-knight.favorites.v1";
+function favoriteHash(raw){
+  const text=String(raw||"").trim();let hash=2166136261;
+  const step=text.length>4000?Math.floor(text.length/1000):1;
+  for(let i=0;i<text.length;i+=step){hash^=text.charCodeAt(i);hash=Math.imul(hash,16777619);}
+  return text.length+"|"+(hash>>>0).toString(36);
+}
+// Compatible with standalone 番外侠's content-based favorites, including
+// details formerly split out of a wrapper. Never match by floor alone.
+export function storyFavoriteKeys(entry){
+  const raw=entry.rawRef,body=sliceStoryText(raw,entry.start,entry.end,entry.excluded);
+  const keys=[favoriteHash(body)];
+  const details=parseStoryRanges(body,["details"]).ranges;
+  if(details.length===1)keys.push(favoriteHash(body.slice(details[0].start,details[0].end)));
+  if(storyLeafTags([entry.tag])[0]==="details")keys.push(favoriteHash(raw.slice(entry.outerStart,entry.outerEnd)));
+  return [...new Set(keys)];
+}
+function storyScrollbar(fg){
+  const thumb="color-mix(in srgb,"+fg+" 42%,transparent)";
+  return '*{scrollbar-width:thin!important;scrollbar-color:'+thumb+' transparent!important}'+
+    '@supports selector(::-webkit-scrollbar){*{scrollbar-width:auto!important;scrollbar-color:auto!important}*::-webkit-scrollbar{width:5px!important;height:5px!important}*::-webkit-scrollbar-track,*::-webkit-scrollbar-corner{background:transparent!important}*::-webkit-scrollbar-thumb{background:'+thumb+'!important;border-radius:8px!important;border:0!important}*::-webkit-scrollbar-button{display:none!important;width:0!important;height:0!important}}';
+}
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const BLOCK=new Set("address article aside blockquote dd details div dl dt figcaption figure footer h1 h2 h3 h4 h5 h6 header hr li main ol p pre section summary table tbody td th thead tr ul".split(" "));
 const STATIC=new Set([...BLOCK,... "a b br caption code col colgroup del em i img ins kbd mark q s samp small span strong sub sup tfoot u var wbr".split(" ")]);
@@ -97,7 +119,7 @@ export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=16}={})
   const accent=color(theme.accent)||fg;
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src https: data:; form-action \'none\'; base-uri \'none\'"><style>'+
     ':root{color-scheme:light dark;color:'+fg+';background:'+bg+'}body{font:'+([14,16,18,20].includes(fontSize)?fontSize:16)+'px/1.8 system-ui,sans-serif;margin:0;padding:16px;overflow-wrap:anywhere;white-space:pre-wrap}small,sub,sup,code{font-size:max(12px,.9em)}p{margin:0 0 1em}h1,h2,h3,h4{line-height:1.35;margin:.8em 0 .4em;color:'+accent+'}hr{border:0;border-top:1px solid currentColor;opacity:.25}blockquote{margin:1em 0;padding:0 .8em;border-left:2px solid currentColor}pre{white-space:pre-wrap;overflow:auto}img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse;display:block;overflow:auto}td,th{padding:.3em .5em;border:1px solid #8888}details{margin:.5em 0}summary{cursor:pointer}'+
-    '</style></head><body>'+result.innerHTML+'</body></html>';
+    '</style></head><body>'+result.innerHTML+'<style>'+storyScrollbar(fg)+'</style></body></html>';
 }
 export function detectStoryTags(chat,plan){
   const seen=new Set();
@@ -124,13 +146,61 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   let dialog=null,frame=null,drawer=null,disposed=false,index=null,indexTags="";
   let entries=[],selected=null,page=0,query="",building=false,malformed=0,buildEpoch=0,pending=null;
   const malformedFloors=new Set();
-  let mode=pref.get("sidestoryReadMode","rich"),fontSize=pref.get("sidestoryFontSize",16),floorEnabled=pref.get("sidestoryFloorEntry",true),directory=false,openTab="read",dirty=false,applying=false;
+  let mode=pref.get("sidestoryReadMode","rich"),fontSize=pref.get("sidestoryFontSize",16),entryMode=pref.get("sidestoryEntryMode",pref.get("sidestoryFloorEntry",true)?"floor":"fab")==="fab"?"fab":"floor",directory=false,openTab="read",dirty=false,applying=false;
   let feedback="",feedbackError=false,scanSummary="",newestFirst=true,activeChatKey=null,draftTags=null;
   let capturePlan=null,planDirty=true,engineReady=false,enginePending=null,deferredAuto=false;
-  let source=null,eventCleanups=[],observer=null,chatHost=null,floorTimer=null,floorButton=null,latestCache=null,generating=false;
+  let source=null,eventCleanups=[],observer=null,chatHost=null,floorTimer=null,floorButton=null,fab=null,latestCache=null,generating=false,runtimeEnabled=false;
+  let favoriteOnly=false,favorites=new Set(),favoriteChat=null,favoriteKeys=new WeakMap(),favoriteCount=0,seenLatest=null,latestNotice=null;
+  const enabled=()=>isolation.snapshot().requested===true;
+  const favoriteStore=()=>{try{const data=JSON.parse(win.localStorage?.getItem(FAVORITES_KEY)||"null");if(data?.byChat&&typeof data.byChat==="object"&&!Array.isArray(data.byChat))return data.byChat;}catch{}return {};};
+  function loadFavorites(key){
+    if(favoriteChat===key)return;
+    favoriteChat=key;const list=favoriteStore()[key];favorites=new Set(Array.isArray(list)?list.filter(x=>typeof x==="string"):[]);favoriteKeys=new WeakMap();
+  }
+  function keysFor(entry){let keys=favoriteKeys.get(entry);if(!keys){keys=storyFavoriteKeys(entry);favoriteKeys.set(entry,keys);}return keys;}
+  const isFavorite=entry=>!!entry&&favorites.size>0&&keysFor(entry).some(k=>favorites.has(k));
+  function saveFavorites(next){
+    if(!favoriteChat)return false;
+    try{
+      const store=favoriteStore();
+      if(next.size)Object.defineProperty(store,favoriteChat,{value:[...next],enumerable:true,configurable:true,writable:true});
+      else delete store[favoriteChat];
+      win.localStorage.setItem(FAVORITES_KEY,JSON.stringify({byChat:store}));
+      favorites=next;return true;
+    }catch{feedback="收藏保存失败，请检查本机存储空间。";feedbackError=true;win.toastr?.error?.(feedback);updateFeedback();return false;}
+  }
+  function toggleFavorite(entry){
+    if(!entry||!favoriteChat)return;
+    const keys=keysFor(entry),next=new Set(favorites);
+    if(isFavorite(entry))keys.forEach(k=>next.delete(k));else next.add(keys[0]);
+    if(saveFavorites(next)){refreshFavoriteCount();paintDirectory();}
+  }
+  function refreshFavoriteCount(){favoriteCount=favorites.size?entries.filter(isFavorite).length:0;}
+  function syncFavoriteUi(){
+    if(!dialog)return;
+    const star=$("favorite"),on=isFavorite(selected);
+    star.disabled=!selected;star.setAttribute("aria-pressed",String(on));star.title=on?"取消收藏":"收藏本篇番外";star.setAttribute("aria-label",star.title);
+    star.innerHTML='<i class="fa-'+(on?"solid":"regular")+' fa-star" aria-hidden="true"></i>';
+    $("favorites-only").setAttribute("aria-pressed",String(favoriteOnly));
+    setText($("favorites-only"),"已收藏 "+favoriteCount);$("all-stories").setAttribute("aria-pressed",String(!favoriteOnly));
+    setText($("favorite-stats"),"当前对话："+entries.length+" 篇 · 已收藏 "+favoriteCount+" 篇");
+    $("export-fav").disabled=building||!favoriteCount;$("export-all").disabled=building||!entries.length;$("clear-fav").disabled=building||!favorites.size;
+  }
+  function exportStories(onlyFavorites){
+    const list=onlyFavorites?entries.filter(isFavorite):entries;if(!list.length||building)return;
+    const sections=list.map((entry,i)=>{
+      const raw=sliceStoryText(entry.rawRef,entry.start,entry.end,entry.excluded),tpl=doc.createElement("template");tpl.innerHTML=raw;
+      for(const node of tpl.content.querySelectorAll("style,script,iframe,object,template"))node.remove();
+      for(const node of tpl.content.querySelectorAll("br,p,div,li,blockquote,tr,summary,h1,h2,h3,h4"))node.append("\n");
+      return (i+1)+". "+(entry.title||"番外 "+entry.part)+"（#"+entry.floor+"）\n\n"+(tpl.content.textContent||"").trim();
+    });
+    const url=win.URL.createObjectURL(new win.Blob([sections.join("\n\n--------------------\n\n")],{type:"text/plain;charset=utf-8"})),a=el("a");
+    a.href=url;a.download="Freesia-番外侠-"+(onlyFavorites?"已收藏":"全部番外")+"-"+new Date().toISOString().slice(0,10)+".txt";doc.body.append(a);a.click();a.remove();win.setTimeout(()=>win.URL.revokeObjectURL(url),1000);
+    feedback="已导出 "+list.length+" 篇番外。";feedbackError=false;updateFeedback();
+  }
   const ctx=()=>{try{return context()||null;}catch{return null;}};
   const chat=()=>storyChat(win,ctx());
-  const currentKey=()=>{const c=ctx();try{return c?.getCurrentChatId?.()||c?.chatId||c?.groupId||null;}catch{return c?.chatId||null;}};
+  const currentKey=()=>{const c=ctx();let id=c?.chatId;try{id=id||c?.getCurrentChatId?.();}catch{}return id?"chat:"+id:c?.groupId?"group:"+c.groupId:c?.characterId!=null&&c.characterId!==""?"char:"+c.characterId:"default";};
   const isGenerating=()=>{const c=ctx();try{return generating||isolation.snapshot().generating||(typeof c?.isGenerating==="function"?!!c.isGenerating():c?.isGenerating===true);}catch{return generating;}};
   const el=(tag,text,cls)=>{const n=doc.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const $=id=>dialog?.querySelector("[data-sr='"+id+"']");
@@ -161,16 +231,20 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   }
   function syncStatus(){
     const s=isolation.snapshot();
-    if(drawer)setText(drawer.querySelector(".ft-sr-drawer-status"),s.pending?"捕获已更新 · 隔离待同步":s.active?"正文与上下文隔离已启用":s.requested?"隔离未生效 · 可正常阅读":"仅阅读 · 未启用隔离");
+    reconcileRuntime();
+    if(drawer){
+      const checkbox=drawer.querySelector(".ft-sr-enabled"),button=drawer.querySelector(".ft-sr-open");
+      checkbox.checked=s.requested;checkbox.disabled=applying||s.busy||s.generating;
+      button.hidden=!s.requested;button.disabled=!s.requested;
+      setText(drawer.querySelector(".ft-sr-drawer-status"),applying||s.busy?"正在应用设置…":s.pending?"设置待同步":s.active?"已开启":s.requested?"尚未生效，打开设置查看原因":"");
+    }
     if(dialog){
       setText($("status"),s.reason);
       $("apply").disabled=false;
-      $("isolation-apply").disabled=applying||s.busy;
       if(!dirty){const text=s.tags.join("\n");if($("tags").value!==text)$("tags").value=text;}
       setText($("saved-tags"),"已生效："+s.tags.map(t=>"<"+t+">").join("、"));
       setText($("saved-excluded"),"手动排除："+((s.excludedTags||[]).map(t=>"<"+t+">").join("、")||"无"));
       $("generic-note").hidden=!s.tags.some(t=>["details","summary","div","span","article","section","p","think","thinking","reasoning","status","statusblock","table"].includes(t));
-      if(!applying)$("isolation-apply").textContent=s.requested?"关闭隔离（仅阅读）":"启用隔离";
       $("enabled").textContent=s.pending?"待同步":s.active?"已启用":s.requested?"未生效":"未启用";
       $("retry").hidden=!s.requested||s.active&&!s.pending;
       $("retry").disabled=applying||s.busy;
@@ -183,16 +257,20 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     setText($("progress"),(building?"收录中 · ":"")+entries.length+" 篇"+(malformed?" · "+malformed+" 楼标签异常，原文保留":""));
     const pos=entries.indexOf(selected);setText($("position"),pos>=0?(pos+1)+" / "+entries.length:"0 / "+entries.length);
     $("prev").disabled=pos<=0;$("next").disabled=pos<0||pos>=entries.length-1;
+    syncFavoriteUi();
     if(!directory)return;
-    const q=query.trim().toLowerCase(), filtered=q?entries.filter(e=>("#"+e.floor+" "+e.title+" "+e.tag).toLowerCase().includes(q)):entries;
+    const q=query.trim().toLowerCase(), eligible=favoriteOnly?entries.filter(isFavorite):entries, filtered=q?eligible.filter(e=>("#"+e.floor+" "+e.title+" "+e.tag).toLowerCase().includes(q)):eligible;
     const matches=newestFirst?filtered:[...filtered].sort((a,b)=>a.floor-b.floor||a.part-b.part);
     const max=Math.max(0,Math.ceil(matches.length/PAGE)-1);page=Math.min(page,max);
     const list=$("list");list.replaceChildren();
     for(const entry of matches.slice(page*PAGE,(page+1)*PAGE)){
-      const b=el("button","#"+entry.floor+" · "+(entry.title||"番外 "+entry.part),"menu_button");b.type="button";b.title=b.textContent;b.dataset.selected=String(entry===selected);
-      b.onclick=()=>{closeDirectory();select(entry);};list.append(b);
+      const row=el("div",undefined,"ft-sr-list-row"),fav=isFavorite(entry);
+      const b=el("button","#"+entry.floor+" · "+(entry.title||"番外 "+entry.part),"menu_button ft-sr-list-title");b.type="button";b.title=b.textContent;b.dataset.selected=String(entry===selected);
+      b.onclick=()=>{closeDirectory();select(entry);};
+      const star=el("button",undefined,"ft-sr-list-star");star.type="button";star.title=fav?"取消收藏":"收藏";star.setAttribute("aria-label",star.title);star.setAttribute("aria-pressed",String(fav));star.innerHTML='<i class="fa-'+(fav?"solid":"regular")+' fa-star" aria-hidden="true"></i>';
+      star.onclick=()=>toggleFavorite(entry);row.append(b,star);list.append(row);
     }
-    if(!matches.length)list.append(el("small",building?"正在收录…":"没有匹配的篇目"));
+    if(!matches.length)list.append(el("small",building?"正在收录…":favoriteOnly&&!query?"还没有收藏的番外":"没有匹配的篇目"));
     setText($("page"),(page+1)+" / "+(max+1));
     $("page-prev").disabled=page===0;$("page-next").disabled=page>=max;
   }
@@ -225,7 +303,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     if(ticket!==buildEpoch||!dialog||disposed)return;
     const c=chat(),key=currentKey(),tags=isolation.snapshot().tags,plan=getPlan(true),keyTags=tags.join(",")+"|"+(plan?.key||"");
     if(!index||indexTags!==keyTags||activeChatKey!==key){index=createStoryIndex(tags,plan);indexTags=keyTags;}
-    activeChatKey=key;
+    activeChatKey=key;loadFavorites(key);favoriteCount=0;
     const previous=latest?null:selected;entries=[];malformed=0;malformedFloors.clear();building=true;scanSummary="正在收录历史消息…";updateFeedback();clearFrame();selected=null;paintDirectory();
     if(!c){building=false;scanSummary="未读取到宿主聊天数据，请打开一段聊天后重试。";updateFeedback();select(null);return;}
     // Snapshot once. Some host adapters return a fresh array on every call.
@@ -245,7 +323,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
       }
     }
     if(ticket!==buildEpoch||!dialog)return;
-    entries=out;malformed=malformedCount;building=false;
+    entries=out;malformed=malformedCount;building=false;refreshFavoriteCount();
     scanSummary="已检查 "+snapshot.length+" 楼（角色消息 "+actors+" 条），收录 "+entries.length+" 篇"+(excludedCount?"；跳过 "+excludedCount+" 个排除区块":"")+(malformed?"；"+malformed+" 楼标签异常":"")+"。";
     if(last>=0){
       const latestEntries=out.filter(e=>e.floor===last),raw=snapshot[last].mes;
@@ -277,7 +355,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     const next=data.parts.map((p,j)=>({...p,floor:n,part:j+1,swipe:msg.swipe_id,rawRef:msg.mes}));
     if(!latest&&old.length===next.length&&old.every((e,j)=>samePick(e,next[j]))){paintDirectory();return;}
     const previous=selected;
-    entries=entries.filter(e=>e.floor!==n).concat(next).sort((a,b)=>b.floor-a.floor||a.part-b.part);
+    entries=entries.filter(e=>e.floor!==n).concat(next).sort((a,b)=>b.floor-a.floor||a.part-b.part);refreshFavoriteCount();
     scanSummary="当前 "+c.length+" 楼，已收录 "+entries.length+" 篇"+(malformed?"；"+malformed+" 楼标签异常":"")+"。";updateFeedback();
     if(latest&&next.length)select(next[0]);
     else if(!previous||previous.floor===n)select(next.find(e=>samePick(e,previous))||next.find(e=>e.part===previous?.part)||entries[0]);
@@ -285,40 +363,83 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   }
   function latestActor(c){for(let i=(c?.length||0)-1;i>=0;i--)if(isStoryMessage(c[i]))return i;return -1;}
   function removeFloor(){floorButton?.remove();floorButton=null;}
+  function removeFab(){fab?.remove();fab=null;}
+  function placeFab(){
+    if(!fab)return;
+    const saved=pref.get("sidestoryFabPosition",null);
+    if(!saved||!Number.isFinite(saved.left)||!Number.isFinite(saved.top))return;
+    const w=fab.offsetWidth||46,h=fab.offsetHeight||46;
+    fab.style.left=Math.max(6,Math.min(win.innerWidth-w-6,saved.left))+"px";
+    fab.style.top=Math.max(6,Math.min(win.innerHeight-h-6,saved.top))+"px";
+    fab.style.right="auto";fab.style.bottom="auto";
+  }
+  function mountFab(){
+    if(fab)return;
+    fab=el("button",undefined,"ft-sr-fab");fab.id="ft-sidestory-fab";fab.type="button";fab.innerHTML=icon("book-open")+'<span hidden></span>';doc.body.append(fab);placeFab();
+    let drag=null,ignoreClick=false;
+    fab.addEventListener("pointerdown",e=>{if(e.button!==0)return;const r=fab.getBoundingClientRect();drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:r.left,top:r.top,moved:false};fab.setPointerCapture?.(e.pointerId);});
+    fab.addEventListener("pointermove",e=>{if(!drag||drag.id!==e.pointerId)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.moved&&Math.hypot(dx,dy)<5)return;drag.moved=true;fab.style.left=Math.max(6,Math.min(win.innerWidth-fab.offsetWidth-6,drag.left+dx))+"px";fab.style.top=Math.max(6,Math.min(win.innerHeight-fab.offsetHeight-6,drag.top+dy))+"px";fab.style.right="auto";fab.style.bottom="auto";});
+    const end=e=>{if(!drag||drag.id!==e.pointerId)return;if(drag.moved){ignoreClick=true;const r=fab.getBoundingClientRect();pref.set("sidestoryFabPosition",{left:r.left,top:r.top});win.setTimeout(()=>{ignoreClick=false;},0);}drag=null;};
+    fab.addEventListener("pointerup",end);fab.addEventListener("pointercancel",end);
+    fab.onclick=e=>{e.preventDefault();if(!ignoreClick)openLatest();};
+  }
+  function openLatest(){seenLatest=latestNotice;open({latest:true});updateFloor();}
   function updateFloor(){
-    if(disposed||!floorEnabled){removeFloor();return;}
+    if(disposed||!enabled()){removeFloor();removeFab();return;}
     const host=doc.getElementById("chat"),c=chat(),i=latestActor(c);
+    const m=i>=0?c[i]:null,tags=isolation.snapshot().tags,gen=isGenerating();
+    if(m&&!engineReady)void ensureEngine();
+    const plan=m?getPlan():null,tagKey=tags.join(",")+"|"+(plan?.key||"");
+    if(m&&!gen&&(!latestCache||latestCache.raw!==m.mes||latestCache.swipe!==m.swipe_id||latestCache.key!==tagKey))
+      latestCache={raw:m.mes,swipe:m.swipe_id,key:tagKey,count:indexMessage(m,tags,plan).parts.length,hash:favoriteHash(m.mes)};
+    const count=m&&!gen?latestCache?.count||0:0;
+    latestNotice=count?currentKey()+"|"+i+"|"+m.swipe_id+"|"+latestCache.hash:null;
+    if(dialog&&openTab==="read")seenLatest=latestNotice;
+    const unread=!!latestNotice&&latestNotice!==seenLatest;
+    if(entryMode==="fab"){
+      removeFloor();mountFab();const badge=fab.querySelector("span");badge.hidden=!count;setText(badge,String(count));if(fab.dataset.unread!==String(unread))fab.dataset.unread=String(unread);
+      fab.title=gen?"番外生成中":count?"本轮 "+count+" 篇番外"+(unread?" · 待读":""):"番外阅读器";fab.setAttribute("aria-label",fab.title);
+      return;
+    }
+    removeFab();
     if(!host||i<0){removeFloor();return;}
     const row=host.querySelector('.mes[mesid="'+i+'"]'),target=row?.querySelector(".mes_block")||row;
     if(!target){removeFloor();return;}
-    const m=c[i],tags=isolation.snapshot().tags;
-    if(!engineReady)void ensureEngine();const plan=getPlan(),tagKey=tags.join(",")+"|"+(plan?.key||"");
-    // Never parse a growing streaming buffer. Capture once on completion.
-    const gen=isGenerating();
-    if(!gen&&(!latestCache||latestCache.raw!==m.mes||latestCache.swipe!==m.swipe_id||latestCache.key!==tagKey))
-      latestCache={raw:m.mes,swipe:m.swipe_id,key:tagKey,count:indexMessage(m,tags,plan).parts.length};
-    const count=gen?0:latestCache?.count||0;
-    if(!floorButton){floorButton=el("button",undefined,"ft-sr-floor-entry");floorButton.id="ft-sidestory-floor-entry";floorButton.type="button";floorButton.innerHTML=icon("book-open")+'<span></span><small></small>'+icon("chevron-right");floorButton.onclick=e=>{e.preventDefault();e.stopPropagation();open({latest:true});};}
+    if(!floorButton){floorButton=el("button",undefined,"ft-sr-floor-entry");floorButton.id="ft-sidestory-floor-entry";floorButton.type="button";floorButton.innerHTML=icon("book-open")+'<span></span><small></small>'+icon("chevron-right");floorButton.onclick=e=>{e.preventDefault();e.stopPropagation();openLatest();};}
     if(floorButton.parentElement!==target)target.append(floorButton);
     setText(floorButton.querySelector("span"),gen?"番外阅读 · 生成中":count?"本轮番外":"番外阅读器");
-    setText(floorButton.querySelector("small"),gen?"完成后自动收录":count?count+" 篇":"往期");
-    if(floorButton.dataset.ready!==String(count>0))floorButton.dataset.ready=String(count>0);
+    setText(floorButton.querySelector("small"),gen?"完成后自动收录":count?count+" 篇"+(unread?" · 待读":""):"往期");
+    if(floorButton.dataset.ready!==String(count>0))floorButton.dataset.ready=String(count>0);if(floorButton.dataset.unread!==String(unread))floorButton.dataset.unread=String(unread);
   }
   function queueFloor(){
-    if(disposed||floorTimer!==null)return;
+    if(disposed||!enabled()||floorTimer!==null)return;
     floorTimer=win.setTimeout(()=>{floorTimer=null;updateFloor();},80);
   }
   function observeChat(){
-    const host=doc.getElementById("chat");if(host===chatHost)return;
+    const host=doc.getElementById("chat");
+    if(host===chatHost)return;
     observer?.disconnect();observer=null;chatHost=host;
-    if(host&&win.MutationObserver&&floorEnabled){
+    if(host&&win.MutationObserver&&enabled()&&entryMode==="floor"){
       observer=new win.MutationObserver(records=>{
         if(records.some(r=>[...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&n.classList?.contains("mes"))))queueFloor();
       });
       observer.observe(host,{childList:true});
     }
   }
+  function reconcileRuntime(){
+    const on=!disposed&&enabled();
+    if(on===runtimeEnabled)return;
+    runtimeEnabled=on;
+    if(on){bindEvents();observeChat();queueFloor();win.addEventListener("resize",placeFab);}
+    else{
+      close();deferredAuto=false;generating=false;seenLatest=null;latestNotice=null;
+      for(const off of eventCleanups.splice(0))off();source=null;observer?.disconnect();observer=null;chatHost=null;
+      if(floorTimer!==null){win.clearTimeout(floorTimer);floorTimer=null;}
+      win.removeEventListener("resize",placeFab);removeFloor();removeFab();latestCache=null;index=null;
+    }
+  }
   function bindEvents(){
+    if(!enabled())return;
     const c=ctx(),next=c?.eventSource,et=c?.eventTypes||c?.event_types||{};
     if(next===source)return;
     for(const off of eventCleanups.splice(0))off();source=next;
@@ -335,8 +456,8 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   function showTab(which){
     openTab=which;$("read-pane").hidden=which!=="read";$("settings-pane").hidden=which!=="settings";
     $("settings-tab").hidden=which==="settings";$("read-tab").hidden=which==="read";
-    $("directory").hidden=which!=="read";$("font").hidden=which!=="read";
-    if(which==="settings"){clearFrame();closeDirectory();}else select(selected);
+    $("directory").hidden=which!=="read";$("font").hidden=which!=="read";$("favorite").hidden=which!=="read";
+    if(which==="settings"){clearFrame();closeDirectory();}else{seenLatest=latestNotice;select(selected);queueFloor();}
   }
   function queueAutomatic(){
     if(disposed)return;
@@ -348,12 +469,12 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     void apply(true,{auto:true});
   }
   async function applyTags(){
-    if(!dialog||disposed)return;
+    if(!dialog||disposed||!enabled())return;
     const raw=$("tags").value;
     const result=isolation.saveCaptureTags(raw);
     feedback=result.message;feedbackError=!result.ok||!result.persisted||!!result.rejected?.length;
     if(!result.ok){dirty=true;draftTags=raw;updateFeedback();syncStatus();return;}
-    dirty=false;draftTags=null;latestCache=null;planDirty=true;isolation.requestAutomaticIsolation?.();syncStatus();updateFeedback();queueFloor();
+    dirty=false;draftTags=null;latestCache=null;planDirty=true;syncStatus();updateFeedback();queueFloor();
     // Capture and its result are independent of native regex registration.
     // Index even if the host is editing, generating, or validating isolation.
     await rebuild({latest:true});
@@ -363,44 +484,44 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   }
   async function apply(enabled,{auto=false}={}){
     if(applying||disposed)return;
-    if(dirty&&!auto){feedback="请先应用修改后的标签，再调整隔离。";feedbackError=true;updateFeedback();return;}
+    if(dirty&&!auto&&enabled&&dialog){feedback="请先应用修改后的标签，再调整隔离。";feedbackError=true;updateFeedback();return;}
     const local=dialog;
     applying=true;let succeeded=false;syncStatus();
     try{
       const result=await isolation.apply({enabled,nextTags:isolation.snapshot().tags});
       if(disposed)return;
       succeeded=result.ok;
-      if(!auto){feedback=result.ok?result.message:"隔离未生效："+result.message;feedbackError=!result.ok;}
+      if(!auto){feedback=result.ok?result.message:"隔离未生效："+result.message;feedbackError=!result.ok;if(!result.ok)win.toastr?.warning?.(result.message);}
       else if(!result.ok){feedback+=" 隔离待同步："+result.message;feedbackError=true;}else{feedback+=" 正文与 AI 上下文消除正则已安装。";feedbackError=false;}
       // A host reload can replace the chat array. Keep the reader open.
       if(dialog&&result.ok)await rebuild({latest:true});
-    }catch(err){feedback+=(auto?" 隔离待同步：":"隔离操作失败：")+String(err?.message||err);feedbackError=true;}
-    finally{applying=false;if(dialog){syncStatus();updateFeedback();if(dialog!==local)scheduleRebuild(true);}queueFloor();if(deferredAuto||(succeeded&&isolation.snapshot().pending))queueAutomatic();}
+    }catch(err){feedback+=(auto?" 隔离待同步：":"隔离操作失败：")+String(err?.message||err);feedbackError=true;win.toastr?.warning?.(feedback);}
+    finally{applying=false;syncStatus();if(dialog){updateFeedback();if(dialog!==local)scheduleRebuild(true);}queueFloor();if(deferredAuto||(succeeded&&isolation.snapshot().pending))queueAutomatic();}
   }
   function open({tab="read",latest=false}={}){
-    if(disposed)return false;
+    if(disposed||!enabled())return false;
     if(dialog?.isConnected){showTab(tab);if(latest)void rebuild({latest:true});dialog.focus();return true;}
     doc.getElementById(READER_ID)?.remove();
     dialog=el("dialog");dialog.id=READER_ID;dialog.className="ft-sr-dialog";dialog.setAttribute("aria-label","番外阅读器");
     dialog.innerHTML=`
       <div class="ft-sr-head"><strong>${icon("book-open")} <span>番外阅读器</span></strong><div class="ft-sr-actions">
-      ${btn("font","text-height","切换阅读字号")}${btn("directory","list","番外目录")}${btn("settings-tab","gear","设置")}${btn("read-tab","book-open","返回阅读")}${btn("close","xmark","关闭")}</div></div>
+      ${btn("favorite","star","收藏本篇番外")}${btn("font","text-height","切换阅读字号")}${btn("directory","list","番外目录")}${btn("settings-tab","gear","设置")}${btn("read-tab","book-open","返回阅读")}${btn("close","xmark","关闭")}</div></div>
       <div class="ft-sr-pane" data-sr="read-pane">
         <div class="ft-sr-nav"><small data-sr="progress" role="status"></small><div class="ft-sr-actions">${btn("prev","chevron-left","上一篇")}<button type="button" class="menu_button" data-sr="position" title="打开目录">0 / 0</button>${btn("next","chevron-right","下一篇")}</div></div>
         <strong class="ft-sr-title" data-sr="title">正在收录历史番外…</strong><div class="ft-sr-parts" data-sr="parts" hidden></div>
         <div class="ft-sr-stage"><div data-sr="content" class="ft-sr-content"><div data-sr="empty" class="ft-sr-empty"></div></div>
           <aside data-sr="dir-pane" class="ft-sr-directory" hidden aria-label="番外目录"><div class="ft-sr-nav"><strong>番外目录</strong><div class="ft-sr-actions">${btn("sort","sort","切换顺序")}${btn("dir-close","xmark","关闭目录")}</div></div>
-            <input type="search" data-sr="search" placeholder="搜索楼层、标题或标签"><div data-sr="list" class="ft-sr-list"></div>
+            <input type="search" data-sr="search" placeholder="搜索楼层、标题或标签"><div class="ft-sr-filters"><button type="button" data-sr="all-stories" aria-pressed="true">全部</button><button type="button" data-sr="favorites-only" aria-pressed="false">已收藏 0</button></div><div data-sr="list" class="ft-sr-list"></div>
             <div class="ft-sr-nav">${btn("page-prev","chevron-left","上一页")}<span data-sr="page"></span>${btn("page-next","chevron-right","下一页")}</div>
           </aside></div>
       </div>
       <div data-sr="settings-pane" class="ft-sr-pane ft-sr-settings" hidden>
         <section><strong class="standoutHeader">阅读窗与入口</strong>
-          <label class="ft-sr-setting-row"><span><b>最新角色楼层快捷入口</b><small>本轮生成结束就能直接打开阅读；无需返回扩展设置。</small></span><input type="checkbox" data-sr="floor"></label>
+          <label class="ft-sr-setting-row"><span><b>阅读入口位置</b><small>二选一，生成新番外后显示本轮篇数。</small></span><select data-sr="entry-mode"><option value="floor">最新楼层底部</option><option value="fab">全局悬浮球</option></select></label>
           <label class="ft-sr-setting-row"><span><b>阅读字号</b><small>阅读窗顶栏也可以切换。</small></span><select data-sr="size"><option value="14">小</option><option value="16">标准</option><option value="18">大</option><option value="20">特大</option></select></label>
           <label class="ft-sr-setting-row"><span><b>阅读模式</b><small>安全静态美化或轻量文字阅读。</small></span><select data-sr="mode"><option value="rich">原版美化</option><option value="light">轻量阅读</option></select></label>
         </section>
-        <section><strong class="standoutHeader">捕获标签与历史收录</strong><small>每行一个标签，也支持逗号分隔。填写 section &gt; details 可限定父子结构。应用标签自动安装正文与上下文消除正则。</small>
+        <section><strong class="standoutHeader">捕获标签与历史收录</strong><small>每行一个标签，也支持逗号分隔。填写 section &gt; details 可限定父子结构。功能开启时，应用标签同步正文与上下文消除正则。</small>
           <textarea data-sr="tags" rows="3" aria-label="捕获标签" placeholder="sidestory&#10;section &gt; details&#10;小剧场" autocomplete="off" spellcheck="false"></textarea>
           <div class="ft-sr-actions"><button type="button" class="menu_button ft-sr-primary" data-sr="apply">应用标签</button><button type="button" class="menu_button" data-sr="detect">识别近期标签</button><button type="button" class="menu_button" data-sr="rescan">重新收录历史</button></div>
           <div class="ft-sr-saved" data-sr="saved-tags"></div>
@@ -411,15 +532,21 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
           <div data-sr="suggest" class="ft-sr-note"></div><div data-sr="feedback" class="ft-sr-status" role="status"></div><div data-sr="summary" class="ft-sr-note" role="status"></div>
         </section>
         <section><div class="ft-sr-nav"><strong class="standoutHeader">性能优化 · 番外隔离</strong><small data-sr="enabled"></small></div>
-          <small>应用标签默认自动启用两条内置消除正则，在正文渲染及 AI 历史上下文组装前移除完整番外，减少重卡 DOM 和输入 Token。原始聊天不删改，主题样式不变；阅读窗只渲染一篇，关闭即卸载。</small>
+          <small>开启后，小剧场不会在聊天正文中重复渲染，而是在阅读窗里按篇加载，减轻长聊天的卡顿、发热与内存压力。内置正则也会从发给 AI 的历史消息中剔除匹配的番外，减少输入 Token；AI 不会记住被排除的番外内容。原始聊天记录不删改，阅读窗关闭即卸载。可在加速侠折叠内容的复选框随时关闭并还原正文。</small>
           <div data-sr="status" class="ft-sr-status" role="status"></div>
-          <div class="ft-sr-actions"><button type="button" class="menu_button" data-sr="isolation-apply"></button><button type="button" class="menu_button" data-sr="retry" hidden>重新验证隔离</button></div>
-          <small>只有主动关闭隔离才进入纯阅读模式。未验证通过会明确提示，不能算性能优化已生效。代码示例及异常未闭合最终文本不剔除。</small>
-        </section></div>`;
+          <div class="ft-sr-actions"><button type="button" class="menu_button" data-sr="retry" hidden>重新验证隔离</button></div>
+          <small>未验证通过会明确提示，不能算性能优化已生效。代码示例及异常未闭合最终文本不剔除。</small>
+        </section>
+        <section><strong class="standoutHeader">番外导出与收藏</strong><small data-sr="favorite-stats"></small><div class="ft-sr-actions"><button type="button" class="menu_button" data-sr="export-fav">导出收藏 (.txt)</button><button type="button" class="menu_button" data-sr="export-all">导出全部 (.txt)</button><button type="button" class="menu_button" data-sr="clear-fav">清空本对话收藏</button></div></section></div>`;
     doc.body.append(dialog);dialog.addEventListener("close",close);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});
     $("close").onclick=close;$("read-tab").onclick=()=>showTab("read");$("settings-tab").onclick=()=>showTab("settings");
     const toggle=()=>{directory=!directory;$("dir-pane").hidden=!directory;$("directory").setAttribute("aria-expanded",String(directory));paintDirectory();};
     $("directory").onclick=toggle;$("position").onclick=toggle;$("dir-close").onclick=closeDirectory;
+    $("favorite").onclick=()=>toggleFavorite(selected);
+    $("all-stories").onclick=()=>{favoriteOnly=false;page=0;paintDirectory();};
+    $("favorites-only").onclick=()=>{favoriteOnly=true;page=0;paintDirectory();};
+    $("export-fav").onclick=()=>exportStories(true);$("export-all").onclick=()=>exportStories(false);
+    $("clear-fav").onclick=()=>{if(win.confirm("确定清空本对话的全部收藏标记？不会删除番外内容。")&&saveFavorites(new Set())){refreshFavoriteCount();paintDirectory();}};
     $("sort").onclick=()=>{newestFirst=!newestFirst;page=0;paintDirectory();};
     $("prev").onclick=()=>select(entries[entries.indexOf(selected)-1]);$("next").onclick=()=>select(entries[entries.indexOf(selected)+1]);
     $("page-prev").onclick=()=>{page--;paintDirectory();};$("page-next").onclick=()=>{page++;paintDirectory();};
@@ -427,7 +554,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     $("mode").value=mode;$("mode").onchange=e=>{mode=e.target.value;pref.set("sidestoryReadMode",mode);};
     $("size").value=String(fontSize);$("size").onchange=e=>{fontSize=Number(e.target.value);pref.set("sidestoryFontSize",fontSize);};
     $("font").onclick=()=>{const sizes=[14,16,18,20];fontSize=sizes[(sizes.indexOf(fontSize)+1)%sizes.length];$("size").value=String(fontSize);pref.set("sidestoryFontSize",fontSize);select(selected);};
-    $("floor").checked=floorEnabled;$("floor").onchange=e=>{floorEnabled=e.target.checked;pref.set("sidestoryFloorEntry",floorEnabled);observer?.disconnect();observer=null;chatHost=null;observeChat();updateFloor();};
+    $("entry-mode").value=entryMode;$("entry-mode").onchange=e=>{entryMode=e.target.value==="fab"?"fab":"floor";pref.set("sidestoryEntryMode",entryMode);observer?.disconnect();observer=null;chatHost=null;observeChat();updateFloor();};
     $("tags").oninput=()=>{dirty=true;draftTags=$("tags").value;feedback="标签尚未保存";feedbackError=false;updateFeedback();};
     $("detect").onclick=()=>{const found=detectStoryTags(chat()||[],getPlan(true));$("suggest").replaceChildren();
       if(!found.length){setText($("suggest"),"近期未发现明确标签，请手动填写。");return;}
@@ -445,7 +572,6 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
       if(result.ok){$("excluded-tags").value=(isolation.snapshot().excludedTags||[]).join("\n");planDirty=true;latestCache=null;queueFloor();void rebuild({latest:true});queueAutomatic();}
       syncStatus();updateFeedback();
     };
-    $("isolation-apply").onclick=()=>void apply(!isolation.snapshot().requested);
     $("retry").onclick=()=>void apply(true);
     $("rescan").onclick=()=>void rebuild({latest:true});
     dirty=draftTags!==null;if(dirty)$("tags").value=draftTags;syncStatus();updateFeedback();showTab(tab);bindEvents();
@@ -455,19 +581,22 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   function close(){
     if(!dialog)return;
     ++buildEpoch;if(pending!==null){win.clearTimeout(pending);pending=null;}
-    clearFrame();const d=dialog;dialog=null;d.remove();entries=[];selected=null;building=false;directory=false;page=0;query="";index=null;malformedFloors.clear();activeChatKey=null;scanSummary="";
+    clearFrame();const d=dialog;dialog=null;d.remove();entries=[];selected=null;building=false;directory=false;page=0;query="";favoriteOnly=false;favoriteChat=null;favorites=new Set();favoriteKeys=new WeakMap();favoriteCount=0;index=null;malformedFloors.clear();activeChatKey=null;scanSummary="";
   }
   function mountDrawer(){
     if(disposed)return false;
     doc.getElementById("ft-sidestory-drawer")?.remove();
     const host=doc.querySelector("#freesia_turbo_drawer .ft-drawer-body");
-    bindEvents();observeChat();queueFloor();
+    reconcileRuntime();if(runtimeEnabled){bindEvents();observeChat();queueFloor();}
     if(!host)return false;
     if(drawer?.isConnected&&drawer.parentElement===host)return true;
     doc.getElementById(DRAWER_ID)?.remove();
     drawer=el("div",undefined,"ft-sr-drawer-entry");drawer.id=DRAWER_ID;
-    drawer.innerHTML='<div class="ft-drawer-row"><button type="button" class="menu_button ft-sr-open">'+icon("book-open")+' 番外阅读器与设置</button><small class="ft-sr-drawer-status"></small></div><div class="ft-drawer-status">按需阅读小剧场；启用隔离可减少正文 DOM 与 AI 历史输入，不改原始记录。</div>';
-    drawer.querySelector(".ft-sr-open").onclick=()=>open({tab:"settings"});host.append(drawer);syncStatus();return true;
+    drawer.innerHTML='<label class="checkbox_label"><input type="checkbox" class="ft-sr-enabled"><span>📖 小剧场单独阅读（长聊天提速）</span></label><div class="ft-drawer-status">把番外放进单独的阅读窗，减少聊天卡顿和发热，也能少占 AI 的输入内容。不删除原记录。</div><div class="ft-drawer-row"><button type="button" class="menu_button ft-sr-open" hidden>番外阅读器设置</button><small class="ft-sr-drawer-status" role="status"></small></div>';
+    drawer.querySelector(".ft-sr-enabled").onchange=e=>void apply(e.target.checked);
+    drawer.querySelector(".ft-sr-open").onclick=()=>open({tab:"settings"});
+    const common=host.querySelector(".ft-d-cmg-audio")?.closest("label");if(common)common.before(drawer);else host.append(drawer);
+    syncStatus();return true;
   }
-  return {open,close,mountDrawer,syncStatus,destroy(){disposed=true;close();for(const off of eventCleanups.splice(0))off();observer?.disconnect();if(floorTimer!==null)win.clearTimeout(floorTimer);removeFloor();drawer?.remove();drawer=null;latestCache=null;index=null;}};
+  return {open,close,mountDrawer,syncStatus,destroy(){disposed=true;reconcileRuntime();close();for(const off of eventCleanups.splice(0))off();observer?.disconnect();if(floorTimer!==null)win.clearTimeout(floorTimer);removeFloor();removeFab();win.removeEventListener("resize",placeFab);drawer?.remove();drawer=null;latestCache=null;index=null;}};
 }
