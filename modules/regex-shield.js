@@ -1339,6 +1339,9 @@ export function analyzeRegexPatternReDoS(findStr) {
 export function createRegexShield({ settingsStore, baseUrl } = {}) {
   const WIN = window;
   const DOC = document;
+  // Exact, extension-owned sentinel patterns only. Share the existing provider
+  // seam instead of stacking wrappers or patching native RegExp APIs.
+  const scopedTransforms = new Map();
   const VERSION = "1.0.0";
   const NS = "freesia-turbo-regex";
   const BATCH_BAR_ID = "freesia-turbo-batch-bar";
@@ -2640,7 +2643,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
   async function hookSillyTavernRegexEngine(epoch) {
     try {
       const engine = state.engine || await import(resolveRegexEngineUrl());
-      if (epoch !== hookEpoch || state.cleaned || (onTT() && !prefs.enabled)) return false;
+      if (epoch !== hookEpoch || state.cleaned || (onTT() && !prefs.enabled && !scopedTransforms.size)) return false;
       state.engine = engine;
       const provider = engine?.RegexProvider?.instance || null;
       if (!provider) {
@@ -2686,6 +2689,8 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
       clearProviderInternalCaches(provider);
 
       state.installedHook = provider[targetMethod] = function (...args) {
+        const scoped = scopedTransforms.size && targetMethod === "get" && scopedTransforms.get(args[0]);
+        if (scoped && !state.cleaned) return scoped;
         const re = origFn.apply(this, args);
         if (!prefs.enabled || state.cleaned) return re;
         return wrapCompiledRegExp(re);
@@ -3154,12 +3159,18 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     if (onTT() && !prefs.enabled) {
       state.globalAbort?.abort();
       state.globalAbort = null;
-      unhookSillyTavernRegexEngine();
-      state.hookMode = "TT 原生优先，加速侠未接管";
+      if (!scopedTransforms.size) {
+        unhookSillyTavernRegexEngine();
+        state.hookMode = "TT 原生优先，加速侠未接管";
+      } else if (!state.ready) {
+        // Only the explicitly enabled side-story seam; no WASM, global
+        // listeners, or native regex shielding is enabled on TT.
+        await hookSillyTavernRegexEngine(epoch);
+      }
       notifyChange();
       return;
     }
-    if (state.ready) return;
+    if (state.ready && state.globalAbort) return;
     state.globalAbort?.abort();
     state.globalAbort = new WIN.AbortController();
     const sig = { capture: true, signal: state.globalAbort.signal };
@@ -3168,13 +3179,50 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     DOC.addEventListener("change", handleBatchToggleEvent, sig);
 
     if (!state.wasmReady && !preparing) preparing = tryAutoLoadBundledWasm().finally(() => { preparing = null; });
-    await hookSillyTavernRegexEngine(epoch);
+    if (!state.ready) await hookSillyTavernRegexEngine(epoch);
     if (epoch === hookEpoch && !state.cleaned) notifyChange();
+  }
+
+  async function registerOwnedRegexTransforms(transforms) {
+    if (state.cleaned || !transforms || !Object.keys(transforms).length) return null;
+    const owned = [];
+    for (const [pattern, fn] of Object.entries(transforms)) {
+      // An unloaded extension's persisted rule is a never-matching regex.
+      // Refuse arbitrary regex IDs, ordinary user rule overrides, or overlap.
+      if (!/^\/\(\?!\)freesia_turbo_sidestory_(?:display|prompt)_v1\/g$/.test(pattern) ||
+          typeof fn !== "function" || scopedTransforms.has(pattern)) return null;
+      owned.push([pattern, fn]);
+    }
+    for (const [pattern, fn] of owned) {
+      const re = new WIN.RegExp("(?!)", "g");
+      Object.defineProperty(re, Symbol.replace, {
+        value: (raw, replacer) => {
+          if (scopedTransforms.get(pattern) !== re || state.cleaned) return String(raw);
+          return fn(String(raw));
+        },
+      });
+      scopedTransforms.set(pattern, re);
+    }
+    let released = false;
+    const dispose = () => {
+      if (released) return;
+      released = true;
+      for (const [pattern] of owned) scopedTransforms.delete(pattern);
+      if (!state.cleaned && onTT() && !prefs.enabled) void syncEngine();
+    };
+    await syncEngine();
+    const live = () => !state.cleaned && state.ready && state.providerMethodName === "get" &&
+      state.provider?.get === state.installedHook && owned.every(([p]) => scopedTransforms.has(p));
+    if (!live() || typeof state.engine?.runRegexScript !== "function") {
+      dispose(); return null;
+    }
+    return { engine: state.engine, live, dispose };
   }
 
   function destroy() {
     if (state.cleaned) return;
     state.cleaned = true;
+    scopedTransforms.clear();
     diagnosticEvidence.clear();
     state.scanAbort?.abort();
     state.scanAllResults = [];
@@ -3297,6 +3345,7 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
   return {
     boot,
     destroy,
+    registerOwnedRegexTransforms,
     prefs,
     setEnabled,
     setPref,

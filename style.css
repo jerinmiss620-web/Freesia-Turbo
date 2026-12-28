@@ -360,3 +360,27 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
 #chat[data-ft-fold-active] .mes[data-ft-hidden-floor][is_system="true"] > .mes_block > .ft-hidden-toggle {
   display: inline-block;
 }
+
+/* Freesia 番外：独立阅读窗口，宿主题不参与卡片正文样式。 */
+#ft-sidestory-reader {
+  box-sizing: border-box; width: min(760px, 94vw); height: min(86dvh, 850px);
+  max-width: 94vw; max-height: 86dvh; padding: 12px; overflow: hidden;
+  color: var(--SmartThemeBodyColor); background: var(--SmartThemeBlurTintColor);
+  border: 1px solid var(--SmartThemeBorderColor); border-radius: 5px; box-shadow: none;
+}
+#ft-sidestory-reader[open] { display: flex; flex-direction: column; gap: 8px; }
+#ft-sidestory-reader::backdrop { background: rgba(0,0,0,.32); }
+#ft-sidestory-reader [hidden] { display: none !important; }
+#ft-sidestory-reader .ft-sr-head, #ft-sidestory-reader .ft-sr-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+#ft-sidestory-reader .ft-sr-head { justify-content: space-between; }
+#ft-sidestory-reader .ft-sr-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+#ft-sidestory-reader .ft-sr-note { font-size: .85em; opacity: .8; overflow-wrap: anywhere; }
+#ft-sidestory-reader .ft-sr-title { overflow-wrap: anywhere; }
+#ft-sidestory-reader .ft-sr-content { flex: 1; min-height: 120px; display: flex; }
+#ft-sidestory-reader iframe { border: 0; flex: 1; min-width: 0; width: 100%; height: 100%; }
+#ft-sidestory-reader .ft-sr-directory { max-height: 42%; min-height: 0; display: flex; flex-direction: column; gap: 5px; }
+#ft-sidestory-reader .ft-sr-list { overflow: auto; min-height: 0; display: flex; flex-direction: column; }
+#ft-sidestory-reader .ft-sr-list button { white-space: normal; overflow-wrap: anywhere; text-align: start; }
+#ft-sidestory-reader [data-selected="true"] { border-color: var(--SmartThemeQuoteColor); }
+#ft-sidestory-reader input[data-sr="tags"], #ft-sidestory-reader input[data-sr="search"] { width: 100%; }
+#ft-sidestory-reader p { margin: 4px 0; }
