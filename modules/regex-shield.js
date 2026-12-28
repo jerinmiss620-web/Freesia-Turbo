@@ -3187,9 +3187,8 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
     if (state.cleaned || !transforms || !Object.keys(transforms).length) return null;
     const owned = [];
     for (const [pattern, fn] of Object.entries(transforms)) {
-      // An unloaded extension's persisted rule is a never-matching regex.
-      // Refuse arbitrary regex IDs, ordinary user rule overrides, or overlap.
-      if (!/^\/\(\?!\)freesia_turbo_sidestory_(?:display|prompt)_v1\/g$/.test(pattern) ||
+      // Only extension-owned named sentinels or generated native patterns with the exact marker suffix.
+      if (!/^\/.{0,64000}(?:\(\?!\)freesia_turbo_sidestory_(?:display|prompt)_v[12])\/g(?:imu)?$/s.test(pattern) ||
           typeof fn !== "function" || scopedTransforms.has(pattern)) return null;
       owned.push([pattern, fn]);
     }

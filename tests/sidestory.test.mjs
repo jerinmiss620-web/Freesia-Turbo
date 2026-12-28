@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
-import {normalizeStoryTags,parseStoryRanges,stripStoryRanges,indexMessage,createStoryIndex} from "../modules/sidestory-parser.js";
+import {normalizeStoryTags,parseStoryRanges,stripStoryRanges,indexMessage,createStoryIndex,createStoryExclusionPlan,wholeStoryDeletionRule,sliceStoryText,buildNativeStoryPattern} from "../modules/sidestory-parser.js";
 import {createSideStoryIsolation,STORY_PREF,STORY_TAG_PREF,STORY_TAG_STORAGE} from "../modules/sidestory-isolation.js";
 import {renderStoryMarkdown,selectStorySource,detectStoryTags} from "../modules/sidestory-reader.js";
 import {createRegexShield} from "../modules/regex-shield.js";
@@ -193,4 +193,68 @@ test("capture save is immediate during generation and persists across controller
   assert.deepEqual(reopened.snapshot().tags,["details","小剧场"]);
   assert.equal(reopened.saveCaptureTags("script, ???").ok,false);
   assert.deepEqual(reopened.snapshot().tags,["details","小剧场"]);reopened.destroy();
+});
+
+const branchDeletion={id:"preset-delete-branches",findRegex:String.raw`/\s*<branches>[\s\S]*?</branches>\s*/g`,replaceString:"",placement:[2],promptOnly:true,disabled:false,minDepth:null,maxDepth:null,substituteRegex:0};
+test("explicit prompt removal of branches excludes nested details but keeps legitimate stories and original raw",()=>{
+  const raw="正文<枝杈>无关</枝杈><branches><details><summary>分支选项</summary>误捕获</details></branches><details><summary>真番外</summary>真正内容</details>";
+  const plan=createStoryExclusionPlan({rules:[branchDeletion],captureTags:["details"]});
+  assert.deepEqual(plan.autoTags,["branches"]);
+  const indexed=indexMessage({mes:raw},["details"],plan);
+  assert.equal(indexed.parts.length,1);assert.equal(indexed.parts[0].title,"真番外");assert.equal(indexed.excludedCount,1);
+  assert.equal(selectStorySource({mes:raw},indexed.parts[0],x=>x,["details"],false),"<summary>真番外</summary>真正内容");
+  assert.match(raw,/误捕获/);
+  const embedded="<sidestory>引言<details><summary>第一篇</summary>正文<branches><details>误捕获</details></branches>结尾</details><details><summary>第二篇</summary>第二篇正文</details></sidestory>";
+  const p=createStoryExclusionPlan({rules:[branchDeletion],captureTags:["sidestory","details"]});
+  const result=indexMessage({mes:embedded},["sidestory","details"],p);
+  assert.equal(result.parts.length,2);for(const e of result.parts)assert.doesNotMatch(selectStorySource({mes:embedded},e,x=>x,["sidestory","details"],true),/误捕获|<branches>/);
+});
+test("exclusion honours only enabled applicable exact removal; own story deletion does not prevent archive",()=>{
+  for(const patch of [{disabled:true},{replaceString:"保留"},{placement:[1]},{promptOnly:false,markdownOnly:false},{maxDepth:1},{minDepth:1},{findRegex:"/<branches>.*<\/branches>/g"}]){
+    assert.equal(wholeStoryDeletionRule({...branchDeletion,...patch}),null);
+  }
+  assert.ok(wholeStoryDeletionRule({...branchDeletion,findRegex:String.raw`/\s*<branches>[\s\S]*?<\/branches>\s*/g`}));
+  const storyDelete={...branchDeletion,findRegex:String.raw`/<details>[\s\S]*?<\/details>/g`};
+  const raw="<branches><details>A</details></branches><details>B</details>";
+  assert.equal(indexMessage({mes:raw},["details"],createStoryExclusionPlan({rules:[storyDelete],captureTags:["details"]})).parts.length,2);
+  const manually=createStoryExclusionPlan({rules:[],captureTags:["details"],manualTags:["branches"]});
+  assert.equal(indexMessage({mes:raw},["details"],manually).parts.length,1);
+  const missing="<branches>".repeat(20000)+"<details>正常番外</details>";
+  assert.equal(createStoryExclusionPlan({rules:[branchDeletion],captureTags:["details"]}).ranges(missing).length,0);
+});
+test("native allowed regex list includes preset branch deletion without rerunning it; manual exclusion persists",async()=>{
+  const h=mockHost();
+  let allowedCalls=0;const engine={getRegexScripts(opts){assert.equal(opts.allowedOnly,true);allowedCalls++;return [branchDeletion];}};
+  const iso=createSideStoryIsolation({win:{document:{querySelector:()=>null},setTimeout},context:()=>h.ctx,settingsStore:{get:(k,d)=>h.prefs.get(k)??d,set:(k,v)=>h.prefs.set(k,v)},regexShield:{getReaderRegexEngine:async()=>engine}});
+  iso.saveCaptureTags("details");await iso.prepareReaderFormat();
+  const plan=iso.capturePlan();assert.equal(plan.native,true);assert.deepEqual(plan.autoTags,["branches"]);assert.ok(allowedCalls);
+  iso.saveExclusionTags("choices");assert.deepEqual(iso.snapshot().excludedTags,["choices"]);assert.equal(indexMessage({mes:"<choices><details>A</details></choices><details>B</details>"},["details"],iso.capturePlan()).parts.length,1);
+  assert.deepEqual(h.prefs.get("sidestoryExcludedContainers"),["choices"]);iso.destroy();
+});
+
+test("scoped section > details captures and strips only direct children, retains surrounding prose",()=>{
+ const tags=normalizeStoryTags("section > details, 小剧场").tags;
+ assert.deepEqual(tags,["section > details","小剧场"]);
+ const raw="<details>外层状态</details><section>普通文字<details><summary>番外</summary>内部<details>嵌套</details></details>结尾<div><details>非直接子标签</details></div></section><小剧场>另一篇</小剧场>";
+ const parsed=parseStoryRanges(raw,tags);
+ assert.equal(parsed.ranges.length,2);
+ assert.equal(stripStoryRanges(raw,parsed),"<details>外层状态</details><section>普通文字结尾<div><details>非直接子标签</details></div></section>");
+ assert.equal(indexMessage({mes:raw},tags).parts[0].tag,"section > details");
+});
+test("native regex fallback installs real display/prompt patterns and removes stored stories before render",async()=>{
+ const h=mockHost(),store={get:(k,d)=>h.prefs.get(k)??d,set:(k,v)=>h.prefs.set(k,v)};
+ const engine={getRegexScripts:()=>h.es.regex,runRegexScript(rule,raw){const p=rule.findRegex,last=p.lastIndexOf("/");return raw.replace(new RegExp(p.slice(1,last),p.slice(last+1)),rule.replaceString);},getRegexedString(raw,p,opt){for(const r of h.es.regex)if(!r.disabled&&r.placement.includes(p)&&((opt.isMarkdown&&r.markdownOnly)||(opt.isPrompt&&r.promptOnly)))raw=this.runRegexScript(r,raw);return raw;}};
+ const iso=createSideStoryIsolation({win:{document:{querySelector:()=>null},setTimeout},context:()=>h.ctx,settingsStore:store,regexShield:{getReaderRegexEngine:async()=>engine,registerOwnedRegexTransforms:async()=>null}});
+ iso.saveCaptureTags("details");assert.equal(iso.requestAutomaticIsolation(),true);
+ assert.equal((await iso.apply({enabled:true,reload:false})).ok,true);
+ assert.equal(iso.snapshot().installMode,"native");assert.equal(h.es.regex.length,2);assert.ok(h.es.regex.every(r=>r.findRegex.includes("details")));
+ const raw="正文<details><summary>番外</summary>外层<details>内层</details>结尾</details>续文";
+ assert.equal(engine.getRegexedString(raw,2,{isMarkdown:true}),"正文续文");
+ assert.equal(engine.getRegexedString(raw,2,{isPrompt:true}),"正文续文");
+ assert.match(iso.readerFormat(raw),/番外/);assert.equal(h.es.regex[0].disabled,false);
+ assert.equal(engine.getRegexedString("正文<details>未完成",2,{isMarkdown:true}),"正文<details>未完成");
+ await iso.apply({enabled:true,nextTags:"section > details",reload:false});
+ assert.equal(iso.snapshot().active,true);assert.equal(engine.getRegexedString("<details>普通</details><section><details>番外</details></section>",2,{isMarkdown:true}),"<details>普通</details>");
+ await iso.apply({enabled:false,reload:false});assert.equal(h.es.regex.length,0);assert.equal(iso.requestAutomaticIsolation(),false);
+ iso.destroy();
 });

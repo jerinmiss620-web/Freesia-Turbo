@@ -1,6 +1,6 @@
 <!doctype html><meta charset="utf-8"><title>Side story reader regression</title>
 <link rel="stylesheet" href="/style.css">
-<style>:root{font-size:15px;--SmartThemeBodyColor:rgb(31,41,51);--SmartThemeBlurTintColor:rgb(244,246,248);--SmartThemeBorderColor:rgb(102,102,102);--SmartThemeQuoteColor:rgb(70,90,150)}#chat .mes_text {backdrop-filter:blur(8px); background:rgba(255,255,255,.3);container-type:inline-size}#chat .test-cqw{width:30cqw}</style>
+<style>:root{font-size:15px;--SmartThemeBodyColor:rgb(31,41,51);--SmartThemeBlurTintColor:rgb(244,246,248);--SmartThemeBorderColor:rgb(102,102,102);--SmartThemeQuoteColor:rgb(70,90,150)}#chat .mes_text {backdrop-filter:blur(8px); background:rgba(255,255,255,.3);container-type:inline-size}#chat .test-cqw{width:30cqw} .menu_button{width:42px;max-width:42px;align-self:flex-start;word-break:break-all;white-space:normal}</style>
 <div id="extensions_settings2"><div id="freesia_turbo_drawer"><div class="inline-drawer-header">加速侠</div><div class="ft-drawer-body"></div></div></div><div id="chat"><div class="mes" mesid="1799"><div class="mes_block"><div class="mes_text"><div class="test-cqw">正文不变</div></div></div></div></div>
 <div id="result" data-ft-result="WAIT">WAIT</div>
 <script type="module">
@@ -20,10 +20,28 @@ try{
   const md=new DOMParser().parseFromString(makeStoryDocument(document,"第一段\n\n第二段\n第三行"),"text/html");
   assert(md.body.querySelectorAll("p").length===2&&md.body.querySelector("br"),"Markdown paragraphs lost");
   const chat=Array.from({length:1800},(_,i)=>({name:"角色",swipe_id:0,mes:`正文${i}<sidestory><details><summary>番外一</summary><p>正文${i}一</p></details><details><summary>番外二</summary>正文二</details><details><summary>番外三</summary>正文三</details></sidestory>`}));
+  chat[1799].mes=chat[1799].mes.replace("番外一","番外一 · 假如谢灼的搜索引擎记录曝光的非常长的目录标题");
+  chat[1799].mes+="<branches><details><summary>分支选项</summary>不应收录</details></branches>";
+  const branchDeletion={id:"preset-delete-branches",findRegex:String.raw`/\s*<branches>[\s\S]*?</branches>\s*/g`,replaceString:"",placement:[2],promptOnly:true,disabled:false,minDepth:null,maxDepth:null,substituteRegex:0};
   const listeners=new Map(), source={on(e,f){if(!listeners.has(e))listeners.set(e,new Set());listeners.get(e).add(f);return()=>listeners.get(e).delete(f);},emit(e,...args){for(const f of listeners.get(e)||[])f(...args);}};
   const prefs=new Map(),store={get:(k,d)=>prefs.get(k)??d,set:(k,v)=>prefs.set(k,v)};
-  const c={get chat(){return chat.map(m=>({...m}));},chatId:"fixture",eventSource:source,extensionSettings:{regex:[],disabledExtensions:[]}};
-  const iso=createSideStoryIsolation({win:window,context:()=>c,settingsStore:store,regexShield:{async registerOwnedRegexTransforms(){throw Error("fixture unsupported");}}});
+  let reloads=0;
+  const c={get chat(){return chat.map(m=>({...m}));},chatId:"fixture",eventSource:source,extensionSettings:{regex:[],disabledExtensions:[]},reloadCurrentChat:async()=>{
+    reloads++;renderLatest();source.emit("chat_id_changed");
+  }};
+  const nativeEngine={
+    getRegexScripts(opts){assert(opts.allowedOnly===true,"inactive preset regex queried");return [...c.extensionSettings.regex,branchDeletion];},
+    runRegexScript(r,raw){const p=r.findRegex,last=p.lastIndexOf("/");return raw.replace(new RegExp(p.slice(1,last),p.slice(last+1)),r.replaceString);},
+    getRegexedString(raw,p,opt){for(const rule of this.getRegexScripts({allowedOnly:true}))if(!rule.disabled&&rule.placement.includes(p)&&((opt.isMarkdown&&rule.markdownOnly)||(opt.isPrompt&&rule.promptOnly)))raw=this.runRegexScript(rule,raw);return raw;}
+  };
+  function renderLatest(){
+    const target=document.querySelector("#chat .mes_text");if(!target)return;
+    let rendered=target.querySelector("[data-story-render]");if(!rendered){rendered=document.createElement("div");rendered.dataset.storyRender="";target.append(rendered);}
+    rendered.innerHTML=nativeEngine.getRegexedString(chat[1799].mes,2,{isMarkdown:true});
+  }
+  renderLatest();
+  assert(document.querySelector("[data-story-render] details"),"test did not start with story DOM");
+  const iso=createSideStoryIsolation({win:window,context:()=>c,settingsStore:store,regexShield:{async getReaderRegexEngine(){return nativeEngine},async registerOwnedRegexTransforms(){return null;}}});
   const reader=createSideStoryReader({win:window,context:()=>c,isolation:iso,settingsStore:store});
   assert(reader.mountDrawer(),"existing drawer entry not mounted");
   assert(document.querySelectorAll("#extensions_settings2 .inline-drawer-header").length===1,"extra folding header created");
@@ -43,6 +61,12 @@ try{
   assert(document.querySelector("#ft-sidestory-reader iframe").getAttribute("sandbox")==="","reader sandbox permits scripts or same origin");
   document.querySelector('[data-sr="directory"]').click();
   assert(document.querySelector('[data-sr="list"]').children.length===40,"directory DOM not paged");
+  const list=document.querySelector('[data-sr="list"]'), rowButton=list.firstElementChild, css=getComputedStyle(rowButton);
+  assert(css.whiteSpace==="nowrap"&&css.textOverflow==="ellipsis"&&css.wordBreak==="normal","directory title wraps or clips incorrectly");
+  assert(rowButton.getBoundingClientRect().width>=list.clientWidth-2&&rowButton.getBoundingClientRect().height<=42,"native menu button width shrank directory to vertical text");
+  assert(rowButton.title===rowButton.textContent&&rowButton.scrollWidth>rowButton.clientWidth,"long title did not preserve full tooltip/ellipsis");
+  const search=document.querySelector('[data-sr="search"]');
+  assert(search.getBoundingClientRect().width>=list.clientWidth-2,"directory search shrank");
   document.querySelector('[data-sr="page-next"]').click();
   assert(document.querySelector('[data-sr="list"]').children.length===40,"next page not bounded");
   document.querySelector('[data-sr="list"] button').click();
@@ -75,20 +99,45 @@ try{
   for(let i=0;i<240;i++){if(document.querySelector('[data-sr="summary"]')?.textContent.includes("收录 5402 篇"))break;await wait();}
   assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 5402 篇"),"details + Chinese history capture failed");
   assert(document.querySelector('[data-sr="summary"]').textContent.includes("<details> 3 篇")&&document.querySelector('[data-sr="summary"]').textContent.includes("<小剧场> 1 篇"),"latest per-tag capture feedback incorrect");
+  assert(document.querySelector('[data-sr="auto-excluded"]').textContent.includes("<branches>"),"preset deletion not identified");
+  assert(document.querySelector('[data-sr="summary"]').textContent.includes("本楼已排除 1 个区块"),"latest branch exclusion not reported");
+  for(let i=0;i<240;i++){if(iso.snapshot().active&&reloads>0&&!iso.snapshot().busy)break;await wait();}
+  assert(iso.snapshot().active&&iso.snapshot().installMode==="native"&&reloads>0,"apply tags did not automatically install and reload the real native rules");
+  assert(c.extensionSettings.regex.length===2&&c.extensionSettings.regex.every(r=>r.findRegex.includes("details")),"two actual native rules absent");
+  const rendered=document.querySelector("[data-story-render]");
+  assert(!rendered.textContent.includes("番外一")&&!rendered.textContent.includes("最新中文番外"),"captured old stories remained in DOM");
+  assert(rendered.textContent.includes("不应收录"),"parent exclusion changed ordinary displayed branches");
+  const prompt=nativeEngine.getRegexedString(chat[1799].mes,2,{isPrompt:true});
+  assert(!prompt.includes("番外一")&&!prompt.includes("最新中文番外")&&!prompt.includes("不应收录"),"stories or excluded branch leaked into prompt");
+  assert(chat[1799].mes.includes("最新中文番外"),"original storage changed");
+
+  branchDeletion.disabled=true;
+  document.querySelector('[data-sr="rescan"]').click();
+  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="summary"]')?.textContent.includes("收录 5403 篇"))break;await wait();}
+  assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 5403 篇"),"disabled regex incorrectly excluded branch");
+  branchDeletion.disabled=false;
+  document.querySelector('[data-sr="rescan"]').click();
+  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="summary"]')?.textContent.includes("收录 5402 篇"))break;await wait();}
+  assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 5402 篇"),"re-enabled regex did not invalidate archive");
+  for(let i=0;i<240;i++){if(!iso.snapshot().busy&&!iso.snapshot().pending)break;await wait();}
+
   const field=document.querySelector('[data-sr="tags"]');field.value="小剧场\n番外";field.dispatchEvent(new Event("input",{bubbles:true}));
   chat[0].mes+="<番外>第二种历史标签</番外>";
+  chat[1799].mes+="<choices><小剧场>手动排除的分支</小剧场></choices>";
+  document.querySelector('[data-sr="excluded-tags"]').value="choices";
+  document.querySelector('[data-sr="apply-excluded"]').click();
   document.querySelector('[data-sr="apply"]').click();
   for(let i=0;i<240;i++){if(document.querySelector('[data-sr="summary"]')?.textContent.includes("收录 3 篇"))break;await wait();}
   assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 3 篇"),"newline tag capture failed");
-  document.querySelector('[data-sr="isolation-apply"]').click();
-  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="feedback"]')?.textContent.includes("隔离未生效"))break;await wait();}
-  assert(document.querySelector('[data-sr="feedback"]').textContent.includes("隔离未生效"),"unsupported isolation failure hidden");
-  assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 3 篇"),"unsupported isolation prevented capture");
+  for(let i=0;i<240;i++){if(iso.snapshot().active&&!iso.snapshot().pending&&!iso.snapshot().busy)break;await wait();}
+  assert(iso.snapshot().active&&!iso.snapshot().pending,"new capture labels did not automatically sync native isolation: "+JSON.stringify(iso.snapshot()));
+  assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 3 篇"),"native refresh prevented capture");
   reader.close();
   document.querySelector("#ft-sidestory-entry button").click();
   assert(document.querySelector('[data-sr="tags"]').value==="小剧场\n番外","saved tag missing after reopen");
+  assert(document.querySelector('[data-sr="excluded-tags"]').value==="choices","manual exclusion missing after reopen");
   reader.close();
-  chat.push({name:"角色",mes:"<小剧场>新的番外</小剧场>",swipe_id:0});
+  chat.push({name:"角色",mes:"<branches><小剧场>不应抓取</小剧场></branches><小剧场>新的番外</小剧场>",swipe_id:0});
   source.emit("generation_started","normal",{},false);
   const row=document.createElement("div");row.className="mes";row.setAttribute("mesid","1800");row.innerHTML='<div class="mes_block"><div class="mes_text">本轮正文</div></div>';document.querySelector("#chat").append(row);
   source.emit("generation_ended");
@@ -104,6 +153,6 @@ try{
   assert(text.querySelector(".test-cqw").textContent==="正文不变","host text changed");
   reader.destroy();
   assert(!document.querySelector("#ft-sidestory-entry")&&!document.querySelector("#ft-sidestory-floor-entry"),"entries leaked");
-  result.dataset.ftResult="PASS";result.textContent="PASS: 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, details + comma/newline tags, immediate save/reopen, dark input & 12px typography, unsupported isolation, generation entry, close and host theme intact";
+  result.dataset.ftResult="PASS";result.textContent="PASS: 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, details + comma/newline tags, immediate save/reopen, dark input & 12px typography, automatically installed real native display/prompt regex, no captured story DOM, active preset branches exclusion, disabled/re-enabled rule, manual parent exclusions, generation entry, close and host theme intact";
 }catch(e){result.dataset.ftResult="FAIL";result.textContent=String(e.stack||e)}
 </script>
