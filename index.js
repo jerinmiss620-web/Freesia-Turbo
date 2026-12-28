@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.90) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.91) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -16,7 +16,7 @@ import { createChatMediaGuard } from "./modules/chat-media-guard.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.90";
+const VERSION = "1.4.91";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -376,7 +376,7 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="彻底拦截聊天正文、同源卡片、宿主页逃逸播放器以及 TavernHelper.playAudio 内的角色卡音乐加载与发声"><input type="checkbox" class="ft-d-cmg-audio"><span>🔇 禁止角色卡音乐加载与发声</span></label>
           <label class="checkbox_label" title="暂停消息、同源内嵌卡片与逃逸浮层里的无限循环 CSS / WAAPI 动画，并冻结持续空转的 requestAnimationFrame 帧循环"><input type="checkbox" class="ft-d-cmg-anim"><span>🧊 冻结无限动画与帧循环</span></label>
           <label class="checkbox_label" title="固化同源内嵌卡片中的 100vh 高度并熔断无休止撑高循环，防止消息气泡无限延申与重排发烫"><input type="checkbox" class="ft-d-cmg-layout"><span>📐 阻止卡片无限撑高</span></label>
-          <label class="checkbox_label" title="去除角色卡、同源卡片及逃逸浮层（含 ShadowDOM）里的 backdrop-filter 毛玻璃模糊合成，显著降低手机端 GPU 功耗"><input type="checkbox" class="ft-d-cmg-effects"><span>🫥 降级卡片毛玻璃与重阴影</span></label>
+          <label class="checkbox_label" title="切聊稳定后分批降级正文内部卡片、同源 iframe 与已识别卡片浮层的高耗特效，不改动主题外壳及全局样式"><input type="checkbox" class="ft-d-cmg-effects"><span>🫥 降级卡片毛玻璃与重阴影</span></label>
           <div class="ft-drawer-status">重卡降负提示：可按需独立开启禁音（含 TavernHelper.playAudio）、冻无限动画（CSS + WAAPI + rAF）、防 100vh 撑高与降级毛玻璃特效，全部支持随时关闭即时还原。</div>
 
           <div class="ft-drawer-group-title">🔧 进阶网络与协同</div>

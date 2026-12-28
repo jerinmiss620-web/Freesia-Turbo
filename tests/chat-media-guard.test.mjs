@@ -102,7 +102,7 @@ function makeAnim(name, iterations, playState, target) {
   };
 }
 
-function makeEnv() {
+function makeEnv(winOverrides = {}) {
   const settings = new Map();
   const settingsStore = {
     get: (k, f) => (settings.has(k) ? settings.get(k) : f),
@@ -137,6 +137,7 @@ function makeEnv() {
     document: doc,
     HTMLAudioElement,
     MutationObserver: null,
+    ...winOverrides,
   };
 
   const guard = createChatMediaGuard({
@@ -1884,5 +1885,120 @@ test("card GPU degradation preserves theme message shells and only reduces card 
   assert.doesNotMatch(css, /#chat \.mes_text[,\{]|html>:/);
   env.guard.setPref("reduceCardEffects", false);
   assert.equal(card.style.getPropertyValue("backdrop-filter"), "blur(15px)");
+  env.guard.destroy();
+});
+
+test("GPU degradation does no computed-style work during native 1800-floor insertion and batches only surviving mounted card content", () => {
+  const jobs = new Map(), observers = [];
+  let nextId = 0;
+  const env = makeEnv({
+    requestAnimationFrame: () => 1,
+    setTimeout: (fn, delay) => { const id = ++nextId; jobs.set(id, {fn, delay}); return id; },
+    clearTimeout: id => jobs.delete(id),
+    MutationObserver: class {
+      constructor(fn) { this.fn = fn; observers.push(this); }
+      observe(target) { this.target = target; }
+      disconnect() { this.target = null; }
+    },
+  });
+  let reads = 0, writes = 0;
+  const readsBeforeWrite = [];
+  const shells = [];
+  env.win.getComputedStyle = (el, pseudo) => {
+    reads++;
+    assert.ok(!shells.includes(el), "theme shells are not read by GPU guard");
+    if (pseudo) return {content:"none", backdropFilter:"none"};
+    return {backdropFilter: el.style?.getPropertyValue?.("backdrop-filter") || "none",
+      boxShadow: el.style?.getPropertyValue?.("box-shadow") || "none", filter:"none"};
+  };
+  function message(i) {
+    const mes = makeElement("div"); mes.className = "mes";
+    const body = makeElement("div"); body.className = "mes_text";
+    const card = makeElement("div"); card.id = "card-" + i;
+    for (const el of [mes, body, card]) el.style = makeCssStyleDecl({backdropFilter:"blur(15px)", boxShadow:"0 0 40px 20px #000"});
+    shells.push(mes, body);
+    const original = card.style.setProperty;
+    card.style.setProperty = (...args) => { writes++; readsBeforeWrite.push(reads); original(...args); };
+    mes.appendChild(body); body.appendChild(card);
+    return {mes, body, card};
+  }
+  const unknown = makeElement("div"); unknown.id = "theme-floating-tools";
+  unknown.style = makeCssStyleDecl({backdropFilter:"blur(8px)"});
+  env.body.appendChild(unknown);
+  env.guard.boot();
+  env.guard.setPref("reduceCardEffects", true);
+  const all = Array.from({length:1800}, (_, i) => message(i));
+  for (const m of all) env.chat.appendChild(m.mes);
+  const chatObserver = observers.find(o => o.target === env.chat);
+  assert.ok(chatObserver);
+  chatObserver.fn([{type:"childList",target:env.chat,addedNodes:all.map(m=>m.mes),removedNodes:[]}]);
+  env.guard.rescan();
+  assert.equal(reads, 0, "zero synchronous computed-style reads before native crop");
+  assert.equal(writes, 0, "zero synchronous writes before native crop");
+  const sheet = env.head.children.find(x=>x.id==="ft-chat-media-guard-style");
+  assert.ok(sheet);
+  assert.doesNotMatch(sheet.textContent, /#chat|\.mes_text|:not\(|\]\s+\*/);
+  // Simulate the host/virtualizer immediately trimming the initial bulk insert.
+  for (const m of all.slice(0,-8)) m.mes.remove();
+  chatObserver.fn([{type:"childList",target:env.chat,addedNodes:[],removedNodes:all.slice(0,-8).map(m=>m.mes)}]);
+  assert.equal(reads, 0);
+  assert.equal(writes, 0);
+  assert.ok([...jobs.values()].some(j=>j.delay>=200), "wait until the insertion quiet period");
+  const last = all.at(-1);
+  for (let i=0;i<40;i++) {
+    const extra=makeElement("div"); extra.style=makeCssStyleDecl({backdropFilter:"blur(6px)"});
+    last.body.appendChild(extra);
+  }
+  for (let i=0;jobs.size && i<100;i++) {
+    const [id,job]=jobs.entries().next().value; jobs.delete(id);
+    const before=reads; job.fn();
+    assert.ok(reads-before <= 72, "no more than 24 node reads (normal plus two pseudos) per task");
+  }
+  assert.equal(jobs.size, 0, "no resident periodic scan");
+  assert.ok(reads>0 && reads<200, "only mounted card nodes are evaluated");
+  for (const m of all.slice(0,-8)) assert.equal(m.card.style.getPropertyValue("backdrop-filter"),"blur(15px)");
+  for (const m of all.slice(-8)) {
+    assert.equal(m.card.style.getPropertyValue("backdrop-filter"),"none");
+    assert.equal(m.card.style.getPropertyValue("box-shadow"),"none");
+    assert.equal(m.body.style.getPropertyValue("backdrop-filter"),"blur(15px)");
+    assert.equal(m.mes.style.getPropertyValue("box-shadow"),"0 0 40px 20px #000");
+  }
+  assert.equal(unknown.style.getPropertyValue("backdrop-filter"),"blur(8px)");
+  assert.ok(readsBeforeWrite.length > 0);
+  const before = reads;
+  // Turbo's own style writes are delivered after this task; they cannot start another computed sweep.
+  chatObserver.fn(all.slice(-8).map(m=>({type:"attributes",attributeName:"style",target:m.card})));
+  assert.equal(jobs.size, 0);
+  assert.equal(reads, before);
+  env.guard.setPref("reduceCardEffects", false);
+  assert.equal(jobs.size, 0);
+  assert.equal(env.head.children.length, 0);
+  for (const m of all.slice(-8)) assert.equal(m.card.style.getPropertyValue("backdrop-filter"),"blur(15px)");
+  env.guard.destroy();
+});
+
+test("GPU downgrade applies all computed reads before card writes in each batch, and marks only actual backdrop pseudos", () => {
+  const env=makeEnv();
+  const body=makeElement("div"); body.className="mes_text"; env.chat.appendChild(body);
+  const a=makeElement("div"), b=makeElement("div"); body.appendChild(a); body.appendChild(b);
+  const log=[];
+  for (const el of [a,b]) {
+    el.style=makeCssStyleDecl({backdropFilter:"blur(8px)"});
+    const original=el.style.setProperty;
+    el.style.setProperty=(...args)=>{log.push("write"); original(...args);};
+  }
+  env.win.getComputedStyle=(el,pseudo)=>{
+    log.push("read");
+    if (pseudo) return {content:el===a && pseudo==="::before"?'"card"':"none",backdropFilter:"blur(4px)"};
+    return {backdropFilter:el.style.getPropertyValue("backdrop-filter"),boxShadow:"none",filter:"none"};
+  };
+  env.guard.boot(); env.guard.setPref("reduceCardEffects",true);
+  assert.equal(log.lastIndexOf("read") < log.indexOf("write"),true);
+  assert.equal(a.getAttribute("data-ft-cmg-blur-before"),"1");
+  assert.equal(a.hasAttribute("data-ft-cmg-blur-after"),false);
+  assert.equal(b.hasAttribute("data-ft-cmg-blur-before"),false);
+  env.guard.setPref("reduceCardEffects",false);
+  assert.equal(a.hasAttribute("data-ft-cmg-blur-before"),false);
+  assert.equal(a.style.getPropertyValue("backdrop-filter"),"blur(8px)");
   env.guard.destroy();
 });

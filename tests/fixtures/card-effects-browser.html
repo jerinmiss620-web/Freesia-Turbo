@@ -1,0 +1,69 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body { margin:0; background:linear-gradient(90deg,#9bb7ce,#eee8da); }
+#chat { width:640px; height:500px; overflow:auto; container-type:inline-size; container-name:messages; }
+.mes { margin:1cqw; padding:1cqw; backdrop-filter:blur(2px); box-shadow:0 0 12px #495563; }
+.mesAvatarWrapper { backdrop-filter:blur(3px); }
+.mes_block { backdrop-filter:blur(4px); }
+.mes_text { padding:2cqw; backdrop-filter:blur(5px); box-shadow:0 0 16px #6a8; }
+.card { padding:1cqw; background:#ffffff77; backdrop-filter:blur(15px); box-shadow:0 0 40px 20px #000; }
+.card::before { content:"Card"; backdrop-filter:blur(6px); }
+#theme-floating-tools { position:fixed; right:0; backdrop-filter:blur(7px); }
+</style></head><body><main id="chat"></main><aside id="theme-floating-tools">Theme UI</aside><div id="result" data-ft-result="PENDING"></div>
+<script type="module">
+import {createChatMediaGuard} from "/modules/chat-media-guard.js";
+const result=document.getElementById("result"), chat=document.getElementById("chat");
+const check=(cond,message)=>{if(!cond)throw new Error(message);};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let guard;
+const native=window.getComputedStyle.bind(window);
+let reads=0;
+window.getComputedStyle=(...args)=>{reads++;return native(...args);};
+try {
+  const settings=new Map();
+  guard=createChatMediaGuard({win:window,settingsStore:{get:(k,d)=>settings.has(k)?settings.get(k):d,set:(k,v)=>settings.set(k,v)}});
+  guard.boot(); guard.setPref("reduceCardEffects",true);
+  const fragment=document.createDocumentFragment();
+  for(let i=0;i<1800;i++){
+    const mes=document.createElement("section");mes.className="mes";
+    mes.innerHTML='<div class="mesAvatarWrapper">Avatar</div><div class="mes_block"><div class="mes_text"><div class="card">Content</div></div></div>';
+    fragment.appendChild(mes);
+  }
+  const start=performance.now();
+  chat.append(fragment);
+  const height=chat.scrollHeight; // native layout before virtualizer crops
+  const insertMs=performance.now()-start;
+  check(height>chat.clientHeight,"fixture did not populate full native layout");
+  guard.rescan();
+  check(reads===0,"synchronous effect reads on native insertion: "+reads);
+  check(!chat.querySelector(".card[style]"),"card writes during native insert");
+  for(let i=0;i<1792;i++)chat.firstElementChild.remove();
+  await Promise.resolve(); // deliver native MutationObserver records
+  check(reads===0,"effect reads inside observer microtask");
+  check(!document.getElementById("ft-chat-media-guard-style").textContent.includes("#chat"),"broad host selector remains");
+  // Browser tasks run independently of insertion; wait for queued 24-node batches.
+  await sleep(1400);
+  const last=chat.lastElementChild;
+  const card=last.querySelector(".card"), text=last.querySelector(".mes_text");
+  check(native(card).backdropFilter==="none","card blur not reduced: "+native(card).backdropFilter);
+  check(native(card).boxShadow==="none","card shadow not reduced");
+  check(native(card,"::before").backdropFilter==="none","card pseudo not degraded");
+  check(native(text).backdropFilter==="blur(5px)","theme text shell blur changed");
+  check(native(last).backdropFilter==="blur(2px)","theme message blur changed");
+  check(native(last.querySelector(".mesAvatarWrapper")).backdropFilter==="blur(3px)","theme avatar blur changed");
+  check(native(chat).containerType==="inline-size" && native(chat).containerName==="messages","theme container query changed");
+  check(native(document.getElementById("theme-floating-tools")).backdropFilter==="blur(7px)","unidentified UI overlay modified");
+  const stableReads=reads;
+  await sleep(300);
+  check(reads===stableReads,"effect work continued during idle");
+  guard.setPref("reduceCardEffects",false);
+  check(native(card).backdropFilter==="blur(15px)","original card blur not restored");
+  check(native(card,"::before").backdropFilter==="blur(6px)","original card pseudo not restored");
+  check(!document.getElementById("ft-chat-media-guard-style"),"guard stylesheet retained");
+  result.dataset.ftResult="PASS";
+  result.textContent="PASS: native insert/crop, zero synchronous reads, real glass + pseudo + heavy shadow downgrade, theme and cqw retained, idle cleanup; fixture layout "+Math.round(insertMs)+"ms, effect reads "+reads;
+} catch(err) {
+  result.dataset.ftResult="FAIL";
+  result.textContent=String(err?.stack||err);
+} finally { guard?.destroy(); window.getComputedStyle=native; }
+</script></body></html>
