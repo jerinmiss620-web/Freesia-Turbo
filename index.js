@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.99) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.5.0) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -14,11 +14,12 @@ import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 import { createChatMediaGuard } from "./modules/chat-media-guard.js";
 import { createSideStoryIsolation, STORY_INTERCEPTOR } from "./modules/sidestory-isolation.js";
 import { createSideStoryReader } from "./modules/sidestory-reader.js";
+import { createOrbDock } from "./modules/orb-dock.js";
 
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.99";
+const VERSION = "1.5.0";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -92,6 +93,7 @@ let hiddenFloors = null;
 let chatMediaGuard = null;
 let sideStory = null;
 let sideStoryReader = null;
+let orbDock = null;
 let storyInterceptor = null;
 
 // 当前扩展实例的入口生命周期。destroy 后，任何排队中的 UI 初始化任务都必须失效。
@@ -707,6 +709,7 @@ function destroyInstance() {
       console.warn("[Freesia Turbo] 子系统清理异常：", error);
     }
   };
+  cleanup(() => orbDock?.destroy());
   cleanup(() => sideStoryReader?.destroy());
   cleanup(() => sideStory?.destroy());
   cleanup(() => { if(window[STORY_INTERCEPTOR] === storyInterceptor) delete window[STORY_INTERCEPTOR]; });
@@ -753,6 +756,7 @@ async function main() {
       if(countChanged) syncBoostSummary();
     },
   });
+  orbDock = createOrbDock({win:window,settingsStore,context:getSTContext,onChange:()=>suite?.refreshOrbDockControl()});
   storyInterceptor = (chat) => sideStory?.promptInterceptor(chat);
   window[STORY_INTERCEPTOR] = storyInterceptor;
   chatMediaGuard = createChatMediaGuard({ win: window, context: getSTContext, settingsStore });
@@ -777,6 +781,9 @@ async function main() {
     openSideStory: () => { if(!sideStory?.snapshot().requested)return false;suite?.closePanel();return sideStoryReader?.open({tab:"settings"}); },
     sideStoryState: () => sideStoryReader?.getControlState(),
     setSideStoryEnabled: value => sideStoryReader?.setEnabled(value),
+    orbDockState:()=>orbDock?.snapshot(),
+    setOrbDockEnabled:value=>orbDock?.setEnabled(value),
+    openOrbDock:()=>{if(!orbDock?.snapshot().enabled)return false;suite?.closePanel();return orbDock.open();},
     regexShield,
     uiBoost,
     editorPerf,
@@ -799,6 +806,7 @@ async function main() {
   suite.boot();
   fakeStream.boot();
   hiddenFloors.boot();
+  orbDock.boot();
   const storyBoot = Promise.resolve(regexShield.boot()).then(() => sideStory?.boot()).catch(() => {});
 
   const ctx = getSTContext();
@@ -811,6 +819,7 @@ async function main() {
       settingsStore.syncPendingToExtensionSettings();
       fakeStream?.boot();
       hiddenFloors?.boot();
+      orbDock?.boot();
       void storyBoot.then(() => sideStory?.boot());
       chatMediaGuard?.boot();
       suite?.restoreRegexLite();
@@ -825,6 +834,7 @@ async function main() {
   if (document.readyState === "loading") {
     domReadyHandler = () => {
       domReadyHandler = null;
+      orbDock?.boot();
       mountUiWithRetry();
     };
     document.addEventListener("DOMContentLoaded", domReadyHandler, { once: true });
@@ -836,6 +846,7 @@ async function main() {
     version: VERSION,
     fakeStream,
     sideStory: { snapshot: () => sideStory?.snapshot(), open: () => sideStoryReader?.open() },
+    orbDock: {snapshot:()=>orbDock?.snapshot(),open:()=>orbDock?.open()},
     open: () => instanceDestroyed ? false : suite?.openPanel(),
     close: () => instanceDestroyed ? false : suite?.closePanel(),
     toggle: () => instanceDestroyed ? false : suite?.togglePanel(),

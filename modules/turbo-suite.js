@@ -1,4 +1,5 @@
 import { sideStoryCardMarkup, syncSideStoryCard, bindSideStoryCard } from "./sidestory-reader.js";
+import { orbDockCardMarkup, syncOrbDockCard, bindOrbDockCard } from "./orb-dock.js";
 // Freesia Turbo · modules/turbo-suite.js (v1.4.91)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
@@ -272,7 +273,7 @@ export function listenerIndexForScan(build) {
   return () => (index ??= build());
 }
 
-export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryState, setSideStoryEnabled, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryState, setSideStoryEnabled, orbDockState, setOrbDockEnabled, openOrbDock, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -296,7 +297,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.99";
+  const VERSION = "1.5.0";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -15371,6 +15372,7 @@ button.lt-btn.danger {
       return;
     }
     if (state.activeTab === "tools") {
+      syncOrbDockCard(root,orbDockState?.());
       renderBudget.refresh();
       renderScriptButlerUi();
       updateExtCleanerUi();
@@ -17166,7 +17168,7 @@ button.lt-btn.danger {
           <!-- ═══ 标签页 3：整理显示（与直接 DOM/切聊提速无关的收纳、清理与轻量显示项） ═══ -->
           <div class="lt-tab-pane" data-pane="tools">
             <div class="lt-info-tip">
-              这里收纳与「直接提速」无关的脚本/版本整理、旧残留清理，以及按个人习惯开启的轻量显示项。
+              整理脚本和旧残留，按个人习惯收纳闲置悬浮球与轻量显示；实际提速视使用场景而定。
             </div>
 
             <div class="lt-box lt-butler-box">
@@ -17213,7 +17215,8 @@ button.lt-btn.danger {
               <div class="lt-extclean-list" style="display:none;"></div>
             </div>` : ""}
 
-            <span class="lt-section-label">💬 轻量显示整理（无直接 DOM 提速，按习惯自选）</span>
+            <span class="lt-section-label">💬 轻量显示整理（按习惯自选）</span>
+            ${orbDockState ? orbDockCardMarkup(orbDockState()) : ""}
             ${mobileFoldMarkup}
             ${renderBudget.markupFor(["quietWrites", "sleepHistory"])}
           </div>
@@ -18403,6 +18406,7 @@ button.lt-btn.danger {
     });
 
     bindSideStoryCard(root,{getState:sideStoryState,setEnabled:setSideStoryEnabled,open:openSideStory});
+    bindOrbDockCard(root,{snapshot:orbDockState,setEnabled:setOrbDockEnabled,open:openOrbDock});
 
     root.querySelector(".lt-clear")?.addEventListener("click", () => {
       state.records.length = 0;
@@ -18745,6 +18749,7 @@ button.lt-btn.danger {
     bindProfile: mobileGuard.bindProfile,
     refreshProfile: mobileGuard.refreshProfile,
     refreshExperiments() { mobileGuard.render(); updateTabBadges(); },
+    refreshOrbDockControl(){syncOrbDockCard(DOC.getElementById(PANEL_ID)?.__tiRoot,orbDockState?.());},
     refreshSideStoryControl(countChanged=false) {
       syncSideStoryCard(DOC.getElementById(PANEL_ID)?.__tiRoot,sideStoryState?.());
       if(countChanged){updateTabBadges();updateMinPill();}

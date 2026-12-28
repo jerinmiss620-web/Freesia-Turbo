@@ -1,0 +1,89 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Orb dock regression</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+:root{--mainFontSize:15px;--SmartThemeBodyColor:#ddd;--SmartThemeBlurTintColor:#252525;--SmartThemeBorderColor:#666;--SmartThemeQuoteColor:#dda0af}
+@keyframes float-test{from{transform:translateX(0)}to{transform:translateX(2px)}}
+.sim-orb{position:fixed;z-index:90;left:10px;top:80px;width:44px;height:44px;display:inline-flex;align-items:center;justify-content:center;background:rgba(220,180,180,.5);backdrop-filter:blur(16px);box-shadow:0 0 30px #0009;animation:float-test .5s infinite alternate;will-change:transform;border-radius:50%}
+#chat{height:300px;overflow:auto}
+</style>
+<div id="top-bar"><button class="sim-orb" id="native-top">Native</button></div>
+<div id="chat"></div><div id="card"></div><div id="result" data-ft-result="WAIT">WAIT</div>
+<script type="module">
+import {createOrbDock,orbDockCardMarkup,syncOrbDockCard,bindOrbDockCard} from "/modules/orb-dock.js";
+const result=document.getElementById("result"),assert=(ok,msg)=>{if(!ok)throw Error(msg)},wait=(ms=40)=>new Promise(r=>setTimeout(r,ms));
+try{
+  const chat=document.getElementById("chat"),frag=document.createDocumentFragment();
+  for(let i=0;i<1800;i++){const m=document.createElement("div");m.className="mes";m.textContent="聊天楼层 "+i;frag.append(m);}
+  const chatOrb=document.createElement("button");chatOrb.className="sim-orb";chatOrb.id="in-chat";frag.append(chatOrb);chat.append(frag);
+  const frame=document.createElement("iframe");frame.srcdoc='<button style="position:fixed">聊天卡片</button>';chat.append(frame);
+  const newOrb=(id,important=false)=>{
+    const b=document.createElement("button");b.id=id;b.className="sim-orb";b.title="测试球 "+id;b.textContent="●";
+    if(important)b.style.setProperty("display","inline-flex","important");document.body.append(b);return b;
+  };
+  const orbs=Array.from({length:24},(_,i)=>newOrb("test-orb-"+i,i===0));
+  let clicks=0;orbs[0].addEventListener("click",()=>clicks++);
+  const nativeMO=window.MutationObserver,active=new Set();let maxActive=0;
+  window.MutationObserver=class extends nativeMO{
+    observe(node,opts){assert(!opts.subtree,"subtree observer installed");assert(node!==chat&&!chat.contains(node),"chat was observed");active.add(this);maxActive=Math.max(maxActive,active.size);return super.observe(node,opts);}
+    disconnect(){active.delete(this);return super.disconnect();}
+  };
+  const origQuery=document.querySelectorAll.bind(document);let unsafeScan=0;
+  document.querySelectorAll=sel=>{if(!/^#[-\w]+$/.test(sel)){unsafeScan++;}return origQuery(sel);};
+  const pref=new Map(),store={get:(k,d)=>pref.has(k)?pref.get(k):d,set:(k,v)=>pref.set(k,v)};
+  const listeners=new Set(),ctx={event_types:{APP_READY:"ready"},eventSource:{on(_e,fn){listeners.add(fn);return()=>listeners.delete(fn);}}};
+  const card=document.getElementById("card");card.innerHTML=orbDockCardMarkup();
+  const dock=createOrbDock({win:window,settingsStore:store,context:()=>ctx,onChange:s=>syncOrbDockCard(card,s)});
+  bindOrbDockCard(card,{snapshot:dock.snapshot,setEnabled:dock.setEnabled,open:dock.open});
+  dock.boot();assert(!dock.snapshot().enabled&&!document.getElementById("ft-orb-dock")&&active.size===0&&listeners.size===0,"default-off allocated UI or listeners");
+  assert(card.querySelector(".lt-orbdock-open").disabled,"disabled settings still open");
+  const animCount=()=>orbs.filter(o=>o.getAnimations().length>0).length;
+  assert(animCount()===24,"synthetic animation fixture not running");
+  card.querySelector(".lt-orbdock-chk").click();
+  assert(dock.snapshot().enabled&&active.size===0&&document.getElementById("ft-orb-dock"),"enabled empty dock installed unnecessary observer");
+  assert(!dock.capture(document.getElementById("native-top"))&&!dock.capture(chatOrb),"protected native or chat button captured");
+  card.querySelector(".lt-orbdock-open").click();
+  assert(document.querySelector(".ft-od-panel")&&document.querySelector(".ft-od-pick"),"management open failed");
+  document.querySelector(".ft-od-pick").click();
+  orbs[0].dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,pointerType:"mouse",button:0,pointerId:1}));
+  orbs[0].click();assert(clicks===0,"picker selection clicked original orb");
+  const confirm=[...document.querySelector(".ft-od-panel").querySelectorAll("button")].find(b=>b.textContent==="确认收纳");
+  assert(confirm&&getComputedStyle(orbs[0]).display!=="none","picker hid before confirmation");
+  confirm.click();assert(dock.snapshot().parked===1,"confirmation failed");
+  for(const orb of orbs.slice(1))assert(dock.capture(orb),"manual capture failed "+orb.id);
+  for(let i=0;i<10&&animCount();i++)await wait();
+  assert(dock.snapshot().parked===24&&orbs.every(o=>o.isConnected&&getComputedStyle(o).display==="none"&&o.getClientRects().length===0),"not all heavy orbs actually left the render tree");
+  assert(animCount()===0,"hidden CSS animations still running");
+  assert(active.size===1&&maxActive===1&&unsafeScan===0,"not a single narrow observer / unexpected broad selector");
+  assert(document.getElementById("ft-orb-dock").querySelector(".ft-od-count").textContent==="24","handle count incorrect");
+  orbs[3].setAttribute("data-unread","true");await wait();
+  assert(!document.querySelector(".ft-od-dot").hidden,"explicit unread marker not reflected");
+  dock.close();assert(!document.querySelector(".ft-od-panel"),"closed dock retained panel DOM");
+  dock.open();const panel=document.querySelector(".ft-od-panel"),panelRect=panel.getBoundingClientRect();
+  assert(panelRect.left>=0&&panelRect.right<=innerWidth+1&&panelRect.top>=0&&panelRect.bottom<=innerHeight+3,"dock panel outside viewport");
+  assert(getComputedStyle(panel).backdropFilter==="none"&&getComputedStyle(panel).boxShadow==="none","dock adds glass/shadow");
+  assert(panel.querySelectorAll(".ft-od-row").length===24,"management list lost items");
+  const firstRow=panel.querySelector(".ft-od-row");
+  firstRow.querySelector(".ft-od-grip").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}));
+  assert(pref.get("orbDockItems")[1].ref.id==="test-orb-0","ordering not persisted");
+  const take=[...panel.querySelectorAll(".ft-od-row")].find(r=>r.textContent.includes("测试球 test-orb-0")).querySelector('button[aria-label="取出"]');
+  take.click();assert(!document.querySelector(".ft-od-panel")&&getComputedStyle(orbs[0]).display==="inline-flex"&&orbs[0].style.getPropertyPriority("display")==="important","take did not restore exact inline display or close panel");
+  orbs[0].click();assert(clicks===1,"original orb action lost");
+  dock.recallAll();assert(getComputedStyle(orbs[0]).display==="none","recall did not rehide");
+  dock.releaseAll();assert(orbs.every(o=>getComputedStyle(o).display!=="none"),"release all failed");dock.recallAll();
+  orbs[5].remove();orbs[5]=newOrb("test-orb-5");await wait(240);
+  assert(getComputedStyle(orbs[5]).display==="none","registered replacement did not reattach");
+  // An external script continuously rewriting inline-important display must
+  // not create a never-ending display fight.
+  for(let i=0;i<6;i++){orbs[0].style.setProperty("display","inline-flex","important");await wait(15);}
+  assert(dock.snapshot().suspended===1&&getComputedStyle(orbs[0]).display!=="none"&&dock.snapshot().parked===23,"repeated display conflict did not fail open");
+  const stored=pref.get("orbDockItems");assert(stored.length===24,"saved exact identities lost");
+  card.querySelector(".lt-orbdock-chk").click();
+  assert(!dock.snapshot().enabled&&active.size===0&&listeners.size===0&&!document.getElementById("ft-orb-dock")&&!document.getElementById("ft-orb-dock-hide"),"off retained observers or UI");
+  assert(orbs.every(o=>getComputedStyle(o).display!=="none"&&!o.hasAttribute("data-ft-orb-parked"))&&orbs[0].style.getPropertyPriority("display")==="important","off did not restore original styles");
+  card.querySelector(".lt-orbdock-chk").click();
+  assert(dock.snapshot().parked===24,"persistent opt-in failed to reapply saved targets");
+  dock.destroy();assert(active.size===0&&listeners.size===0&&!document.getElementById("ft-orb-dock")&&orbs.every(o=>getComputedStyle(o).display!=="none"),"destroy leaked shared observer, UI or hidden orbs");
+  assert(chat.children.length===1802&&chatOrb.getAttribute("data-ft-orb-parked")===null,"chat DOM modified");
+  result.dataset.ftResult="PASS";result.textContent="PASS: 24 heavy synthetic orbs, 24→0 running CSS animations and 24→0 rendered orb boxes while parked; original DOM remains; single scoped observer; no broad selectors/chat scans, manual confirmation, exact restoration, sorting, unread badge, recreation, conflict fail-open, teardown";
+}catch(e){result.dataset.ftResult="FAIL";result.textContent=e.stack||String(e);}
+</script>
