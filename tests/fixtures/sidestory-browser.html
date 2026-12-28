@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>Side story reader regression</title>
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Side story reader regression</title>
 <link rel="stylesheet" href="/style.css">
 <style>:root{font-size:15px;--mainFontSize:15px;--mainFontFamily:Arial,sans-serif;--SmartThemeBodyColor:rgb(31,41,51);--SmartThemeBlurTintColor:rgb(244,246,248);--SmartThemeBorderColor:rgb(102,102,102);--SmartThemeQuoteColor:rgb(70,90,150)}#chat .mes_text {backdrop-filter:blur(8px); background:rgba(255,255,255,.3);container-type:inline-size}#chat .test-cqw{width:30cqw} .menu_button{width:42px;max-width:42px;align-self:flex-start;word-break:break-all;white-space:normal}</style>
 <div id="extensions_settings2"><div id="freesia_turbo_drawer"><div class="inline-drawer-header">加速侠</div><div class="ft-drawer-body"></div></div></div><div id="chat"><div class="mes" mesid="1799"><div class="mes_block"><div class="mes_text"><div class="test-cqw">正文不变</div></div></div></div></div>
@@ -19,9 +19,12 @@ try{
   assert(parsed.querySelector('meta[http-equiv="Content-Security-Policy"]'),"CSP missing");
   const md=new DOMParser().parseFromString(makeStoryDocument(document,"第一段\n\n第二段\n第三行"),"text/html");
   assert(md.body.querySelectorAll("p").length===2&&md.body.querySelector("br"),"Markdown paragraphs lost");
+  const opening=new DOMParser().parseFromString(makeStoryDocument(document,'<header style="padding:30px"><h2>重复标题</h2></header>\n\n<br><p><br></p><div class="opening" style="margin-top:40px;padding:8px"><p>第一段</p><p>第二段</p></div>',{displayTitle:"重复标题"}),"text/html");
+  assert(!opening.body.querySelector("header,h2,br")&&opening.body.firstElementChild.className==="opening","removed title left an empty wrapper or blank opening");
+  assert(parseFloat(opening.body.firstElementChild.style.marginBlockStart)===0&&opening.body.firstElementChild.style.padding==="8px"&&opening.body.querySelectorAll(".opening p").length===2,"opening trim damaged the actual card or paragraphs");
   const chat=Array.from({length:1800},(_,i)=>({name:"角色",swipe_id:0,mes:`正文${i}<sidestory><details><summary>番外一</summary><p>正文${i}一</p></details><details><summary>番外二</summary>正文二</details><details><summary>番外三</summary>正文三</details></sidestory>`}));
   chat[1799].mes=chat[1799].mes.replace("番外一","番外一 · 假如谢灼的搜索引擎记录曝光的非常长的目录标题");
-  chat[1799].mes=chat[1799].mes.replace("<p>正文1799一</p>",'<p class="story-fixed" style="font-size:18px">正文1799一</p><div class="story-css">样式字号</div><p class="story-tiny" style="font-size:10px">小字</p><style>.story-css{font-size:20px}</style><details><summary>内层独立标题</summary>内层正文</details><div style="min-height:1000px">长文</div>');
+  chat[1799].mes=chat[1799].mes.replace("<p>正文1799一</p>",'\n\n<br><p><br></p><div class="story-opening" style="margin-top:42px;padding:8px"><p class="story-fixed" style="font-size:18px">正文1799一</p></div><div class="story-css">样式字号</div><p class="story-tiny" style="font-size:10px">小字</p><style>.story-css{font-size:20px}</style><details><summary>内层独立标题</summary>内层正文</details><div style="min-height:1000px">长文</div>');
   chat[1799].mes+="<branches><details><summary>分支选项</summary>不应收录</details></branches>";
   const branchDeletion={id:"preset-delete-branches",findRegex:String.raw`/\s*<branches>[\s\S]*?</branches>\s*/g`,replaceString:"",placement:[2],promptOnly:true,disabled:false,minDepth:null,maxDepth:null,substituteRegex:0};
   const listeners=new Map(), source={on(e,f){if(!listeners.has(e))listeners.set(e,new Set());listeners.get(e).add(f);return()=>listeners.get(e).delete(f);},emit(e,...args){for(const f of listeners.get(e)||[])f(...args);}};
@@ -79,6 +82,16 @@ try{
   const font=selector=>parseFloat(storyWin.getComputedStyle(storyDoc.querySelector(selector)).fontSize);
   assert(storyDoc.querySelector(".story-fixed")&&almost(font("body"),15)&&almost(font(".story-fixed"),18)&&almost(font(".story-css"),20)&&almost(font(".story-tiny"),12),"story base/inline/stylesheet font scaling wrong");
   assert(!storyDoc.body.textContent.includes(document.querySelector('[data-sr="title"]').textContent)&&storyDoc.querySelector("details summary")?.textContent==="内层独立标题","duplicate header retained or nested title lost");
+  const openingCard=storyDoc.querySelector(".story-opening");
+  assert(openingCard.getBoundingClientRect().top<=6&&parseFloat(storyWin.getComputedStyle(openingCard).paddingTop)===8,"opening still has a blank slot or card padding was lost: "+openingCard.getBoundingClientRect().top);
+  const headerTitle=document.querySelector('[data-sr="title"]'),mobileTitle=document.querySelector('[data-sr="mobile-title"]'),brand=document.querySelector(".ft-sr-mobile-brand"),stage=document.querySelector(".ft-sr-stage");
+  const mobile=matchMedia("(max-width:600px)").matches;
+  assert(mobileTitle.textContent===headerTitle.textContent,"mobile title content is stale");
+  if(mobile){
+    assert(getComputedStyle(headerTitle).display==="none"&&getComputedStyle(brand).display!=="none"&&mobileTitle.getClientRects().length>0&&getComputedStyle(mobileTitle).whiteSpace==="normal","mobile title did not move out of toolbar or wrap");
+    assert(mobileTitle.getBoundingClientRect().bottom<=stage.getBoundingClientRect().top+1,"mobile title is not above story");
+  }else assert(getComputedStyle(headerTitle).display!=="none"&&getComputedStyle(mobileTitle).display==="none"&&mobileTitle.getBoundingClientRect().height===0,"desktop retained duplicate title slot");
+
   assert(storyDoc.querySelector('meta[http-equiv="Content-Security-Policy"]').content.includes("script-src 'none'"),"scripts not prohibited");
   storyDoc.scrollingElement.scrollTop=120;
   assert(storyDoc.scrollingElement.scrollTop>0,"story fixture did not scroll: "+storyDoc.scrollingElement.scrollHeight+"/"+storyDoc.scrollingElement.clientHeight);
@@ -119,6 +132,12 @@ try{
   assert(list.firstElementChild.getBoundingClientRect().width>=list.clientWidth-2&&rowButton.getBoundingClientRect().width>=list.clientWidth-40&&rowButton.getBoundingClientRect().height<=60,"native menu button width shrank directory to vertical text");
   assert(rowButton.title.includes(nameEl.textContent)&&nameEl.scrollWidth>nameEl.clientWidth,"long title did not preserve full tooltip/ellipsis");
   const search=document.querySelector('[data-sr="search"]');
+  const dirHead=document.querySelector(".ft-sr-directory-head"), allButton=document.querySelector('[data-sr="all-stories"]'), favButton=document.querySelector('[data-sr="favorites-only"]'), dirTitle=dirHead.querySelector("strong"), dirClose=document.querySelector('[data-sr="dir-close"]');
+  const center=n=>(n.getBoundingClientRect().top+n.getBoundingClientRect().bottom)/2;
+  assert(Math.abs(center(allButton)-center(dirTitle))<2&&Math.abs(center(favButton)-center(dirTitle))<2&&Math.abs(center(dirClose)-center(dirTitle))<2,"directory filters not on the heading row");
+  assert(allButton.getBoundingClientRect().left>=dirTitle.getBoundingClientRect().right-1&&favButton.getBoundingClientRect().right<=dirClose.getBoundingClientRect().left&&search.getBoundingClientRect().top>=dirHead.getBoundingClientRect().bottom,"directory heading filters overlap or consume an extra row");
+  assert(allButton.scrollWidth<=allButton.clientWidth+1&&favButton.scrollWidth<=favButton.clientWidth+1,"directory filter labels clipped");
+
   assert(search.getBoundingClientRect().width>=list.clientWidth-2,"directory search shrank");
   document.querySelector('[data-sr="page-next"]').click();
   assert(document.querySelector('[data-sr="list"]').children.length===40,"next page not bounded");
@@ -238,6 +257,6 @@ try{
   assert(text.querySelector(".test-cqw").textContent==="正文不变","host text changed");
   reader.destroy();
   assert(!document.querySelector("#ft-sidestory-entry")&&!document.querySelector("#ft-sidestory-floor-entry"),"entries leaked");
-  result.dataset.ftResult="PASS";result.textContent="PASS: two synchronized switches, 44px gradient book orb, explicit opt-in/off, exclusive entry modes, favorites & scrollbar, 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, details + comma/newline tags, immediate save/reopen, dark input & 12px typography, automatically installed real native display/prompt regex, no captured story DOM, active preset branches exclusion, disabled/re-enabled rule, manual parent exclusions, generation entry, close and host theme intact";
+  result.dataset.ftResult="PASS";result.textContent="PASS: compact opening, responsive single visible story title, directory filters on one row, two synchronized switches, 44px gradient book orb, explicit opt-in/off, exclusive entry modes, favorites & scrollbar, 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, details + comma/newline tags, immediate save/reopen, dark input & 12px typography, automatically installed real native display/prompt regex, no captured story DOM, active preset branches exclusion, disabled/re-enabled rule, manual parent exclusions, generation entry, close and host theme intact";
 }catch(e){result.dataset.ftResult="FAIL";result.textContent=String(e.stack||e)}
 </script>

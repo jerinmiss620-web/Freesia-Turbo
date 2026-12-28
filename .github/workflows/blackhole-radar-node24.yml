@@ -51,5 +51,8 @@ jobs:
       - name: Verify side-story reader in real Chromium
         run: CHROME_BIN="$(command -v google-chrome)" node tests/sidestory-browser.mjs
 
+      - name: Verify side-story reader at a 390px mobile viewport
+        run: CHROME_MOBILE=1 CHROME_BIN="$(command -v google-chrome)" node tests/sidestory-browser.mjs
+
       - name: Run repository regression tests
         run: node --test tests/*.test.mjs

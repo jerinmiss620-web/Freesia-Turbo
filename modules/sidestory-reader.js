@@ -131,9 +131,14 @@ function removeDuplicateStoryTitle(doc,fragment,title){
   if(summary&&matches(summary)){
     summary.remove();
     const kids=meaningful(outer),inner=kids.length===1&&kids[0].tagName==="DIV"?kids[0]:null;
-    if(inner&&(inner.style.maxHeight||/^(?:auto|scroll)$/.test(inner.style.overflowY))){
-      for(const key of ["max-height","overflow-y","padding-right","margin-top"])inner.style.removeProperty(key);
-      if(/^(?:auto|scroll)$/.test(inner.style.overflow))inner.style.removeProperty("overflow");
+    if(inner){
+      // The outer summary is gone; its sibling's initial margin no longer
+      // separates anything. Keep the card's own padding and inner styling.
+      inner.style.removeProperty("margin-top");inner.style.removeProperty("margin-block-start");
+      if(inner.style.maxHeight||/^(?:auto|scroll)$/.test(inner.style.overflowY)){
+        for(const key of ["max-height","overflow-y","padding-right"])inner.style.removeProperty(key);
+        if(/^(?:auto|scroll)$/.test(inner.style.overflow))inner.style.removeProperty("overflow");
+      }
     }
     // Retain meaningful wrapper styling while eliminating the collapse control.
     if(outer.hasAttribute("class")||outer.hasAttribute("style")||outer.hasAttribute("id")){
@@ -148,7 +153,42 @@ function removeDuplicateStoryTitle(doc,fragment,title){
   while(candidate?.nodeType===1&&["DIV","SECTION","ARTICLE","HEADER"].includes(candidate.tagName)){
     const next=meaningful(candidate)[0];if(!next||next.nodeType!==1)break;candidate=next;
   }
-  if(candidate?.nodeType===1&&/^(?:SUMMARY|H[1-6])$/.test(candidate.tagName)&&matches(candidate))candidate.remove();
+  if(candidate?.nodeType===1&&/^(?:SUMMARY|H[1-6])$/.test(candidate.tagName)&&matches(candidate)){
+    let parent=candidate.parentNode;candidate.remove();
+    // A removed title may have been inside its own padded header wrapper.
+    // Walk only its now-empty ancestors; keep any embedded style declarations.
+    while(parent&&parent!==fragment&&parent.nodeType===1&&!meaningful(parent).length){
+      const next=parent.parentNode;
+      for(const style of Array.from(parent.querySelectorAll("style")))parent.before(style);
+      parent.remove();parent=next;
+    }
+  }
+}
+// white-space:pre-wrap is intentional for mixed-format prose, but an opening
+// run of newlines/BRs and empty title paragraphs is not a paragraph break.
+// Trim only the leading edge, not paragraphs or the card's internal padding.
+function trimStoryOpening(parent){
+  for(const node of Array.from(parent.childNodes)){
+    if(node.nodeType===8){node.remove();continue;}
+    if(node.nodeType===3){
+      const value=node.nodeValue||"";
+      if(!value.trim()){node.remove();continue;}
+      node.nodeValue=value.replace(/^[\t ]*(?:\r?\n[\t ]*)+/,"");return true;
+    }
+    if(node.nodeType!==1)continue;
+    const tag=node.tagName;
+    if(tag==="STYLE")continue;
+    if(tag==="BR"){node.remove();continue;}
+    if(["DIV","SECTION","ARTICLE","HEADER","MAIN","P","SPAN","SUMMARY","H1","H2","H3","H4","H5","H6"].includes(tag)){
+      const hasContent=trimStoryOpening(node);
+      if(!hasContent&&!node.querySelector("img,hr,table,pre,details")&&!node.hasAttribute("class")&&!node.hasAttribute("id")&&!node.hasAttribute("style")){
+        for(const style of Array.from(node.querySelectorAll("style")))node.before(style);
+        node.remove();continue;
+      }
+    }
+    return true;
+  }
+  return false;
 }
 export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=15,scale=1,displayTitle=""}={}){
   const raw=unwrapFullHtmlFence(String(input??""));
@@ -186,6 +226,10 @@ export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=15,scal
     parent.append(el);
   }
   for(const node of tpl.content.childNodes)append(result,node);
+  trimStoryOpening(result);
+  // Reset the first visible block's *external* top margin, not its padding.
+  const first=Array.from(result.childNodes).find(n=>n.nodeType===3&&n.textContent.trim()||n.nodeType===1&&n.tagName!=="STYLE");
+  if(first?.nodeType===1&&BLOCK.has(first.tagName.toLowerCase()))first.style.setProperty("margin-block-start","0","important");
   // All styles and untrusted markup are contained inside ONE sandboxed
   // document. No executed JS, iframe nesting, forms, or external CSS/fonts.
   // Source styles can change the story, never the host theme.
@@ -194,7 +238,7 @@ export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=15,scal
   const accent=color(theme.accent)||fg;
   const typography=storyTypography(fontSize,scale);
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'; img-src https: data:; form-action \'none\'; base-uri \'none\'"><style>'+
-    ':root{--ft-story-base:'+typography.size+'px;--ft-story-px-scale:'+typography.pxScale+';--ft-story-family:system-ui,sans-serif;--mainFontSize:var(--ft-story-base);--mainFontFamily:var(--ft-story-family);color-scheme:light dark;color:'+fg+';background:'+bg+';font-size:var(--ft-story-base)!important;font-family:var(--ft-story-family)}body{font-size:inherit;font-family:var(--ft-story-family);line-height:1.78;margin:0;padding:10px 12px 16px;overflow-wrap:anywhere;white-space:pre-wrap}'+
+    ':root{--ft-story-base:'+typography.size+'px;--ft-story-px-scale:'+typography.pxScale+';--ft-story-family:system-ui,sans-serif;--mainFontSize:var(--ft-story-base);--mainFontFamily:var(--ft-story-family);color-scheme:light dark;color:'+fg+';background:'+bg+';font-size:var(--ft-story-base)!important;font-family:var(--ft-story-family)}body{font-size:inherit;font-family:var(--ft-story-family);line-height:1.78;margin:0;padding:2px 12px 16px;overflow-wrap:anywhere;white-space:pre-wrap}'+
     '@media(max-width:480px){body{padding:4px 4px 10px}}'+
     'small,sub,sup,code{font-size:max(12px,.88em)}p{margin:0 0 .95em}p:last-child{margin-bottom:0}h1,h2,h3,h4{line-height:1.38;margin:1.05em 0 .5em;color:'+accent+';font-weight:650}h1:first-child,h2:first-child,h3:first-child,h4:first-child{margin-top:0}h1{font-size:1.24em}h2{font-size:1.14em}h3{font-size:1.05em}h4{font-size:1em}hr{border:0;border-top:1px solid currentColor;opacity:.22;margin:1.1em 0}blockquote{margin:.75em 0;padding:.45em .75em;border-left:2px solid '+accent+';border-radius:0 8px 8px 0;background:rgba(128,128,128,.08)}ul,ol{margin:.6em 0 .9em;padding-left:1.4em}li{margin:.28em 0}code{padding:1px 4px;border-radius:5px;background:rgba(128,128,128,.12);font-family:Consolas,Menlo,monospace}pre{white-space:pre-wrap;overflow:auto;margin:.75em 0;padding:.6em .75em;border-radius:9px;border:1px solid #8884;background:#8881}pre code{padding:0;background:transparent}img{max-width:100%;height:auto;border-radius:8px}table{max-width:100%;border-collapse:collapse;display:block;overflow:auto;margin:.8em 0}td,th{padding:.3em .5em;border:1px solid #8888}details{margin:.5em 0}summary{cursor:pointer}'+
     '</style></head><body>'+result.innerHTML+'<style>'+storyScrollbar(fg)+'</style></body></html>';
@@ -293,7 +337,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     star.disabled=!selected;star.setAttribute("aria-pressed",String(on));star.title=on?"取消收藏":"收藏本篇番外";star.setAttribute("aria-label",star.title);
     star.innerHTML='<i class="fa-'+(on?"solid":"regular")+' fa-star" aria-hidden="true"></i>';
     $("favorites-only").setAttribute("aria-pressed",String(favoriteOnly));
-    setText($("favorites-only"),"已收藏 "+favoriteCount);$("all-stories").setAttribute("aria-pressed",String(!favoriteOnly));
+    setText($("favorites-only"),"收藏 "+favoriteCount);$("all-stories").setAttribute("aria-pressed",String(!favoriteOnly));
     setText($("favorite-stats"),"当前对话："+entries.length+" 篇 · 已收藏 "+favoriteCount+" 篇");
     $("export-fav").disabled=building||!favoriteCount;$("export-all").disabled=building||!entries.length;$("clear-fav").disabled=building||!favorites.size;
   }
@@ -440,12 +484,14 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
   function select(entry){
     clearFrame();selected=entry||null;
     if(!dialog)return;
-    const title=$("title"),host=$("content"),parts=$("parts");
-    parts.replaceChildren();parts.hidden=true;
+    const title=$("title"),mobileTitle=$("mobile-title"),host=$("content"),parts=$("parts");
+    parts.replaceChildren();parts.hidden=true;mobileTitle.hidden=true;setText(mobileTitle,"");
     if(!entry){setText(title,openTab==="settings"?"番外阅读器设置":"番外阅读器");title.title=title.textContent;setText($("meta"),building?"正在收录历史番外…":"当前聊天没有匹配的番外");$("empty").hidden=false;setText($("empty"),building?"正在读取原始消息…":scanSummary||"请在设置中确认捕获标签。");paintDirectory();return;}
     const m=chat()?.[entry.floor];
     if(!m||m.swipe_id!==entry.swipe||m.mes!==entry.rawRef){setText($("meta"),"消息已修改，正在更新…");scheduleRebuild();return;}
-    setText(title,openTab==="settings"?"番外阅读器设置":entry.title||"番外 "+entry.part);title.title=title.textContent;
+    const name=entry.title||"番外 "+entry.part;
+    setText(title,openTab==="settings"?"番外阅读器设置":name);title.title=title.textContent;
+    setText(mobileTitle,name);mobileTitle.hidden=false;
     $("empty").hidden=true;
     const sameFloor=entries.filter(e=>e.floor===entry.floor);
     const meta="第 #"+entry.floor+" 楼"+(sameFloor.length>1?" · 第 "+entry.part+"/"+sameFloor.length+" 篇":"")+(m.name?" · "+m.name:"");
@@ -622,7 +668,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     bind("MESSAGE_DELETED","message_deleted",()=>{queueFloor();scheduleRebuild();});
   }
   function showTab(which){
-    openTab=which;closeFontMenu();$("read-pane").hidden=which!=="read";$("settings-pane").hidden=which!=="settings";
+    openTab=which;dialog.dataset.tab=which;closeFontMenu();$("read-pane").hidden=which!=="read";$("settings-pane").hidden=which!=="settings";
     $("settings-tab").hidden=which==="settings";$("read-tab").hidden=which==="read";
     $("directory").hidden=which!=="read";$("font").hidden=which!=="read";$("favorite").hidden=which!=="read";
     if(which==="settings"){clearFrame();closeDirectory();setText($("title"),"番外阅读器设置");}else{seenLatest=latestNotice;select(selected);queueFloor();}syncTypography();
@@ -672,16 +718,17 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     doc.getElementById(READER_ID)?.remove();
     dialog=el("dialog");dialog.id=READER_ID;dialog.className="ft-sr-dialog";dialog.setAttribute("aria-label","番外阅读器");
     dialog.innerHTML=`
-      <div class="ft-sr-head"><strong class="ft-sr-head-title">${icon("book-open")} <span data-sr="title">番外阅读器</span></strong><div class="ft-sr-actions">
+      <div class="ft-sr-head"><strong class="ft-sr-head-title">${icon("book-open")} <span data-sr="title">番外阅读器</span><span class="ft-sr-mobile-brand">番外阅读器</span></strong><div class="ft-sr-actions">
       ${btn("favorite","star","收藏本篇番外")}${btn("font","text-height","切换阅读字号")}${btn("directory","list","番外目录")}${btn("settings-tab","gear","设置")}${btn("read-tab","book-open","返回阅读")}${btn("close","xmark","关闭")}</div></div>
       <span class="ft-sr-font-probe" data-sr="font-probe" aria-hidden="true"></span>
       <div class="ft-sr-font-menu" data-sr="font-menu" hidden><label>阅读字号 <select data-sr="quick-size" aria-label="阅读字号">${READING_SCALE_OPTIONS}</select></label></div>
       <div class="ft-sr-pane" data-sr="read-pane">
         <div class="ft-sr-nav"><div class="ft-sr-meta"><small data-sr="meta">当前对话</small><small class="ft-sr-live-count" data-sr="progress" role="status"></small></div><div class="ft-sr-actions">${btn("prev","chevron-left","上一篇")}<button type="button" class="menu_button" data-sr="position" title="打开目录">0 / 0</button>${btn("next","chevron-right","下一篇")}</div></div>
         <div class="ft-sr-parts" data-sr="parts" hidden></div>
+        <strong class="ft-sr-mobile-title" data-sr="mobile-title" hidden></strong>
         <div class="ft-sr-stage"><div data-sr="content" class="ft-sr-content"><div data-sr="empty" class="ft-sr-empty"></div></div>
-          <aside data-sr="dir-pane" class="ft-sr-directory" hidden aria-label="番外目录"><div class="ft-sr-nav"><strong>番外目录</strong><div class="ft-sr-actions">${btn("sort","sort","切换顺序")}${btn("dir-close","xmark","关闭目录")}</div></div>
-            <input type="search" data-sr="search" placeholder="搜索楼层、标题或标签"><div class="ft-sr-filters"><button type="button" data-sr="all-stories" aria-pressed="true">全部</button><button type="button" data-sr="favorites-only" aria-pressed="false">已收藏 0</button></div><div data-sr="list" class="ft-sr-list"></div>
+          <aside data-sr="dir-pane" class="ft-sr-directory" hidden aria-label="番外目录"><div class="ft-sr-nav ft-sr-directory-head"><strong>番外目录</strong><div class="ft-sr-filters"><button type="button" data-sr="all-stories" aria-pressed="true">全部</button><button type="button" data-sr="favorites-only" aria-pressed="false">收藏 0</button></div><div class="ft-sr-actions">${btn("sort","sort","切换顺序")}${btn("dir-close","xmark","关闭目录")}</div></div>
+            <input type="search" data-sr="search" placeholder="搜索楼层、标题或标签"><div data-sr="list" class="ft-sr-list"></div>
             <div class="ft-sr-nav">${btn("page-prev","chevron-left","上一页")}<span data-sr="page"></span>${btn("page-next","chevron-right","下一页")}</div>
           </aside></div>
       </div>
