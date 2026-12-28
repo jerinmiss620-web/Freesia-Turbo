@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.88)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.89)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -295,7 +295,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.88";
+  const VERSION = "1.4.89";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -13694,7 +13694,9 @@ button.lt-btn.danger {
       `- 楼层与高频重建：总楼层 ${c.totalFloors ?? "-"} · 实装 ${c.mountedMesLast ?? "-"} 楼 · iframe ${c.iframeCount ?? 0} 个（新增 ${c.iframeRebuilds ?? 0} 个、移动 ${c.iframeMoves ?? "-"} 次、来源变更 ${c.iframeWrites ?? "-"} 次、加载 ${c.iframeLoads ?? "-"} 次、重复加载 ${c.repeatLoads ?? "-"} 次）· style 重建 ${c.styleRebuilds ?? 0} 次 · DOM 变动 ${c.domMutations ?? 0} 次`,
       `- 前台主线程冻结：单帧最长 ${fmtShort(c.maxFrameGapMs)} · ≥250ms 冻结 ${c.freezeCount ?? 0} 次（后台节流样本 ${c.bgThrottleSamples ?? 0} 次，已排除）`,
       `- 探针自身开销：启动扫描 ${typeof c.probeMetrics?.startScanMs === "number" ? fmtShort(c.probeMetrics.startScanMs) : "未记录"} · RAF ${c.probeMetrics?.rafFrames ?? "unavailable"}帧/${c.probeMetrics?.rafCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.rafCallbackMaxMs ?? "unavailable"}ms) · MO ${c.probeMetrics?.moCallbacks ?? "unavailable"}次/${c.probeMetrics?.moCallbackTotalMs ?? "unavailable"}ms(最大 ${c.probeMetrics?.moCallbackMaxMs ?? "unavailable"}ms) · 心跳 ${c.probeMetrics?.pulseFlushes ?? "unavailable"}次/${c.probeMetrics?.pulseFlushTotalMs ?? "unavailable"}ms`,
-      `- 生效显示正则：全局 ${risks.counts?.global ?? 0} 条 / 角色卡自带 ${risks.counts?.character ?? 0} 条 / 预设自带 ${risks.counts?.preset ?? 0} 条 | 助手流式设置=${risks.managed ? "TT 托管，未推断生效" : risks.thAllowStreaming ? "开启，运行状态待核实" : "未检测到开启"} | 小白X渲染=${risks.lwbRender ? "开" : "关"} | 抽样毛玻璃=${risks.backdropCount ?? 0} 处`,
+      c.riskScanStatus && c.riskScanStatus !== "complete"
+        ? "- 显示正则/监听器静态风险：聊天稳定前的详细扫描尚未完成（未知，非 0 条）。"
+        : `- 生效显示正则：全局 ${risks.counts?.global ?? 0} 条 / 角色卡自带 ${risks.counts?.character ?? 0} 条 / 预设自带 ${risks.counts?.preset ?? 0} 条 | 助手流式设置=${risks.managed ? "TT 托管，未推断生效" : risks.thAllowStreaming ? "开启，运行状态待核实" : "未检测到开启"} | 小白X渲染=${risks.lwbRender ? "开" : "关"} | 抽样毛玻璃=${risks.backdropCount ?? 0} 处`,
     ];
 
     if ((risks.redosRisks || []).length > 0) {

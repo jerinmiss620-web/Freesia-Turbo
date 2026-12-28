@@ -310,3 +310,26 @@ test("manual lite leaves enabled options alone, avoids panel optimizations and r
   c.undoProfile.onclick();assert.equal(f.libraryBoost.prefs.charPanelBoost,true);
   assert.deepEqual(recommend({tt:true,ids:["baibaixiang"],mode:"lite",settings:{managed:false}}).keys,[]);
 });
+
+test("black box keeps immediate chat heartbeat, coalesces paired events and defers the static risk scan",t=>{
+  const {api,ctx,fire,read,tick,memory}=monitorFixture(t);
+  let scans=0;
+  ctx.chatId="chat-a";
+  ctx.getPresetManager=()=>{scans++; return {getPresetSettings:()=>({})};};
+  api.setBlackBoxEnabled(true);
+  const initial=read("chat");
+  assert.equal(initial.riskScanStatus,"pending");assert.equal(initial.risks,null);
+  assert.equal(scans,0);
+  tick(500);fire("chat_id_changed");fire("chatLoaded");
+  assert.equal(read("chat").startedAt,initial.startedAt);assert.equal(scans,0);
+  tick(3500);
+  assert.equal(read("chat").riskScanStatus,"complete");assert.equal(scans,1);
+  tick(4000);assert.equal(scans,1);
+  ctx.chatId="chat-b";ctx.chat=[];
+  fire("chat_id_changed");fire("chatLoaded");
+  assert.equal(read("chat").riskScanStatus,"pending");assert.equal(scans,1);
+  const rep=api.buildCrashAutopsyMarkdown({...read("chat"),memDelta:null});
+  assert.match(rep,/详细扫描尚未完成/);
+  assert.doesNotMatch(rep,/生效显示正则：全局 0 条/);
+  api.uninstallBlackBoxHooks();tick(4000);assert.equal(scans,1);
+});
