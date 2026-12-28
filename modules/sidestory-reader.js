@@ -189,7 +189,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     const max=Math.max(0,Math.ceil(matches.length/PAGE)-1);page=Math.min(page,max);
     const list=$("list");list.replaceChildren();
     for(const entry of matches.slice(page*PAGE,(page+1)*PAGE)){
-      const b=el("button","#"+entry.floor+" · "+(entry.title||"番外 "+entry.part),"menu_button");b.type="button";b.dataset.selected=String(entry===selected);
+      const b=el("button","#"+entry.floor+" · "+(entry.title||"番外 "+entry.part),"menu_button");b.type="button";b.title=b.textContent;b.dataset.selected=String(entry===selected);
       b.onclick=()=>{closeDirectory();select(entry);};list.append(b);
     }
     if(!matches.length)list.append(el("small",building?"正在收录…":"没有匹配的篇目"));
@@ -258,7 +258,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
       }).join("；")+(latestSkipped?"；本楼已排除 "+latestSkipped+" 个区块":"")+"。";
     }
     updateFeedback();select(entries.find(e=>samePick(e,previous))||entries[0]);paintDirectory();
-    const state=isolation.snapshot();if(state.requested&&state.active&&state.pending&&!state.busy&&!applying){if(isGenerating())deferredAuto=true;else void apply(true,{auto:true});}
+    const state=isolation.snapshot();if(state.requested&&state.active&&state.pending&&!applying)queueAutomatic();
   }
   function scheduleRebuild(latest=false){
     if(!dialog||disposed||applying)return;
@@ -326,7 +326,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     const bind=(key,fallback,fn)=>{const e=et[key]||fallback,off=source.on(e,fn);const src=source;eventCleanups.push(()=>{try{if(typeof off==="function")off();else(src.removeListener||src.off)?.call(src,e,fn);}catch{}});};
     bind("CHAT_CHANGED","chat_id_changed",()=>{generating=false;latestCache=null;planDirty=true;observeChat();queueFloor();scheduleRebuild(true);});
     bind("GENERATION_STARTED","generation_started",(type,opts,dry)=>{if(dry||opts?.dryRun||opts?.quiet_prompt||["quiet","impersonate"].includes(type))return;generating=true;queueFloor();});
-    const done=()=>{generating=false;planDirty=true;queueFloor();updateOne(latestActor(chat()),{latest:true});if(deferredAuto){deferredAuto=false;void apply(true,{auto:true});}};
+    const done=()=>{generating=false;planDirty=true;queueFloor();updateOne(latestActor(chat()),{latest:true});if(deferredAuto)queueAutomatic();};
     bind("GENERATION_ENDED","generation_ended",done);bind("GENERATION_STOPPED","generation_stopped",done);
     for(const [key,fallback] of [["MESSAGE_EDITED","message_edited"],["MESSAGE_UPDATED","message_updated"],["MESSAGE_SWIPED","message_swiped"],["CHARACTER_MESSAGE_RENDERED","character_message_rendered"]])
       bind(key,fallback,id=>{if(!isGenerating()){queueFloor();updateOne(id);}});
@@ -337,6 +337,15 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     $("settings-tab").hidden=which==="settings";$("read-tab").hidden=which==="read";
     $("directory").hidden=which!=="read";$("font").hidden=which!=="read";
     if(which==="settings"){clearFrame();closeDirectory();}else select(selected);
+  }
+  function queueAutomatic(){
+    if(disposed)return;
+    const state=isolation.snapshot();
+    if(!state.requested){deferredAuto=false;return;}
+    if(applying||state.busy||isGenerating()){deferredAuto=true;return;}
+    deferredAuto=false;
+    if(state.active&&!state.pending)return;
+    void apply(true,{auto:true});
   }
   async function applyTags(){
     if(!dialog||disposed)return;
@@ -349,26 +358,24 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     // Index even if the host is editing, generating, or validating isolation.
     await rebuild({latest:true});
     if(disposed)return;
-    const s=isolation.snapshot();
-    if(s.requested&&!s.busy&&!applying){
-      if(isGenerating()){deferredAuto=true;feedback+=" 生成完成后自动安装消除正则。";updateFeedback();}
-      else void apply(true,{auto:true});
-    }
+    if(isolation.snapshot().requested&&isGenerating()){feedback+=" 生成完成后自动安装消除正则。";updateFeedback();}
+    queueAutomatic();
   }
   async function apply(enabled,{auto=false}={}){
     if(applying||disposed)return;
     if(dirty&&!auto){feedback="请先应用修改后的标签，再调整隔离。";feedbackError=true;updateFeedback();return;}
     const local=dialog;
-    applying=true;syncStatus();
+    applying=true;let succeeded=false;syncStatus();
     try{
       const result=await isolation.apply({enabled,nextTags:isolation.snapshot().tags});
       if(disposed)return;
+      succeeded=result.ok;
       if(!auto){feedback=result.ok?result.message:"隔离未生效："+result.message;feedbackError=!result.ok;}
       else if(!result.ok){feedback+=" 隔离待同步："+result.message;feedbackError=true;}else{feedback+=" 正文与 AI 上下文消除正则已安装。";feedbackError=false;}
       // A host reload can replace the chat array. Keep the reader open.
       if(dialog&&result.ok)await rebuild({latest:true});
     }catch(err){feedback+=(auto?" 隔离待同步：":"隔离操作失败：")+String(err?.message||err);feedbackError=true;}
-    finally{applying=false;if(dialog){syncStatus();updateFeedback();if(dialog!==local)scheduleRebuild(true);}queueFloor();}
+    finally{applying=false;if(dialog){syncStatus();updateFeedback();if(dialog!==local)scheduleRebuild(true);}queueFloor();if(deferredAuto||(succeeded&&isolation.snapshot().pending))queueAutomatic();}
   }
   function open({tab="read",latest=false}={}){
     if(disposed)return false;
@@ -435,7 +442,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
       e.preventDefault();e.stopPropagation();
       const result=isolation.saveExclusionTags($("excluded-tags").value);
       feedback=result.message;feedbackError=!result.ok||!result.persisted;
-      if(result.ok){$("excluded-tags").value=(isolation.snapshot().excludedTags||[]).join("\n");planDirty=true;latestCache=null;queueFloor();void rebuild({latest:true});const state=isolation.snapshot();if(state.requested&&!state.busy&&!applying){if(isGenerating())deferredAuto=true;else void apply(true,{auto:true});}}
+      if(result.ok){$("excluded-tags").value=(isolation.snapshot().excludedTags||[]).join("\n");planDirty=true;latestCache=null;queueFloor();void rebuild({latest:true});queueAutomatic();}
       syncStatus();updateFeedback();
     };
     $("isolation-apply").onclick=()=>void apply(!isolation.snapshot().requested);

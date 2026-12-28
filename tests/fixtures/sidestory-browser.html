@@ -1,6 +1,6 @@
 <!doctype html><meta charset="utf-8"><title>Side story reader regression</title>
 <link rel="stylesheet" href="/style.css">
-<style>:root{font-size:15px;--SmartThemeBodyColor:rgb(31,41,51);--SmartThemeBlurTintColor:rgb(244,246,248);--SmartThemeBorderColor:rgb(102,102,102);--SmartThemeQuoteColor:rgb(70,90,150)}#chat .mes_text {backdrop-filter:blur(8px); background:rgba(255,255,255,.3);container-type:inline-size}#chat .test-cqw{width:30cqw}</style>
+<style>:root{font-size:15px;--SmartThemeBodyColor:rgb(31,41,51);--SmartThemeBlurTintColor:rgb(244,246,248);--SmartThemeBorderColor:rgb(102,102,102);--SmartThemeQuoteColor:rgb(70,90,150)}#chat .mes_text {backdrop-filter:blur(8px); background:rgba(255,255,255,.3);container-type:inline-size}#chat .test-cqw{width:30cqw} .menu_button{width:42px;max-width:42px;align-self:flex-start;word-break:break-all;white-space:normal}</style>
 <div id="extensions_settings2"><div id="freesia_turbo_drawer"><div class="inline-drawer-header">加速侠</div><div class="ft-drawer-body"></div></div></div><div id="chat"><div class="mes" mesid="1799"><div class="mes_block"><div class="mes_text"><div class="test-cqw">正文不变</div></div></div></div></div>
 <div id="result" data-ft-result="WAIT">WAIT</div>
 <script type="module">
@@ -20,6 +20,7 @@ try{
   const md=new DOMParser().parseFromString(makeStoryDocument(document,"第一段\n\n第二段\n第三行"),"text/html");
   assert(md.body.querySelectorAll("p").length===2&&md.body.querySelector("br"),"Markdown paragraphs lost");
   const chat=Array.from({length:1800},(_,i)=>({name:"角色",swipe_id:0,mes:`正文${i}<sidestory><details><summary>番外一</summary><p>正文${i}一</p></details><details><summary>番外二</summary>正文二</details><details><summary>番外三</summary>正文三</details></sidestory>`}));
+  chat[1799].mes=chat[1799].mes.replace("番外一","番外一 · 假如谢灼的搜索引擎记录曝光的非常长的目录标题");
   chat[1799].mes+="<branches><details><summary>分支选项</summary>不应收录</details></branches>";
   const branchDeletion={id:"preset-delete-branches",findRegex:String.raw`/\s*<branches>[\s\S]*?</branches>\s*/g`,replaceString:"",placement:[2],promptOnly:true,disabled:false,minDepth:null,maxDepth:null,substituteRegex:0};
   const listeners=new Map(), source={on(e,f){if(!listeners.has(e))listeners.set(e,new Set());listeners.get(e).add(f);return()=>listeners.get(e).delete(f);},emit(e,...args){for(const f of listeners.get(e)||[])f(...args);}};
@@ -60,6 +61,12 @@ try{
   assert(document.querySelector("#ft-sidestory-reader iframe").getAttribute("sandbox")==="","reader sandbox permits scripts or same origin");
   document.querySelector('[data-sr="directory"]').click();
   assert(document.querySelector('[data-sr="list"]').children.length===40,"directory DOM not paged");
+  const list=document.querySelector('[data-sr="list"]'), rowButton=list.firstElementChild, css=getComputedStyle(rowButton);
+  assert(css.whiteSpace==="nowrap"&&css.textOverflow==="ellipsis"&&css.wordBreak==="normal","directory title wraps or clips incorrectly");
+  assert(rowButton.getBoundingClientRect().width>=list.clientWidth-2&&rowButton.getBoundingClientRect().height<=42,"native menu button width shrank directory to vertical text");
+  assert(rowButton.title===rowButton.textContent&&rowButton.scrollWidth>rowButton.clientWidth,"long title did not preserve full tooltip/ellipsis");
+  const search=document.querySelector('[data-sr="search"]');
+  assert(search.getBoundingClientRect().width>=list.clientWidth-2,"directory search shrank");
   document.querySelector('[data-sr="page-next"]').click();
   assert(document.querySelector('[data-sr="list"]').children.length===40,"next page not bounded");
   document.querySelector('[data-sr="list"] button').click();
@@ -123,7 +130,7 @@ try{
   for(let i=0;i<240;i++){if(document.querySelector('[data-sr="summary"]')?.textContent.includes("收录 3 篇"))break;await wait();}
   assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 3 篇"),"newline tag capture failed");
   for(let i=0;i<240;i++){if(iso.snapshot().active&&!iso.snapshot().pending&&!iso.snapshot().busy)break;await wait();}
-  assert(iso.snapshot().active&&!iso.snapshot().pending,"new capture labels did not automatically sync native isolation");
+  assert(iso.snapshot().active&&!iso.snapshot().pending,"new capture labels did not automatically sync native isolation: "+JSON.stringify(iso.snapshot()));
   assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 3 篇"),"native refresh prevented capture");
   reader.close();
   document.querySelector("#ft-sidestory-entry button").click();
