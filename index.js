@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.4.91) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.4.92) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -12,11 +12,13 @@ import { createTurboSuite } from "./modules/turbo-suite.js";
 import { createHiddenFloors } from "./modules/hidden-floors.js";
 import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 import { createChatMediaGuard } from "./modules/chat-media-guard.js";
+import { createSideStoryIsolation, STORY_INTERCEPTOR } from "./modules/sidestory-isolation.js";
+import { createSideStoryReader } from "./modules/sidestory-reader.js";
 
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.4.91";
+const VERSION = "1.4.92";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -88,6 +90,9 @@ let extUpdater = null;
 let fakeStream = null;
 let hiddenFloors = null;
 let chatMediaGuard = null;
+let sideStory = null;
+let sideStoryReader = null;
+let storyInterceptor = null;
 
 // 当前扩展实例的入口生命周期。destroy 后，任何排队中的 UI 初始化任务都必须失效。
 let instanceDestroyed = false;
@@ -648,8 +653,9 @@ function mountUiWithRetry() {
     if (instanceDestroyed || generation !== uiMountGeneration) return;
     const okMenu = mountExtensionsMenuEntry();
     const okDrawer = mountExtensionsSettingsDrawer();
+    const okStory = sideStoryReader?.mountDrawer();
     settingsStore.syncPendingToExtensionSettings();
-    if ((!okMenu || !okDrawer) && ++tries < 25) {
+    if ((!okMenu || !okDrawer || !okStory) && ++tries < 25) {
       uiRetryTimer = window.setTimeout(() => {
         uiRetryTimer = null;
         tick();
@@ -694,6 +700,9 @@ function destroyInstance() {
       console.warn("[Freesia Turbo] 子系统清理异常：", error);
     }
   };
+  cleanup(() => sideStoryReader?.destroy());
+  cleanup(() => sideStory?.destroy());
+  cleanup(() => { if(window[STORY_INTERCEPTOR] === storyInterceptor) delete window[STORY_INTERCEPTOR]; });
   cleanup(() => hiddenFloors?.destroy());
   cleanup(() => chatMediaGuard?.destroy());
   cleanup(() => fakeStream?.destroy());
@@ -729,6 +738,10 @@ async function main() {
   extCleaner = createDisabledExtensionsCleaner({ settingsStore });
   extUpdater = createExtensionUpdater({ currentVersion: VERSION, channel: CHANNEL, moduleUrl: import.meta.url });
   hiddenFloors = createHiddenFloors({ win: window, context: getSTContext, settingsStore });
+  sideStory = createSideStoryIsolation({ win: window, context: getSTContext, settingsStore, regexShield, onChange: () => sideStoryReader?.syncStatus() });
+  sideStoryReader = createSideStoryReader({ win: window, context: getSTContext, isolation: sideStory });
+  storyInterceptor = (chat) => sideStory?.promptInterceptor(chat);
+  window[STORY_INTERCEPTOR] = storyInterceptor;
   chatMediaGuard = createChatMediaGuard({ win: window, context: getSTContext, settingsStore });
   fakeStream = createFakeStreamDisplay({ getContext: getSTContext, settingsStore, onStatusChange: snapshot => {
     if (snapshot.enabled && (snapshot.active || snapshot.lastResult)) {
@@ -748,6 +761,7 @@ async function main() {
 
   suite = createTurboSuite({
     fakeStream, hiddenFloors,
+    openSideStory: () => { suite?.closePanel(); return sideStoryReader?.open(); },
     regexShield,
     uiBoost,
     editorPerf,
@@ -770,7 +784,7 @@ async function main() {
   suite.boot();
   fakeStream.boot();
   hiddenFloors.boot();
-  void regexShield.boot();
+  const storyBoot = Promise.resolve(regexShield.boot()).then(() => sideStory?.boot()).catch(() => {});
 
   const ctx = getSTContext();
   const appReadyEv = ctx?.event_types?.APP_READY || "app_ready";
@@ -782,6 +796,7 @@ async function main() {
       settingsStore.syncPendingToExtensionSettings();
       fakeStream?.boot();
       hiddenFloors?.boot();
+      void storyBoot.then(() => sideStory?.boot());
       chatMediaGuard?.boot();
       suite?.restoreRegexLite();
       suite?.restoreRenderBudget();
@@ -805,6 +820,7 @@ async function main() {
   window.FreesiaTurbo = {
     version: VERSION,
     fakeStream,
+    sideStory: { snapshot: () => sideStory?.snapshot(), open: () => sideStoryReader?.open() },
     open: () => instanceDestroyed ? false : suite?.openPanel(),
     close: () => instanceDestroyed ? false : suite?.closePanel(),
     toggle: () => instanceDestroyed ? false : suite?.togglePanel(),

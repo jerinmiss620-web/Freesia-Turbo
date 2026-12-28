@@ -45,5 +45,11 @@ jobs:
       - name: Verify card GPU guard in real Chromium
         run: CHROME_BIN="$(command -v google-chrome)" node tests/card-effects-browser.mjs
 
+      - name: Verify side-story isolation in Node
+        run: node --test tests/sidestory.test.mjs
+
+      - name: Verify side-story reader in real Chromium
+        run: CHROME_BIN="$(command -v google-chrome)" node tests/sidestory-browser.mjs
+
       - name: Run repository regression tests
         run: node --test tests/*.test.mjs

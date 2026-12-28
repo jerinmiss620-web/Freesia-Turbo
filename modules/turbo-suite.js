@@ -271,7 +271,7 @@ export function listenerIndexForScan(build) {
   return () => (index ??= build());
 }
 
-export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -295,7 +295,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.91";
+  const VERSION = "1.4.92";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -16741,6 +16741,9 @@ button.lt-btn.danger {
               所有优化均纯前端运行、零修改酒馆核心。开关前后对比请切到「🔍 测速检测」。
             </div>
             <div class="lt-info-tip lt-overlap-banner" style="display:none;"></div>
+            <div class="lt-row">
+              <button type="button" class="lt-btn lt-sidestory-open" title="正文与 AI 上下文提前剔除番外，独立窗口按需渲染一篇，保留聊天主题">番外与小剧场按需渲染 · 打开阅读器与设置</button>
+            </div>
 
             ${mobileBoostCoreMarkup}
 
@@ -18397,6 +18400,8 @@ button.lt-btn.danger {
         }
       }
     });
+
+    root.querySelector(".lt-sidestory-open")?.addEventListener("click", () => openSideStory?.());
 
     root.querySelector(".lt-clear")?.addEventListener("click", () => {
       state.records.length = 0;

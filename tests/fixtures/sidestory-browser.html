@@ -1,0 +1,52 @@
+<!doctype html><meta charset="utf-8"><title>Side story reader regression</title>
+<link rel="stylesheet" href="/style.css">
+<style>:root{--SmartThemeBodyColor:rgb(31,41,51);--SmartThemeBlurTintColor:rgb(244,246,248);--SmartThemeBorderColor:rgb(102,102,102);--SmartThemeQuoteColor:rgb(70,90,150)}#chat .mes_text {backdrop-filter:blur(8px); background:rgba(255,255,255,.3);container-type:inline-size}#chat .test-cqw{width:30cqw}</style>
+<div id="extensions_settings2"></div><div id="chat"><div class="mes"><div class="mes_text"><div class="test-cqw">正文不变</div></div></div></div>
+<div id="result" data-ft-result="WAIT">WAIT</div>
+<script type="module">
+import {createSideStoryReader,makeStoryDocument} from "/modules/sidestory-reader.js";
+const result=document.getElementById("result");
+const assert=(value,message)=>{if(!value)throw new Error(message)};
+const wait=()=>new Promise(r=>setTimeout(r,20));
+try{
+  const html=makeStoryDocument(document,'第一段\n\n第二段<br>第三行\n\n第四段 <strong>强调</strong><script>globalThis.BAD=true<\/script><iframe src="https://invalid.invalid"></iframe><a href="javascript:alert(1)" onclick="alert(1)">链接</a><style>body{color:#123456}</style>',{rich:true});
+  const parsed=new DOMParser().parseFromString(html,"text/html");
+  assert(parsed.body.textContent.includes("第一段\n\n第二段"),"mixed text line breaks lost");
+  assert(parsed.body.textContent.includes("第三行\n\n第四段"),"mixed paragraph breaks lost");
+  assert(parsed.body.querySelector("strong")?.textContent==="强调","inline markup lost");
+  assert(!parsed.querySelector("script,iframe,[onclick],[href]"),"active markup escaped sandbox policy");
+  assert(parsed.querySelector('meta[http-equiv="Content-Security-Policy"]'),"CSP missing");
+  const md=new DOMParser().parseFromString(makeStoryDocument(document,"第一段\n\n第二段\n第三行"),"text/html");
+  assert(md.body.querySelectorAll("p").length===2&&md.body.querySelector("br"),"Markdown paragraphs lost");
+  const chat=Array.from({length:1800},(_,i)=>({name:"角色",swipe_id:0,mes:`正文${i}<sidestory><details><summary>番外一</summary><p>正文${i}一</p></details><details><summary>番外二</summary>正文二</details><details><summary>番外三</summary>正文三</details></sidestory>`}));
+  const c={chat,chatId:"fixture"};
+  const status={requested:true,active:true,tags:["sidestory"],reason:"已启用",busy:false,generating:false};
+  const reader=createSideStoryReader({win:window,context:()=>c,isolation:{snapshot:()=>status,readerFormat:r=>r,apply:async()=>({ok:true,message:"完成"})}});
+  assert(reader.mountDrawer(),"separate drawer not mounted");
+  assert(!document.querySelector("#ft-sidestory-reader"),"reader preconstructed at rest");
+  const text=document.querySelector("#chat .mes_text"), before=getComputedStyle(text).backdropFilter;
+  reader.open();
+  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="progress"]')?.textContent==="5400 篇")break;await wait();}
+  assert(document.querySelector('[data-sr="progress"]').textContent==="5400 篇","5400 story index not complete");
+  assert(document.querySelector('[data-sr="title"]').textContent.includes("#1799"),"latest floor not selected");
+  assert(document.querySelectorAll("#ft-sidestory-reader iframe").length===1,"not exactly one reader document");
+  assert(document.querySelector("#ft-sidestory-reader iframe").getAttribute("sandbox")==="","reader sandbox permits scripts or same origin");
+  document.querySelector('[data-sr="directory"]').click();
+  assert(document.querySelector('[data-sr="list"]').children.length===40,"directory DOM not paged");
+  document.querySelector('[data-sr="page-next"]').click();
+  assert(document.querySelector('[data-sr="list"]').children.length===40,"next page not bounded");
+  document.querySelector('[data-sr="list"] button').click();
+  assert(document.querySelectorAll("#ft-sidestory-reader iframe").length===1,"switch leaked DOM");
+  document.querySelector('[data-sr="settings-tab"]').click();
+  assert(document.querySelectorAll("#ft-sidestory-reader iframe").length===0,"settings retained hidden document");
+  document.querySelector('[data-sr="read-tab"]').click();
+  assert(document.querySelectorAll("#ft-sidestory-reader iframe").length===1,"reading not restored");
+  reader.close();
+  assert(!document.querySelector("#ft-sidestory-reader")&&!document.querySelector("iframe"),"close retained reader document");
+  assert(getComputedStyle(text).backdropFilter===before&&before!=="none","host glass changed");
+  assert(text.querySelector(".test-cqw").textContent==="正文不变","host text changed");
+  reader.destroy();
+  assert(!document.querySelector("#ft-sidestory-drawer"),"drawer leaked");
+  result.dataset.ftResult="PASS";result.textContent="PASS: 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, close and host theme intact";
+}catch(e){result.dataset.ftResult="FAIL";result.textContent=String(e.stack||e)}
+</script>
