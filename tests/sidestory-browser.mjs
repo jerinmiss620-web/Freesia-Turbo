@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 const root=resolve(dirname(fileURLToPath(import.meta.url)),".."),bin=process.env.CHROME_BIN;
 assert.ok(bin,"Set CHROME_BIN to the installed Chromium/Chrome executable");
 const server=createServer(async(req,res)=>{
-  const routes={"/":"tests/fixtures/sidestory-browser.html","/modules/sidestory-reader.js":"modules/sidestory-reader.js","/modules/sidestory-parser.js":"modules/sidestory-parser.js","/style.css":"style.css"};
+  const routes={"/":"tests/fixtures/sidestory-browser.html","/modules/sidestory-reader.js":"modules/sidestory-reader.js","/modules/sidestory-parser.js":"modules/sidestory-parser.js","/modules/sidestory-isolation.js":"modules/sidestory-isolation.js","/style.css":"style.css"};
   const path=routes[req.url];
   if(!path){res.writeHead(404);res.end();return;}
   res.writeHead(200,{"Content-Type":path.endsWith(".js")?"text/javascript":path.endsWith(".css")?"text/css":"text/html"});
