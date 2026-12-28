@@ -338,9 +338,11 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     try{
       const root=frame?.contentDocument?.documentElement,signature=font.size+"|"+font.pxScale+"|"+family;
       if(root&&lastFontSignature!==signature){
+        const scroller=frame.contentDocument.scrollingElement,position=scroller?.scrollTop||0;
         root.style.setProperty("--ft-story-base",font.size+"px","important");
         root.style.setProperty("--ft-story-px-scale",String(font.pxScale),"important");
         root.style.setProperty("--ft-story-family",family,"important");
+        if(position>0&&scroller)scroller.scrollTop=position;
         lastFontSignature=signature;
       }
     }catch{}
@@ -459,7 +461,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     // the parent read/write access for live typography and scroll restoration.
     frame=el("iframe");frame.title="番外正文";frame.setAttribute("sandbox","allow-same-origin");frame.setAttribute("referrerpolicy","no-referrer");
     const currentFrame=frame;frameKey=entryScrollKey(entry);lastFontSignature="";
-    currentFrame.onload=()=>{if(frame!==currentFrame)return;lastFontSignature="";syncTypography();try{currentFrame.contentDocument.scrollingElement.scrollTop=scrollMemory.get(frameKey)||0;}catch{}};
+    currentFrame.onload=()=>{if(frame!==currentFrame)return;lastFontSignature="";syncTypography();try{const scroller=currentFrame.contentDocument.scrollingElement,saved=scrollMemory.get(frameKey);if(saved>0&&scroller&&scroller.scrollTop===0)scroller.scrollTop=saved;}catch{}};
     frame.srcdoc=makeStoryDocument(doc,raw,{rich,theme,fontSize:parseFloat(win.getComputedStyle(dialog).fontSize)||15,scale:fontScale,displayTitle:entry.title});host.append(frame);
     paintDirectory();
   }

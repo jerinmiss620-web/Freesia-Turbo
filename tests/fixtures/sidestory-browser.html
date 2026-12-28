@@ -73,7 +73,7 @@ try{
   assert(document.querySelectorAll("#ft-sidestory-reader iframe").length===1,"not exactly one reader document");
   assert(document.querySelector("#ft-sidestory-reader iframe").getAttribute("sandbox")==="allow-same-origin","reader sandbox permits scripts or lacks parent typography access");
   const storyFrame=document.querySelector("#ft-sidestory-reader iframe"), readerDialog=document.querySelector("#ft-sidestory-reader");
-  for(let i=0;i<100&&!storyFrame.contentDocument?.querySelector(".story-fixed");i++)await wait();
+  for(let i=0;i<100&&(!storyFrame.contentDocument?.querySelector(".story-fixed")||storyFrame.contentDocument.readyState!=="complete");i++)await wait();
   const storyDoc=storyFrame.contentDocument, storyWin=storyFrame.contentWindow;
   const almost=(number,expected)=>Math.abs(number-expected)<.12;
   const font=selector=>parseFloat(storyWin.getComputedStyle(storyDoc.querySelector(selector)).fontSize);
@@ -81,6 +81,7 @@ try{
   assert(!storyDoc.body.textContent.includes(document.querySelector('[data-sr="title"]').textContent)&&storyDoc.querySelector("details summary")?.textContent==="内层独立标题","duplicate header retained or nested title lost");
   assert(storyDoc.querySelector('meta[http-equiv="Content-Security-Policy"]').content.includes("script-src 'none'"),"scripts not prohibited");
   storyDoc.scrollingElement.scrollTop=120;
+  assert(storyDoc.scrollingElement.scrollTop>0,"story fixture did not scroll: "+storyDoc.scrollingElement.scrollHeight+"/"+storyDoc.scrollingElement.clientHeight);
   document.documentElement.style.setProperty("--mainFontSize","20px");
   for(let i=0;i<100&&!almost(font("body"),20);i++)await wait();
   assert(almost(font("body"),20)&&almost(font(".story-fixed"),24)&&almost(font(".story-css"),26.666),"host live font scale failed");
@@ -95,7 +96,6 @@ try{
   assert(almost(font("body"),12)&&almost(font(".story-tiny"),12),"12px lower bound failed");
   quickSize.value="1";quickSize.dispatchEvent(new Event("change",{bubbles:true}));
   document.documentElement.style.setProperty("--mainFontSize","20px");
-  document.querySelector('[data-sr="font"]').click();
   readerDialog.style.width="320px";
   for(let i=0;i<100&&storyWin.innerWidth>480;i++)await wait();
   assert(parseFloat(storyWin.getComputedStyle(storyDoc.body).paddingLeft)<=4,"mobile story retained excessive padding");
