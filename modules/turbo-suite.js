@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.90)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.91)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -295,7 +295,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.90";
+  const VERSION = "1.4.91";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -16956,11 +16956,11 @@ button.lt-btn.danger {
                 <span>📐 阻止卡片无限撑高（防 100vh 死循环）</span>
               </label>
               <div class="lt-sub-status">受限说明：开启后会将同源内嵌卡片里的 100vh 高度折算为固定像素并对连续暴走增高的消息 iframe 自动限高滚动，彻底止住无限延伸重排；正常卡片内容可内部滚动查看，关闭后立即恢复原样式。</div>
-              <label class="lt-switch-label" title="去除角色卡正文、同源内嵌卡片及逃逸浮层（含 ShadowDOM）里的 backdrop-filter 毛玻璃模糊合成，显著降低手机端 GPU 功耗与发热">
+              <label class="lt-switch-label" title="切聊稳定后按已挂载/可见卡片分批检查高耗特效，只降级确认的卡片节点及同源隔离内容，不覆盖 UI 主题">
                 <input type="checkbox" class="lt-cmg-effects-chk">
                 <span>🫥 降级卡片毛玻璃与重阴影（大幅省 GPU 退烧）</span>
               </label>
-              <div class="lt-sub-status">受限说明：开启后将关闭消息正文内部卡片、同源 iframe 与已识别卡内逃逸浮层的 backdrop-filter 实时毛玻璃模糊、超大扩散阴影及 blur/drop-shadow 滤镜（保留边框与正常亮度对比度，关闭即恢复），保留 .mes、.mes_block、.mes_text、头像容器的主题毛玻璃和阴影。</div>
+              <div class="lt-sub-status">受限说明：切聊稳定后分批降级已挂载或可见的正文卡片、同源 iframe 与已识别卡片浮层中的毛玻璃、重阴影及 blur/drop-shadow。保留轻阴影、边框和正常亮度；不覆盖 .mes、.mes_block、.mes_text、头像容器与 UI 主题，关闭即恢复。来源不明的浮层不处理。</div>
               <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频、动效、自适应高度与毛玻璃特效全部正常加载运行）</div>
             </div>` : ""}
 

@@ -10,6 +10,11 @@ const FRAME_STYLE_ATTR = "data-ft-cmg-style";
 const AUDIO_BLOCKED_ATTR = "data-ft-audio-blocked";
 const LAYOUT_GUARD_ATTR = "data-ft-layout-guarded";
 const OVERLAY_GUARD_ATTR = "data-ft-card-overlay";
+const EFFECT_BEFORE_ATTR = "data-ft-cmg-blur-before";
+const EFFECT_AFTER_ATTR = "data-ft-cmg-blur-after";
+const EFFECT_SETTLE_MS = 200;
+const EFFECT_BATCH_NODES = 24;
+const EFFECT_SCOPE_LIMIT = 180;
 const RAF_BURST_INITIAL = 40;
 const RAF_BURST_INTERACT = 30;
 const RAF_IDLE_RESET_MS = 120;
@@ -354,6 +359,22 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   const hostEffectsSavedStyles = [];
   let patchedHostEffectOwners = new WeakSet();
   let applyingHostEffects = false;
+  // Real hosts: never perform GPU degradation from the native chat insertion
+  // callback or a MutationObserver microtask. Headless/minimal hosts without
+  // a frame scheduler retain the synchronous fallback.
+  const deferredEffects = typeof win.requestAnimationFrame === "function" && typeof win.setTimeout === "function" && typeof win.clearTimeout === "function";
+  const effectJobs = new Map();
+  const hostScanKey = {};
+  const overlayScanKey = {};
+  let effectTimer = null;
+  let observedEffects = null;
+  let observedBodies = new Set();
+  const visibleEffectBodies = new Set();
+  let hostEffectSeen = new WeakSet();
+  let hostStyleWrites = new WeakMap();
+  let hostOwnerScopes = new WeakMap();
+  const hostEffectTouched = new Set();
+  const hostPseudoMarkers = new Map();
 
   const listeners = new Set();
   const savedAudioState = new WeakMap();
@@ -455,7 +476,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         cleanupChatShadowState(sr);
       }
     }
-    if (prefs.reduceCardEffects && doc?.getElementById?.(HOST_STYLE_ID)) n = Math.max(1, n);
+    for (const el of hostEffectTouched) if (el?.isConnected !== false) n++;
     return n;
   }
 
@@ -476,7 +497,9 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
     if (prefs.reduceCardEffects) {
       rules.push(
-        `#chat .mes_text :not(.mes,.mes_block,.mes_text,.mesAvatarWrapper),#chat .mes_text :not(.mes,.mes_block,.mes_text,.mesAvatarWrapper)::before,#chat .mes_text :not(.mes,.mes_block,.mes_text,.mesAvatarWrapper)::after,[${OVERLAY_GUARD_ATTR}],[${OVERLAY_GUARD_ATTR}] *,[${OVERLAY_GUARD_ATTR}] *::before,[${OVERLAY_GUARD_ATTR}] *::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}`
+        // Only individually verified card pseudos are matched. No descendant
+        // wildcard, :not() set, or broad host selector during native insertion.
+        `[${EFFECT_BEFORE_ATTR}]::before,[${EFFECT_AFTER_ATTR}]::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}`
       );
     }
     if (rules.length === 0) {
@@ -615,7 +638,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     ]) {
       const { value, priority } = readStyleDecl(style, prop, cssProp);
       if (value && !/^none$/i.test(value.trim())) {
-        savedList.push({ style, prop, cssProp, value, priority });
+        savedList.push({ style, prop, cssProp, value, priority, owner: ownerKey, applied: "none" });
         writeStyleDecl(style, prop, cssProp, "none", "important");
         changed++;
       }
@@ -624,7 +647,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const bs = readStyleDecl(style, "boxShadow", "box-shadow");
     const nextBs = downgradeBoxShadowValue(bs.value);
     if (nextBs !== null && nextBs !== bs.value) {
-      savedList.push({ style, prop: "boxShadow", cssProp: "box-shadow", value: bs.value, priority: bs.priority });
+      savedList.push({ style, prop: "boxShadow", cssProp: "box-shadow", value: bs.value, priority: bs.priority, owner: ownerKey, applied: nextBs });
       writeStyleDecl(style, "boxShadow", "box-shadow", nextBs, "important");
       changed++;
     }
@@ -632,7 +655,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const flt = readStyleDecl(style, "filter", "filter");
     const nextFlt = downgradeFilterValue(flt.value);
     if (nextFlt !== null && nextFlt !== flt.value) {
-      savedList.push({ style, prop: "filter", cssProp: "filter", value: flt.value, priority: flt.priority });
+      savedList.push({ style, prop: "filter", cssProp: "filter", value: flt.value, priority: flt.priority, owner: ownerKey, applied: nextFlt });
       writeStyleDecl(style, "filter", "filter", nextFlt, "important");
       changed++;
     }
@@ -646,7 +669,11 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const items = savedList.splice(0);
     for (let i = items.length - 1; i >= 0; i--) {
       const item = items[i];
-      tryCall(() => writeStyleDecl(item.style, item.prop, item.cssProp, item.value, item.priority));
+      tryCall(() => {
+        const live = readStyleDecl(item.style, item.prop, item.cssProp);
+        if (item.applied !== undefined && (live.value !== item.applied || live.priority !== "important")) return;
+        writeStyleDecl(item.style, item.prop, item.cssProp, item.value, item.priority);
+      });
     }
   }
 
@@ -668,57 +695,214 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     return ["mes", "mes_block", "mes_text", "mesAvatarWrapper"].some(name => classes.includes(name));
   }
 
-  function patchComputedEffects(rootContainer, viewWin, savedList, patchedSet, maxNodes = 320) {
+  function patchComputedEffects(rootContainer, viewWin, savedList, patchedSet, maxNodes = 320, suppliedTargets = null) {
     if (!viewWin || typeof viewWin.getComputedStyle !== "function" || !rootContainer || !savedList) return;
-    const targets = [];
-    if (rootContainer.nodeType === 1) targets.push(rootContainer);
-    else if (rootContainer.body) targets.push(rootContainer.body);
-    const sub = collectSubtreeElements(rootContainer.body || rootContainer.documentElement || rootContainer, maxNodes);
-    for (const el of sub) targets.push(el);
-
+    const targets = suppliedTargets || [
+      ...(rootContainer.nodeType === 1 ? [rootContainer] : rootContainer.body ? [rootContainer.body] : []),
+      ...collectSubtreeElements(rootContainer.body || rootContainer.documentElement || rootContainer, maxNodes),
+    ];
+    const writes = [];
+    const pseudoWrites = [];
+    const hostLight = savedList === hostEffectsSavedStyles;
+    // Read all computed values first. Interleaving reads with writes used to
+    // invalidate the entire layout again for each subsequent element.
     for (const el of targets) {
       if (!el || el.nodeType !== 1 || !el.style || (patchedSet && patchedSet.has(el))) continue;
       if (viewWin === win && isThemeMessageShell(el)) continue;
-      if (el.hasAttribute?.(FRAME_STYLE_ATTR) || el.id === HOST_STYLE_ID) continue;
+      if (el.hasAttribute?.(FRAME_STYLE_ATTR) || el.id === HOST_STYLE_ID || /^(?:STYLE|SCRIPT|LINK|TEMPLATE)$/.test(el.nodeName)) continue;
       const cs = tryCall(() => viewWin.getComputedStyle(el), null);
       if (!cs) continue;
-
-      let changed = 0;
+      function plan(prop, cssProp, next) {
+        if (next === null) return;
+        const orig = readStyleDecl(el.style, prop, cssProp);
+        if (orig.value === next && orig.priority === "important") return;
+        writes.push({ el, style: el.style, prop, cssProp, value: orig.value, priority: orig.priority, applied: next });
+      }
       const bfVal = String(cs.backdropFilter || cs.webkitBackdropFilter || "none").trim();
-      if (bfVal && !/^none$/i.test(bfVal)) {
-        for (const [prop, cssProp] of [
-          ["backdropFilter", "backdrop-filter"],
-          ["webkitBackdropFilter", "-webkit-backdrop-filter"],
-        ]) {
-          const orig = readStyleDecl(el.style, prop, cssProp);
-          if (orig.value !== "none" || orig.priority !== "important") {
-            savedList.push({ style: el.style, prop, cssProp, value: orig.value, priority: orig.priority });
-            writeStyleDecl(el.style, prop, cssProp, "none", "important");
-            changed++;
-          }
+      if (bfVal && !/^none$/i.test(bfVal) && !/^blur\(0(?:px)?\)$/i.test(bfVal)) {
+        plan("backdropFilter", "backdrop-filter", "none");
+        plan("webkitBackdropFilter", "-webkit-backdrop-filter", "none");
+      }
+      plan("boxShadow", "box-shadow", downgradeBoxShadowValue(cs.boxShadow));
+      plan("filter", "filter", downgradeFilterValue(cs.filter));
+      if (hostLight) {
+        for (const [pseudo, attr] of [["::before", EFFECT_BEFORE_ATTR], ["::after", EFFECT_AFTER_ATTR]]) {
+          if (el.hasAttribute?.(attr)) continue;
+          const css = tryCall(() => viewWin.getComputedStyle(el, pseudo), null);
+          const content = String(css?.content || "").trim();
+          const blur = String(css?.backdropFilter || css?.webkitBackdropFilter || "none").trim();
+          if (content && content !== "none" && content !== "normal" && blur !== "none" && !/^blur\(0(?:px)?\)$/i.test(blur)) pseudoWrites.push({el, attr});
         }
       }
-
-      const bsVal = String(cs.boxShadow || "none").trim();
-      const nextBs = downgradeBoxShadowValue(bsVal);
-      if (nextBs !== null && nextBs !== bsVal) {
-        const origBs = readStyleDecl(el.style, "boxShadow", "box-shadow");
-        savedList.push({ style: el.style, prop: "boxShadow", cssProp: "box-shadow", value: origBs.value, priority: origBs.priority });
-        writeStyleDecl(el.style, "boxShadow", "box-shadow", nextBs, "important");
-        changed++;
-      }
-
-      const fltVal = String(cs.filter || "none").trim();
-      const nextFlt = downgradeFilterValue(fltVal);
-      if (nextFlt !== null && nextFlt !== fltVal) {
-        const origFlt = readStyleDecl(el.style, "filter", "filter");
-        savedList.push({ style: el.style, prop: "filter", cssProp: "filter", value: origFlt.value, priority: origFlt.priority });
-        writeStyleDecl(el.style, "filter", "filter", nextFlt, "important");
-        changed++;
-      }
-
-      if (changed > 0 && patchedSet) patchedSet.add(el);
     }
+    for (const w of writes) {
+      savedList.push({ ...w, owner: w.el });
+      writeStyleDecl(w.style, w.prop, w.cssProp, w.applied, "important");
+      patchedSet?.add(w.el);
+      if (hostLight) hostEffectTouched.add(w.el);
+    }
+    for (const {el, attr} of pseudoWrites) {
+      let attrs = hostPseudoMarkers.get(el);
+      if (!attrs) hostPseudoMarkers.set(el, attrs = new Set());
+      attrs.add(attr);
+      el.setAttribute?.(attr, "1");
+      hostEffectTouched.add(el);
+    }
+    if (hostLight) for (const el of targets) {
+      if (hostEffectTouched.has(el)) hostStyleWrites.set(el, el.style?.cssText ?? el.getAttribute?.("style"));
+    }
+  }
+
+  function armEffectWork(delay = 16, postpone = false) {
+    if (!deferredEffects || disposed || !prefs.reduceCardEffects || !effectJobs.size) return;
+    if (effectTimer !== null) {
+      if (!postpone) return;
+      win.clearTimeout(effectTimer);
+    }
+    effectTimer = win.setTimeout(() => {
+      effectTimer = null;
+      if (disposed || !prefs.reduceCardEffects) return;
+      const first = effectJobs.entries().next().value;
+      if (first) {
+        effectJobs.delete(first[0]);
+        tryCall(first[1]);
+      }
+      armEffectWork();
+    }, delay);
+  }
+
+  function queueEffectJob(key, job, settle = false) {
+    if (disposed || !prefs.reduceCardEffects) return;
+    if (!deferredEffects) { job(); return; }
+    effectJobs.set(key, job);
+    armEffectWork(settle ? EFFECT_SETTLE_MS : 16, settle);
+  }
+
+  function resetHostEffectWork() {
+    if (effectTimer !== null) win.clearTimeout?.(effectTimer);
+    effectTimer = null;
+    effectJobs.clear();
+    observedEffects?.disconnect?.();
+    observedEffects = null;
+    observedBodies.clear();
+    visibleEffectBodies.clear();
+    hostEffectSeen = new WeakSet();
+    hostStyleWrites = new WeakMap();
+    hostOwnerScopes = new WeakMap();
+    for (const [el, attrs] of hostPseudoMarkers) for (const attr of attrs) el.removeAttribute?.(attr);
+    hostPseudoMarkers.clear();
+    hostEffectTouched.clear();
+  }
+
+  function pruneHostEffects() {
+    // Virtualized/detached nodes must not remain retained by a saved-style
+    // array. Restore before discarding, so a recycled floor starts clean.
+    const detached = [];
+    const retained = [];
+    const valid = el => isLightCardTarget(el, hostOwnerScopes.get(el) || null);
+    for (const item of hostEffectsSavedStyles) {
+      if (!valid(item.owner)) {
+        detached.push(item);
+        hostEffectSeen.delete(item.owner);
+        patchedHostEffectOwners.delete(item.owner);
+      } else retained.push(item);
+    }
+    if (detached.length) {
+      hostEffectsSavedStyles.length = 0;
+      for (const item of retained) hostEffectsSavedStyles.push(item);
+      restoreSavedStyleList(detached);
+    }
+    for (const el of hostEffectTouched) {
+      if (!valid(el)) {
+        for (const attr of hostPseudoMarkers.get(el) || []) el.removeAttribute?.(attr);
+        hostPseudoMarkers.delete(el);
+        hostEffectTouched.delete(el);
+        hostEffectSeen.delete(el);
+      }
+    }
+    for (const [frame] of frameStates) if (frame.isConnected === false || !isInsideMesTextOrShadow(frame)) {
+      // When other features are enabled their native frame lifecycle owns cleanup.
+      if (!prefs.blockCardAudio && !prefs.freezeCardAnimations && !prefs.stabilizeCardLayout) cleanupFrameState(frame);
+    }
+    for (const [sr, st] of chatShadowStates) if (st.host?.isConnected === false) cleanupChatShadowState(sr);
+  }
+
+  function isConfirmedCardOverlay(el) {
+    // Position:fixed, a ShadowRoot or an html/body child alone is not proof
+    // of card ownership. Only previously supported, identifiable card roots.
+    const id = String(el?.id || "");
+    return !ST_NATIVE_ROOT_IDS.has(id) && /^(?:kz-|ns-|nyb-|ins-|tanuki-phone-)/i.test(id);
+  }
+
+  function isLightCardTarget(el, overlay = null) {
+    return Boolean(el && el.isConnected !== false && !isThemeMessageShell(el) &&
+      (overlay ? isConfirmedCardOverlay(overlay) && overlay.contains?.(el) : isInsideMesTextOrShadow(el)));
+  }
+
+  function queueHostEffectScope(root, overlay = null) {
+    if (!root || !prefs.reduceCardEffects) return;
+    let targets = null;
+    let cursor = 0;
+    const run = () => {
+      if (root.isConnected === false || !(overlay ? isConfirmedCardOverlay(overlay) && overlay.contains?.(root) : isInsideMesTextOrShadow(root))) return;
+      if (!targets) targets = [root, ...collectSubtreeElements(root, EFFECT_SCOPE_LIMIT)];
+      const batch = [];
+      const end = deferredEffects ? Math.min(cursor + EFFECT_BATCH_NODES, targets.length) : targets.length;
+      for (; cursor < end; cursor++) {
+        const el = targets[cursor];
+        if (el?.isConnected === false || hostEffectSeen.has(el)) continue;
+        hostEffectSeen.add(el);
+        if (el?.nodeName === "IFRAME" && !overlay && isInsideMesTextOrShadow(el)) trackIframe(el);
+        if (el?.shadowRoot && !overlay && isInsideMesTextOrShadow(el)) trackChatShadowRoot(el.shadowRoot, el);
+        if (isLightCardTarget(el, overlay)) { hostOwnerScopes.set(el, overlay); batch.push(el); }
+      }
+      if (batch.length) {
+        if (typeof win.getComputedStyle === "function") patchComputedEffects(root, win, hostEffectsSavedStyles, patchedHostEffectOwners, batch.length, batch);
+        else for (const el of batch) {
+          if (patchEffectStyleDecl(el.style, hostEffectsSavedStyles, patchedHostEffectOwners, el)) hostEffectTouched.add(el);
+        }
+      }
+      if (cursor < targets.length) queueEffectJob(root, run);
+    };
+    // Initial discovery does not read or write any computed style.
+    queueEffectJob(root, run);
+  }
+
+  function queueHostEffectScan(settle = true) {
+    if (!prefs.reduceCardEffects || !chatEl) return;
+    queueEffectJob(hostScanKey, () => {
+      if (!chatEl) return;
+      pruneHostEffects();
+      const bodies = Array.from(tryCall(() => chatEl.querySelectorAll?.(".mes_text") || [], []));
+      if (deferredEffects && bodies.length > 24 && typeof win.IntersectionObserver === "function") {
+        if (!observedEffects) observedEffects = new win.IntersectionObserver(entries => {
+          for (const e of entries) {
+            if (e.isIntersecting && observedBodies.has(e.target)) {
+              visibleEffectBodies.add(e.target);
+              queueHostEffectScope(e.target);
+            } else {
+              visibleEffectBodies.delete(e.target);
+              effectJobs.delete(e.target);
+            }
+          }
+        }, { root: chatEl, rootMargin: "160px 0px" });
+        const next = new Set(bodies);
+        for (const b of observedBodies) if (!next.has(b)) {
+          observedEffects.unobserve(b);
+          visibleEffectBodies.delete(b);
+        }
+        for (const b of next) if (!observedBodies.has(b)) observedEffects.observe(b);
+        observedBodies = next;
+        // A visible body may have gained new content without crossing an IO boundary.
+        for (const b of visibleEffectBodies) if (next.has(b)) queueHostEffectScope(b);
+      } else {
+        observedEffects?.disconnect?.();
+        observedEffects = null;
+        observedBodies.clear();
+        visibleEffectBodies.clear();
+        for (const body of bodies.slice(-24)) queueHostEffectScope(body);
+      }
+    }, settle);
   }
 
   function patchScopedEffects(rootContainer, savedList, patchedSet, extraSheets = null, viewWin = null, maxComputed = 320) {
@@ -1365,6 +1549,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const id = String(el.id || "");
     if (ST_NATIVE_ROOT_IDS.has(id) || /^freesia/i.test(id) || /^(?:ft-|tle-)/i.test(id) || String(el.className || "").split(/\s+/).includes("tle-chat-fade-edge-overlay")) return false;
     if (chatEl && (el === chatEl || tryCall(() => chatEl.contains(el), false))) return false;
+    if (!prefs.freezeCardAnimations && prefs.reduceCardEffects) return isConfirmedCardOverlay(el);
     if (doc?.documentElement && el.parentElement === doc.documentElement) return true;
     if (doc?.body && el.parentElement === doc.body) {
       if (el.shadowRoot) return true;
@@ -1442,7 +1627,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
                 }
                 if (prefs.reduceCardEffects && !applyingHostEffects && m.attributeName === "style" && isInsideMesTextOrShadow(host)) {
                   st.patchedEffectOwners?.delete?.(m.target);
-                  syncChatShadowState(st);
+                  queueEffectJob(sr, () => { if (chatShadowStates.get(sr) === st) syncChatShadowState(st); });
                 }
               }
               continue;
@@ -1453,7 +1638,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
               if (prefs.blockCardAudio) scanAudioSubtree(add, true);
               scanShadowRootsInSubtree(add);
               if (prefs.freezeCardAnimations) needAnim = true;
-              if (prefs.reduceCardEffects && isInsideMesTextOrShadow(host)) syncChatShadowState(st);
+              if (prefs.reduceCardEffects && isInsideMesTextOrShadow(host)) queueEffectJob(sr, () => { if (chatShadowStates.get(sr) === st) syncChatShadowState(st); });
             }
           }
           if (needAnim) scheduleAnimationScan();
@@ -1471,17 +1656,18 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     if (prefs.blockCardAudio) {
       rules.push(`audio[${AUDIO_BLOCKED_ATTR}]{opacity:.45 !important;pointer-events:none !important;}`);
     }
-    if (prefs.reduceCardEffects && isInsideMesTextOrShadow(host)) {
+    if (prefs.reduceCardEffects && !isThemeMessageShell(host) && isInsideMesTextOrShadow(host)) {
       rules.push("*,*::before,*::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}");
       st.effectsSavedStyles ||= [];
       st.patchedEffectOwners ||= new WeakSet();
-      applyingHostEffects = true;
-      try {
-        patchScopedEffects(sr, st.effectsSavedStyles, st.patchedEffectOwners, sr.styleSheets, win, 160);
-      } finally {
-        applyingHostEffects = false;
-      }
-      st.effectsPatched = true;
+      queueEffectJob(st, () => {
+        if (chatShadowStates.get(sr) !== st || host.isConnected === false || !isInsideMesTextOrShadow(host)) return;
+        applyingHostEffects = true;
+        try {
+          patchScopedEffects(sr, st.effectsSavedStyles, st.patchedEffectOwners, sr.styleSheets, win, 160);
+          st.effectsPatched = true;
+        } finally { applyingHostEffects = false; }
+      });
     } else {
       restoreSavedStyleList(st.effectsSavedStyles);
       st.patchedEffectOwners = null;
@@ -1495,7 +1681,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         st.styleEl = s;
         tryCall(() => sr.appendChild?.(s));
       }
-      st.styleEl.textContent = rules.join("\n");
+      const css = rules.join("\n");
+      if (st.styleEl.textContent !== css) st.styleEl.textContent = css;
     } else if (st.styleEl) {
       tryCall(() => st.styleEl.remove?.());
       st.styleEl = null;
@@ -1555,6 +1742,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const st = chatShadowStates.get(sr);
     if (!st) return;
     chatShadowStates.delete(sr);
+    effectJobs.delete(st);
+    effectJobs.delete(sr);
     st.mo?.disconnect?.();
     st.mo = null;
     if (st.listenersAttached) {
@@ -1646,7 +1835,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       st.onAnim = (ev) => onCaptureAnimationStart(sr, false, ev);
       sr.addEventListener?.("animationstart", st.onAnim, true);
     }
-    if (prefs.reduceCardEffects && doc?.createElement && !shadowEffectStyles.has(host)) {
+    const reduceOverlay = prefs.reduceCardEffects && isConfirmedCardOverlay(st.overlay);
+    if (reduceOverlay && doc?.createElement && !shadowEffectStyles.has(host)) {
       if (!st.styleEl) {
         const s = doc.createElement("style");
         s.setAttribute?.(FRAME_STYLE_ATTR, "effects");
@@ -1654,19 +1844,20 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         st.styleEl = s;
         tryCall(() => sr.appendChild?.(s));
       }
-    } else if (st.styleEl && (!prefs.reduceCardEffects || shadowEffectStyles.has(host))) {
+    } else if (st.styleEl && (!reduceOverlay || shadowEffectStyles.has(host))) {
       tryCall(() => st.styleEl.remove?.());
       st.styleEl = null;
     }
-    if (prefs.reduceCardEffects) {
+    if (reduceOverlay) {
       st.effectsSavedStyles ||= [];
       st.patchedEffectOwners ||= new WeakSet();
-      applyingHostEffects = true;
-      try {
-        patchScopedEffects(sr, st.effectsSavedStyles, st.patchedEffectOwners, sr.styleSheets, win, 120);
-      } finally {
-        applyingHostEffects = false;
-      }
+      queueEffectJob(st, () => {
+        if (overlayShadowStates.get(sr) !== st || host.isConnected === false || !isConfirmedCardOverlay(st.overlay)) return;
+        applyingHostEffects = true;
+        try {
+          patchScopedEffects(sr, st.effectsSavedStyles, st.patchedEffectOwners, sr.styleSheets, win, 120);
+        } finally { applyingHostEffects = false; }
+      });
     } else {
       restoreSavedStyleList(st.effectsSavedStyles);
       st.patchedEffectOwners = null;
@@ -1687,6 +1878,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const st = overlayShadowStates.get(sr);
     if (!st) return;
     overlayShadowStates.delete(sr);
+    effectJobs.delete(st);
     if (st.listenersAttached) {
       if (st.onAnim) sr.removeEventListener?.("animationstart", st.onAnim, true);
       st.listenersAttached = false;
@@ -1774,7 +1966,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
 
   function syncOverlayEffects(el) {
     if (!el || el.nodeType !== 1) return;
-    if (prefs.reduceCardEffects) {
+    if (prefs.reduceCardEffects && isConfirmedCardOverlay(el)) {
       tryCall(() => el.setAttribute?.(OVERLAY_GUARD_ATTR, "1"));
       if (el.shadowRoot && !shadowEffectStyles.has(el)) {
         const s = doc.createElement("style");
@@ -1783,12 +1975,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         tryCall(() => el.shadowRoot.appendChild(s));
         shadowEffectStyles.set(el, s);
       }
-      applyingHostEffects = true;
-      try {
-        patchScopedEffects(el, hostEffectsSavedStyles, patchedHostEffectOwners, null, win, 120);
-      } finally {
-        applyingHostEffects = false;
-      }
+      queueHostEffectScope(el, el);
     } else {
       tryCall(() => el.removeAttribute?.(OVERLAY_GUARD_ATTR));
       const s = shadowEffectStyles.get(el);
@@ -2073,7 +2260,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
               return `${px}px`;
             });
       if (nextVal === value) continue;
-      savedList.push({ style, prop, cssProp, value, priority });
+      savedList.push({ style, prop, cssProp, value, priority, owner: ownerKey, applied: "none" });
       writeStyleDecl(style, prop, cssProp, nextVal, priority);
       changed++;
     }
@@ -2792,6 +2979,14 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
 
   function reduceFrameEffects(idoc, st) {
     if (!prefs.reduceCardEffects || !idoc) return;
+    queueEffectJob(st, () => {
+      if (st.doc !== idoc || !prefs.reduceCardEffects) return;
+      applyFrameEffects(idoc, st);
+    });
+  }
+
+  function applyFrameEffects(idoc, st) {
+    if (!prefs.reduceCardEffects || !idoc) return;
     st.effectsSavedStyles ||= [];
     st.patchedEffectOwners ||= new WeakSet();
     st.frameShadows ||= new Set();
@@ -2853,6 +3048,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const st = frameStates.get(frame);
     if (!st) return;
     frameStates.delete(frame);
+    effectJobs.delete(st);
     tryCall(() => st.onDetach?.());
   }
 
@@ -3303,7 +3499,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       cleanupAllOverlayShadows();
     }
     if (prefs.blockCardAudio) scanHostEscapedAudios();
-    if (prefs.freezeCardAnimations || prefs.reduceCardEffects) scanHostEscapedOverlays();
+    if (prefs.freezeCardAnimations) scanHostEscapedOverlays();
+    else if (prefs.reduceCardEffects) queueEffectJob(overlayScanKey, scanHostEscapedOverlays, true);
     if (!bodyObserver && win.MutationObserver) {
       bodyObserver = new win.MutationObserver((records) => {
         for (const m of records) {
@@ -3338,6 +3535,9 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
   }
 
   function detachChat() {
+    resetHostEffectWork();
+    restoreSavedStyleList(hostEffectsSavedStyles);
+    patchedHostEffectOwners = new WeakSet();
     chatObserver?.disconnect();
     chatObserver = null;
     detachBodyObserver();
@@ -3393,7 +3593,9 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         if (win.MutationObserver) {
           chatObserver = new win.MutationObserver((records) => {
             let needAnim = false;
+            let effectRescan = false;
             const effectRoots = new Set();
+            const otherGuards = prefs.blockCardAudio || prefs.freezeCardAnimations || prefs.stabilizeCardLayout;
             for (const m of records) {
               if (m.type === "attributes") {
                 if (m.target?.nodeName === "IFRAME") {
@@ -3403,8 +3605,11 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
                       if (st) ensureFrameResizeBreaker(m.target, st);
                       else trackIframe(m.target);
                     }
-                  } else {
+                  } else if (otherGuards || !deferredEffects) {
                     trackIframe(m.target);
+                  } else if (prefs.reduceCardEffects) {
+                    hostEffectSeen.delete(m.target);
+                    effectRescan = true;
                   }
                 } else if (
                   prefs.blockCardAudio &&
@@ -3416,14 +3621,21 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
                   if (prefs.freezeCardAnimations && (m.attributeName === "class" || m.attributeName === "style")) {
                     needAnim = true;
                   }
-                  if (prefs.reduceCardEffects && !applyingHostEffects && m.attributeName === "style" && isInsideMesTextOrShadow(m.target)) {
+                  if (prefs.reduceCardEffects && !applyingHostEffects && (m.attributeName === "style" || m.attributeName === "class") &&
+                      !isThemeMessageShell(m.target) && isInsideMesTextOrShadow(m.target)) {
+                    // A MutationObserver delivers our own writes asynchronously,
+                    // after the old applyingHostEffects boolean is already false.
+                    if (m.attributeName === "style" && hostStyleWrites.has(m.target) &&
+                        hostStyleWrites.get(m.target) === (m.target.style?.cssText ?? m.target.getAttribute?.("style"))) continue;
                     patchedHostEffectOwners.delete(m.target);
-                    if (!isThemeMessageShell(m.target)) effectRoots.add(m.target);
+                    hostEffectSeen.delete(m.target);
+                    effectRoots.add(m.target);
                   }
                 }
                 continue;
               }
-              for (const rem of m.removedNodes) {
+              if (prefs.reduceCardEffects && (m.addedNodes.length || m.removedNodes.length)) effectRescan = true;
+              if (otherGuards || !deferredEffects) for (const rem of m.removedNodes) {
                 if (rem?.nodeType !== 1) continue;
                 if (rem.nodeName === "IFRAME" && !chatEl?.contains(rem)) cleanupFrameState(rem);
                 else if (rem.querySelectorAll) {
@@ -3435,27 +3647,19 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
               for (const add of m.addedNodes) {
                 if (add?.nodeType !== 1) continue;
                 if (add.hasAttribute?.(FRAME_STYLE_ATTR) || add.id === HOST_STYLE_ID) continue;
-                scanSubtreeIframes(add);
-                scanShadowRootsInSubtree(add);
+                if (otherGuards || !deferredEffects) scanSubtreeIframes(add);
+                if (prefs.blockCardAudio || prefs.freezeCardAnimations || !deferredEffects) scanShadowRootsInSubtree(add);
                 if (prefs.blockCardAudio) scanAudioSubtree(add);
                 if (prefs.freezeCardAnimations) needAnim = true;
-                if (prefs.reduceCardEffects && !applyingHostEffects) {
-                  if (isInsideMesTextOrShadow(add)) effectRoots.add(add);
-                  else for (const body of tryCall(() => add.querySelectorAll?.(".mes_text") || [], [])) effectRoots.add(body);
-                }
+
               }
             }
             if (needAnim) scheduleAnimationScan();
-            if (effectRoots.size > 0) {
-              applyingHostEffects = true;
-              try {
-                for (const er of effectRoots) {
-                  patchScopedEffects(er, hostEffectsSavedStyles, patchedHostEffectOwners, null, win, 180);
-                }
-              } finally {
-                applyingHostEffects = false;
-              }
+            if (effectRescan) queueHostEffectScan(true);
+            for (const er of effectRoots) {
+              queueHostEffectScope(er);
             }
+            if (effectRoots.size && deferredEffects) armEffectWork(EFFECT_SETTLE_MS, true);
           });
           chatObserver.observe(chatEl, {
             childList: true,
@@ -3468,21 +3672,11 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
 
     if (chatEl) {
-      scanSubtreeIframes(chatEl);
-      scanShadowRootsInSubtree(chatEl);
+      if (prefs.blockCardAudio || prefs.freezeCardAnimations || prefs.stabilizeCardLayout || !deferredEffects) scanSubtreeIframes(chatEl);
+      if (prefs.blockCardAudio || prefs.freezeCardAnimations || !deferredEffects) scanShadowRootsInSubtree(chatEl);
       if (prefs.blockCardAudio) scanAudioSubtree(chatEl);
       if (prefs.freezeCardAnimations) scanAnimationsInHost();
-      if (prefs.reduceCardEffects) {
-        applyingHostEffects = true;
-        try {
-          const bodies = tryCall(() => chatEl.querySelectorAll?.(".mes_text") || [], []);
-          for (const body of bodies) {
-            patchScopedEffects(body, hostEffectsSavedStyles, patchedHostEffectOwners, null, win, 180);
-          }
-        } finally {
-          applyingHostEffects = false;
-        }
-      }
+      if (prefs.reduceCardEffects) queueHostEffectScan(true);
     }
     syncAllChatShadows();
   }
@@ -3538,6 +3732,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       }
     }
     if (!prefs.reduceCardEffects) {
+      resetHostEffectWork();
       clearHostOverlayMarkers();
       restoreSavedStyleList(hostEffectsSavedStyles);
       patchedHostEffectOwners = new WeakSet();
