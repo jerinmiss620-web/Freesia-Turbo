@@ -66,7 +66,7 @@ try{
   firstRow.querySelector(".ft-od-grip").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}));
   assert(pref.get("orbDockItems")[1].ref.id==="test-orb-0","ordering not persisted");
   const take=[...panel.querySelectorAll(".ft-od-row")].find(r=>r.textContent.includes("测试球 test-orb-0")).querySelector('button[aria-label="取出"]');
-  take.click();assert(!document.querySelector(".ft-od-panel")&&getComputedStyle(orbs[0]).display==="inline-flex"&&orbs[0].style.getPropertyPriority("display")==="important","take did not restore exact inline display or close panel");
+  take.click();assert(!document.querySelector(".ft-od-panel")&&getComputedStyle(orbs[0]).display!=="none"&&orbs[0].style.getPropertyValue("display")==="inline-flex"&&orbs[0].style.getPropertyPriority("display")==="important","take did not restore exact inline display or close panel");
   orbs[0].click();assert(clicks===1,"original orb action lost");
   dock.recallAll();assert(getComputedStyle(orbs[0]).display==="none","recall did not rehide");
   dock.releaseAll();assert(orbs.every(o=>getComputedStyle(o).display!=="none"),"release all failed");dock.recallAll();

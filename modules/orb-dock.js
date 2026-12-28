@@ -158,6 +158,15 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
     const node=item.el;if(node.getAttribute(MARK)!=="1")node.setAttribute(MARK,"1");
     if(check&&win.getComputedStyle(node).display!=="none")forceInline(item);
   }
+  function hideBatch(entries){
+    // All marker writes first, then read computed display once per target.
+    // Inline-important fallbacks are applied last: no write/read ping-pong
+    // while many registered balls are restored during startup.
+    const live=entries.filter(item=>enabled&&!item.taken&&!item.suspended&&item.el?.isConnected);
+    for(const item of live)hide(item,false);
+    const overrides=live.filter(item=>win.getComputedStyle(item.el).display!=="none");
+    for(const item of overrides)forceInline(item);
+  }
   function safeSaved(node,ref){
     if(!node||!node.isConnected||node.ownerDocument!==doc||isProtected(node)||looksLikePopup(node)||node.querySelector?.(PROTECTED))return false;
     const style=win.getComputedStyle(node);
@@ -204,17 +213,18 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
   }
   function reconcile({retry=false}={}){
     if(!enabled||disposed)return;
-    let changed=false;
+    let changed=false;const toHide=[];
     for(const item of items){
       if(item.el&&!item.el.isConnected){restore(item);item.el=null;item.taken=false;item.suspended=false;changed=true;}
       if(!item.el&&item.ref){
         const node=resolveOrb(item.ref,doc);
         if(node&&safeSaved(node,item.ref)&&!items.some(other=>other!==item&&other.el&&(other.el===node||other.el.contains(node)||node.contains(other.el)))){
-          item.el=node;item.badge=explicitBadge(node);hide(item);changed=true;
+          item.el=node;item.badge=explicitBadge(node);toHide.push(item);changed=true;
         }
       }
-      if(retry&&item.suspended){item.suspended=false;item.rewrites=[];hide(item);changed=true;}
+      if(retry&&item.suspended){item.suspended=false;item.rewrites=[];toHide.push(item);changed=true;}
     }
+    hideBatch(toHide);
     // The observer's watched parent set may have changed, even for missing IDs.
     rebuildObserver();notify(changed||retry);
   }
@@ -241,7 +251,8 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
     items.splice(i,1);items.splice(j,0,item);setPref();notify();
   }
   function all(take){
-    for(const item of items){if(!item.el?.isConnected)continue;item.taken=take;item.suspended=false;item.rewrites=[];if(take)restore(item);else hide(item);}
+    for(const item of items){if(!item.el?.isConnected)continue;item.taken=take;item.suspended=false;item.rewrites=[];if(take)restore(item);}
+    if(!take)hideBatch(items);
     message=take?"已取出全部悬浮球，原样式不变。":"已收回全部悬浮球。";notify();
   }
   function savePosition(){pref.set("orbDockPosition",{side,top});}
