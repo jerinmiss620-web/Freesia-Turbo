@@ -1,3 +1,4 @@
+import {captureOrbSkin,normalizeSkin,renderOrbSkin,syncDockTheme} from "./orb-dock-visual.js";
 // 悬浮寮 · opt-in display organization. Explicit targets only; never crawl chat.
 const ROOT="ft-orb-dock", MARK="data-ft-orb-parked", STYLE="ft-orb-dock-hide";
 const MAX_ITEMS=60;
@@ -16,50 +17,75 @@ const STATIC_CLASS=/^[a-zA-Z_][\w-]*$/;
 const TRANSIENT=/^(?:active|open|show|hide|hidden|hover|dragging|done|ready|loading|unread|is-.+|has-.+)$/i;
 const text=(node,value)=>{if(node&&node.textContent!==String(value))node.textContent=String(value);};
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
-const keyOf=ref=>ref?.kind==="id"?"id:"+ref.id:ref?.kind==="child"?"child:"+ref.parentId+":"+ref.tag+":"+ref.classes.join("."):"";
+const plainKey=ref=>ref?.kind==="id"?"id:"+ref.id:ref?.kind==="child"?"child:"+ref.parentId+":"+ref.tag+":"+ref.classes.join("."):"";
+const keyOf=ref=>(ref?.shadowHosts?.length?"shadow:"+JSON.stringify(ref.shadowHosts)+":":"")+plainKey(ref);
 const safeName=(value,fallback="悬浮球")=>String(value||fallback).trim().replace(/\s+/g," ").slice(0,80)||fallback;
-const isProtected=el=>!el||BLOCKED_TAGS.has(String(el.tagName).toUpperCase())||Boolean(el.closest?.(PROTECTED));
+const parentOf=el=>el?.parentElement||el?.getRootNode?.()?.host||null;
+const openScope=(el,doc)=>{let scope=el?.getRootNode?.();while(scope&&scope!==doc){if(!scope.host||scope.host.shadowRoot!==scope)return false;scope=scope.host.getRootNode();}return scope===doc;};
+const isProtected=el=>{if(!el||BLOCKED_TAGS.has(String(el.tagName).toUpperCase()))return true;for(let n=el;n;n=n.getRootNode?.()?.host){if(n.closest?.(PROTECTED))return true;}return false;};
+const CRITICAL="#chat,#top-bar,#send_form,#form_sheld,#extensions_settings,#extensions_settings2,#"+ROOT;
 function looksLikePopup(el){
   const meta=(el.id+" "+el.getAttribute("class")).toLowerCase();
   return /(?:^|[-_\s])(panel|menu|modal|dialog|popup|popover|drawer|tooltip|sheet|dropdown)(?:$|[-_\s])/.test(meta)&&!/(?:orb|ball|fab|launch|trigger|toggle|float|button)/.test(meta);
 }
-function rectIsOrb(rect,win){return rect&&rect.width>=16&&rect.height>=16&&rect.width<=Math.min(320,win.innerWidth*.8)&&rect.height<=Math.min(320,win.innerHeight*.65);}
+function rectIsOrb(rect,win){return rect&&rect.width>=16&&rect.height>=16&&rect.width<=Math.min(360,win.innerWidth*.9)&&rect.height<=Math.min(320,win.innerHeight*.65);}
 function smallSafe(el,win){
-  return !isProtected(el)&&!looksLikePopup(el)&&rectIsOrb(el.getBoundingClientRect(),win)&&!el.querySelector?.(PROTECTED);
+  return !isProtected(el)&&!looksLikePopup(el)&&rectIsOrb(el.getBoundingClientRect(),win)&&!el.querySelector?.(CRITICAL);
 }
 // Walk only the user-picked target's ancestors. A fixed mouse-through shell
 // can have an interactive child; never hide its whole panel/sibling menus.
 export function pickOrb(target,win){
   const doc=win.document;
   while(target&&target.namespaceURI==="http://www.w3.org/2000/svg")target=target.parentElement;
-  if(!target||target.ownerDocument!==doc||target.getRootNode()!==doc||isProtected(target))return null;
-  let interactive=null;
-  for(let el=target,i=0;el&&i<9&&el!==doc.body&&el!==doc.documentElement;el=el.parentElement,i++){
+  if(!target||target.ownerDocument!==doc||!openScope(target,doc)||isProtected(target))return null;
+  let interactive=null,semantic=null;
+  for(let el=target,i=0;el&&i<16&&el!==doc.body&&el!==doc.documentElement;el=parentOf(el),i++){
     if(isProtected(el))return null;
-    const cs=win.getComputedStyle(el);
-    if(!interactive&&(el.matches("button,[role=button],a")||/(?:orb|ball|fab|launch|trigger)/i.test(el.id+" "+el.getAttribute("class")))&&cs.pointerEvents!=="none"&&smallSafe(el,win))interactive=el;
-    if(cs.position==="fixed"){
-      if(interactive&&interactive!==el)return interactive;
-      if(cs.pointerEvents!=="none"&&smallSafe(el,win))return el;
-      return null;
+    const cs=win.getComputedStyle(el),action=el.matches("button,[role=button],a");
+    if(cs.pointerEvents!=="none"&&smallSafe(el,win)){
+      if(!semantic&&action)semantic=el;
+      if(!interactive&&(action||/^(pointer|grab|grabbing)$/.test(cs.cursor)||/(?:orb|ball|fab|launch|trigger)/i.test(el.id+" "+el.getAttribute("class"))))interactive=el;
     }
-    if(cs.position==="absolute"&&[doc.body,doc.documentElement,doc.getElementById("sheld")].includes(el.parentElement)&&Number(cs.zIndex)>=10&&cs.pointerEvents!=="none"&&smallSafe(el,win))return interactive||el;
+    if(cs.position==="fixed"||cs.position==="absolute"&&([doc.body,doc.documentElement,doc.getElementById("sheld")].includes(el.parentNode)||el.parentNode?.host)&&(Number(cs.zIndex)>=10||el.parentNode?.host)){
+      // A fixed button is the orb, never its inherited-cursor <i>/<span>.
+      // For a fixed shell with a separate menu/window, retain that sibling.
+      if(cs.pointerEvents!=="none"&&smallSafe(el,win)){
+        if(!action&&semantic&&semantic!==el&&Array.from(el.children).some(ch=>!ch.contains(semantic)&&looksLikePopup(ch)))return semantic;
+        return el;
+      }
+      return semantic||interactive;
+    }
   }
   return null;
 }
 function normalizeRef(raw){
   if(!raw||typeof raw!=="object")return null;
-  if(raw.kind==="id"&&typeof raw.id==="string"&&raw.id.length>0&&raw.id.length<=180&&/^[A-Z][A-Z0-9-]*$/.test(raw.tag||""))return {kind:"id",id:raw.id,tag:raw.tag,parentId:typeof raw.parentId==="string"?raw.parentId.slice(0,180):""};
-  if(raw.kind==="child"&&typeof raw.parentId==="string"&&raw.parentId.length>0&&raw.parentId.length<=180&&/^[A-Z][A-Z0-9-]*$/.test(raw.tag||"")&&Array.isArray(raw.classes)&&raw.classes.length>0&&raw.classes.length<=3&&raw.classes.every(c=>typeof c==="string"&&STATIC_CLASS.test(c)))return {kind:"child",parentId:raw.parentId,tag:raw.tag,classes:[...raw.classes]};
+  const hosts=raw.shadowHosts;
+  if(hosts!==undefined&&(!Array.isArray(hosts)||!hosts.length||hosts.length>5||hosts.some(h=>typeof h!=="string"||!h||h.length>180)))return null;
+  const scope=hosts?{shadowHosts:[...hosts]}:{};
+  if(raw.kind==="id"&&typeof raw.id==="string"&&raw.id.length>0&&raw.id.length<=180&&/^[A-Z][A-Z0-9-]*$/.test(raw.tag||""))return {kind:"id",id:raw.id,tag:raw.tag,parentId:typeof raw.parentId==="string"?raw.parentId.slice(0,180):"",...scope};
+  if(raw.kind==="child"&&typeof raw.parentId==="string"&&raw.parentId.length>0&&raw.parentId.length<=180&&/^[A-Z][A-Z0-9-]*$/.test(raw.tag||"")&&Array.isArray(raw.classes)&&raw.classes.length>0&&raw.classes.length<=3&&raw.classes.every(c=>typeof c==="string"&&STATIC_CLASS.test(c)))return {kind:"child",parentId:raw.parentId,tag:raw.tag,classes:[...raw.classes],...scope};
   return null;
 }
 function directMatches(parent,ref){return Array.from(parent?.children||[]).filter(e=>e.tagName===ref.tag&&ref.classes.every(c=>e.classList.contains(c)));}
+function findScope(ref,doc,watch){
+  let scope=doc;
+  for(const id of ref?.shadowHosts||[]){
+    const host=scope.getElementById(id);if(!host)return null;
+    if(host.parentNode)watch?.add(host.parentNode);
+    scope=host.shadowRoot;if(!scope)return null;
+    watch?.add(scope);
+  }
+  return scope;
+}
+function savedParent(ref,scope,doc){return ref.parentId==="$body"?doc.body:ref.parentId==="$root"?scope:ref.parentId?scope.getElementById(ref.parentId):null;}
 export function resolveOrb(ref,doc){
   if(!ref)return null;
-  const parent=ref.parentId==="$body"?doc.body:ref.parentId?doc.getElementById(ref.parentId):null;
+  const scope=findScope(ref,doc);if(!scope)return null;
+  const parent=savedParent(ref,scope,doc);
   if(ref.kind==="id"){
-    const el=doc.getElementById(ref.id);
-    if(!el||el.tagName!==ref.tag||(ref.parentId&&(!parent||el.parentElement!==parent)))return null;
+    const el=scope.getElementById(ref.id);
+    if(!el||el.tagName!==ref.tag||(ref.parentId&&(!parent||el.parentNode!==parent)))return null;
     return isProtected(el)||looksLikePopup(el)?null:el;
   }
   if(!parent||parent.closest?.(PROTECTED))return null;
@@ -68,15 +94,15 @@ export function resolveOrb(ref,doc){
   return el&&!isProtected(el)&&!looksLikePopup(el)?el:null;
 }
 export function orbIdentity(el,win){
-  const doc=win.document,parent=el.parentElement,parentId=parent===doc.body?"$body":parent?.id||"";
-  if(el.id&&el.id.length<=180&&doc.getElementById(el.id)===el){
-    // An exact ID lookup, never a broad DOM radar. Refuse duplicate IDs.
-    const escaped=win.CSS?.escape?.(el.id);
-    if(!escaped||doc.querySelectorAll("#"+escaped).length===1)return {kind:"id",id:el.id,tag:el.tagName,parentId};
-  }
+  const doc=win.document,scope=el.getRootNode(),parent=el.parentNode,parentId=parent===doc.body?"$body":parent===scope?"$root":parent?.id||"";
+  const hosts=[];
+  const unique=(root,id,node)=>{const escaped=win.CSS?.escape?.(id);return root.getElementById(id)===node&&(!escaped||root.querySelectorAll("#"+escaped).length===1);};
+  for(let r=scope;r!==doc;){const host=r.host;if(!host?.id||host.id.length>180||host.shadowRoot!==r)return null;r=host.getRootNode();if(!unique(r,host.id,host))return null;hosts.unshift(host.id);}
+  const shadowHosts=hosts.length?{shadowHosts:hosts}:{};
+  if(el.id&&el.id.length<=180&&unique(scope,el.id,el))return {kind:"id",id:el.id,tag:el.tagName,parentId,...shadowHosts};
   if(parentId){
     const classes=Array.from(el.classList).filter(c=>STATIC_CLASS.test(c)&&!TRANSIENT.test(c)).slice(0,3);
-    const ref=normalizeRef({kind:"child",parentId,tag:el.tagName,classes});
+    const ref=normalizeRef({kind:"child",parentId,tag:el.tagName,classes,...shadowHosts});
     if(ref&&resolveOrb(ref,doc)===el)return ref;
   }
   return null;
@@ -86,26 +112,27 @@ export function normalizeOrbItems(raw){
   for(const e of Array.isArray(raw)?raw:[]){
     const ref=normalizeRef(e?.ref),key=keyOf(ref);
     if(!ref||!key||seen.has(key))continue;
-    seen.add(key);items.push({id:key,ref,name:safeName(e.name,ref.id||ref.classes?.join(".")||"悬浮球")});
+    seen.add(key);const skin=normalizeSkin(e.skin);items.push({id:key,ref,name:safeName(e.name,ref.id||ref.classes?.join(".")||"悬浮球"),...(skin?{skin}:{})});
     if(items.length>=MAX_ITEMS)break;
   }
   return items;
 }
 function explicitBadge(el){
   if(!el)return "";
-  const raw=el.getAttribute("data-dock-badge")||el.getAttribute("data-unread-count")||el.getAttribute("data-unread");
+  const raw=el.getAttribute("data-fm-unread")||el.getAttribute("data-dock-badge")||el.getAttribute("data-unread-count")||el.getAttribute("data-unread");
   if(raw&&raw!=="false"&&raw!=="0"){const n=Number(raw);return Number.isInteger(n)&&n>0?String(Math.min(99,n))+(n>99?"+":""):"•";}
   const status=el.getAttribute("data-dock-status");
   return status==="done"||status==="ready"?"✓":status==="busy"||status==="loading"?"•":"";
 }
 function labelFor(el){return safeName(el.getAttribute("aria-label")||el.getAttribute("title")||el.getAttribute("data-tooltip")||el.id||Array.from(el.classList||[]).find(c=>!TRANSIENT.test(c)),"悬浮球");}
-const ATTRS=["style",MARK,"data-unread","data-unread-count","data-dock-badge","data-dock-status"];
+const ATTRS=["style","hidden",MARK,"data-fm-unread","data-unread","data-unread-count","data-dock-badge","data-dock-status"];
 export function createOrbDock({win=window,settingsStore,context=()=>null,onChange=()=>{}}={}){
   const doc=win.document,pref=settingsStore||{get:(_k,d)=>d,set:()=>{}};
-  let items=[],enabled=false,disposed=false,loaded=false,touched=false,serial=0,root=null,handle=null,panel=null,picker=null,selected=null;
+  let items=[],enabled=false,disposed=false,loaded=false,touched=false,serial=0,root=null,handle=null,panel=null,picker=null,managing=false;
   let observer=null,scanTimer=null,tailTimer=null,picking=false,tail=false,drag=null,source=null,readyEvent=null,readyOff=null;
   let side="right",top=.42,message="",lastSignature="",suppressClick=false;
-  const setPref=()=>pref.set("orbDockItems",items.filter(e=>e.ref).map(({ref,name})=>({ref,name})));
+  const sheets=new Map();
+  const setPref=()=>pref.set("orbDockItems",items.filter(e=>e.ref).map(({ref,name,skin})=>({ref,name,...(skin?{skin:normalizeSkin(skin)}:{})})));
   const el=(tag,cls,txt)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n;};
   function button(label,icon,fn,cls=""){
     const b=el("button","ft-od-btn "+cls);b.type="button";b.title=label;b.setAttribute("aria-label",label);
@@ -127,19 +154,21 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
   function notify(render=true){
     const state=snapshot(),unread=enabled?items.filter(e=>e.el?.isConnected&&!e.taken&&!e.suspended&&explicitBadge(e.el)).length:0;
     if(handle){const count=handle.querySelector(".ft-od-count"),dot=handle.querySelector(".ft-od-dot");text(count,state.parked);if(dot&&dot.hidden!==!unread)dot.hidden=!unread;const label="悬浮寮 · 已收纳 "+state.parked+" 个"+(unread?" · "+unread+" 个有提醒":"");if(handle.title!==label)handle.title=label;if(handle.getAttribute("aria-label")!==label)handle.setAttribute("aria-label",label);}
+    if(picker)text(picker.querySelector(".ft-od-pick-status"),"连续点选悬浮球 · 已收纳 "+state.parked+" 个"+(message?" · "+message:""));
     if(render&&panel)renderPanel();
     const sig=JSON.stringify(state);
     if(sig!==lastSignature){lastSignature=sig;try{onChange(state);}catch{}}
   }
-  function inject(){
-    if(doc.getElementById(STYLE))return;
+  function inject(scope=doc){
+    if(sheets.has(scope))return;
     const st=el("style");st.id=STYLE;
     // Scoped to explicitly selected roots. Display:none removes paint for the
     // entire subtree; no global descendant CSS, no modification of theme cards.
-    st.textContent='html body ['+MARK+'="1"]{display:none!important;visibility:hidden!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:none!important;filter:none!important;animation:none!important;transition:none!important;will-change:auto!important;pointer-events:none!important}';
-    (doc.head||doc.documentElement).append(st);
+    st.textContent=(scope===doc?'html body ':'')+'['+MARK+'="1"]{display:none!important;visibility:hidden!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:none!important;filter:none!important;animation:none!important;transition:none!important;will-change:auto!important;pointer-events:none!important}';
+    (scope===doc?(doc.head||doc.documentElement):scope).append(st);sheets.set(scope,st);
   }
   function restore(item){
+    item.expansion?.disconnect();item.expansion=null;
     const node=item.el;if(!node)return;
     if(node.getAttribute(MARK)==="1")node.removeAttribute(MARK);
     if(item.forced&&node.style.getPropertyValue("display")==="none"&&node.style.getPropertyPriority("display")==="important"){
@@ -155,7 +184,8 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
   }
   function hide(item,check=true){
     if(!enabled||item.taken||item.suspended||!item.el?.isConnected)return;
-    const node=item.el;if(node.getAttribute(MARK)!=="1")node.setAttribute(MARK,"1");
+    item.expansion?.disconnect();item.expansion=null;
+    const node=item.el;inject(node.getRootNode());if(node.getAttribute(MARK)!=="1")node.setAttribute(MARK,"1");
     if(check&&win.getComputedStyle(node).display!=="none")forceInline(item);
   }
   function hideBatch(entries){
@@ -168,9 +198,9 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
     for(const item of overrides)forceInline(item);
   }
   function safeSaved(node,ref){
-    if(!node||!node.isConnected||node.ownerDocument!==doc||isProtected(node)||looksLikePopup(node)||node.querySelector?.(PROTECTED))return false;
+    if(!node||!node.isConnected||node.ownerDocument!==doc||isProtected(node)||looksLikePopup(node)||node.querySelector?.(CRITICAL))return false;
     const style=win.getComputedStyle(node);
-    if(style.display==="none")return style.position==="fixed"||style.position==="absolute"||!!(ref.parentId&&node.parentElement&&win.getComputedStyle(node.parentElement).position==="fixed");
+    if(style.display==="none")return style.position==="fixed"||style.position==="absolute"||!!(ref.parentId&&parentOf(node)&&win.getComputedStyle(parentOf(node)).position==="fixed");
     return pickOrb(node,win)===node;
   }
   function rebuildObserver(){
@@ -179,8 +209,10 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
     const roots=new Map(),parents=new Set();
     if(doc.body)parents.add(doc.body);
     for(const item of items){
-      if(item.el?.isConnected){roots.set(item.el,item);if(item.el.parentElement)parents.add(item.el.parentElement);}
-      const id=item.ref?.parentId;if(id&&id!=="$body"){const p=doc.getElementById(id);if(p&&!p.closest(PROTECTED))parents.add(p);}
+      if(item.el?.isConnected){roots.set(item.el,item);if(item.el.parentNode)parents.add(item.el.parentNode);}
+      const scope=findScope(item.ref,doc,parents),p=scope&&item.ref&&savedParent(item.ref,scope,doc);
+      if(p&&!p.closest?.(PROTECTED))parents.add(p);
+      if(item.el?.isConnected)for(let r=item.el.getRootNode();r?.host;r=r.host.getRootNode()){parents.add(r);if(r.host.parentNode)parents.add(r.host.parentNode);}
     }
     observer=new win.MutationObserver(records=>{
       if(!enabled||disposed)return;
@@ -208,6 +240,7 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
       if(needsResolve&&!scanTimer)scanTimer=win.setTimeout(()=>{scanTimer=null;reconcile();},150);
       if(changed)notify();
     });
+    for(const [scope,st] of sheets)if(scope!==doc&&!scope.host?.isConnected){st.remove();sheets.delete(scope);}
     for(const parent of parents)observer.observe(parent,{childList:true});
     for(const [node] of roots)observer.observe(node,{attributes:true,attributeFilter:ATTRS,childList:parents.has(node)});
   }
@@ -219,7 +252,7 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
       if(!item.el&&item.ref){
         const node=resolveOrb(item.ref,doc);
         if(node&&safeSaved(node,item.ref)&&!items.some(other=>other!==item&&other.el&&(other.el===node||other.el.contains(node)||node.contains(other.el)))){
-          item.el=node;item.badge=explicitBadge(node);toHide.push(item);changed=true;
+          item.el=node;item.skin=captureOrbSkin(node,win)||item.skin;item.badge=explicitBadge(node);toHide.push(item);changed=true;
         }
       }
       if(retry&&item.suspended){item.suspended=false;item.rewrites=[];toHide.push(item);changed=true;}
@@ -234,8 +267,47 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
     if(!node||items.length>=MAX_ITEMS||items.some(e=>e.el&&(e.el===node||e.el.contains(node)||node.contains(e.el))))return false;
     const ref=orbIdentity(node,win),key=keyOf(ref);
     if(key&&items.some(e=>e.id===key))return false;
-    const item={id:key||"session:"+(++serial),ref,name:labelFor(node),el:node,taken:false,forced:false,suspended:false,badge:explicitBadge(node)};
-    items.push(item);hide(item);setPref();rebuildObserver();message=ref?"已收纳 "+item.name:"已收纳 "+item.name+"（当前页面有效，刷新后需重新选择）";notify();return true;
+    const item={id:key||"session:"+(++serial),ref,name:labelFor(node),el:node,taken:false,forced:false,suspended:false,badge:explicitBadge(node),skin:captureOrbSkin(node,win)};
+    items.push(item);hide(item);setPref();rebuildObserver();message=ref?"":"此球仅本页有效";notify();return true;
+  }
+  // Launch the real original trigger, not a clone and not a "take out"
+  // operation. Restore only within the same task so handlers can measure
+  // their original anchor; re-park before the browser paints.
+  function activate(item){
+    if(!enabled||!item.el?.isConnected)return;
+    if(item.taken||item.suspended){item.taken=false;item.suspended=false;item.rewrites=[];}
+    const node=item.el;
+    close();restore(item);
+    const rect=node.getBoundingClientRect();
+    const target=node.matches("button,[role=button],a,input")?node:node.querySelector("button,[role=button],a")||node;
+    const before=Array.from(node.children).filter(c=>c.nodeType===1&&c.getClientRects().length);
+    const init={bubbles:true,cancelable:true,composed:true,view:win,button:0,detail:1,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2};
+    // Reuse the standalone dock's Pointer/Mouse/Click proxy sequence.
+    // Synthetic pointers cannot own native capture: temporarily neutralize
+    // capture on only these two selected nodes and restore immediately.
+    const patches=[];
+    for(const n of new Set([target,node]))for(const key of ["setPointerCapture","releasePointerCapture"]){
+      const descriptor=Object.getOwnPropertyDescriptor(n,key);
+      try{Object.defineProperty(n,key,{value:()=>{},configurable:true,writable:true});patches.push({n,key,descriptor});}catch{}
+    }
+    const send=(type,down=false)=>{try{const C=type.startsWith("pointer")?win.PointerEvent:win.MouseEvent;if(C)target.dispatchEvent(new C(type,{...init,buttons:down?1:0,pointerId:1,pointerType:"mouse",isPrimary:true}));}catch{}};
+    try{send("pointerdown",true);send("mousedown",true);send("pointerup");send("mouseup");send("click");}
+    finally{for(const {n,key,descriptor} of patches)try{if(descriptor)Object.defineProperty(n,key,descriptor);else delete n[key];}catch{}}
+    // An orb that turns into its own panel must remain usable until
+    // collapsed. Observe just that selected element, not the page.
+    if(node.isConnected){
+      const after=node.getBoundingClientRect();
+      const expanded=()=>{const r=node.getBoundingClientRect();return r.width>rect.width+24||r.height>rect.height+24||Array.from(node.children).some(c=>!before.includes(c)&&c.getClientRects().length&&(/panel|menu|popup|dialog|popover/i.test(c.id+" "+c.className)||c.getBoundingClientRect().width>rect.width+24||c.getBoundingClientRect().height>rect.height+24));};
+      if((after.width||after.height)&&expanded()){
+        item.taken=true;
+        const observers=[];
+        const finish=()=>{if(!enabled||!node.isConnected||!item.taken||!expanded()){item.expansion?.disconnect();item.expansion=null;if(enabled&&node.isConnected&&item.taken){item.taken=false;hide(item);notify();}}};
+        if(win.ResizeObserver){const ro=new win.ResizeObserver(finish);ro.observe(node);observers.push(ro);}
+        if(win.MutationObserver){const mo=new win.MutationObserver(finish);mo.observe(node,{attributes:true,attributeFilter:["class","style","hidden"],childList:true});for(const ch of Array.from(node.children).slice(0,24))mo.observe(ch,{attributes:true,attributeFilter:["class","style","hidden","open"]});observers.push(mo);}
+        item.expansion={disconnect:()=>observers.forEach(o=>o.disconnect())};
+      }else hide(item);
+    }
+    notify(false);
   }
   function toggleItem(item){
     if(!enabled||!item.el?.isConnected)return;
@@ -263,11 +335,11 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
   function onPanelKey(e){if(panel&&e.key==="Escape"){e.preventDefault();close();}}
   function close(){
     doc.removeEventListener("pointerdown",onOutside,true);doc.removeEventListener("keydown",onPanelKey,true);
-    panel?.remove();panel=null;selected=null;notify(false);
+    panel?.remove();panel=null;managing=false;notify(false);
   }
   function open(){
     if(!enabled||disposed||!root)return false;
-    stopPicker();
+    stopPicker();syncDockTheme(root,win);
     if(!panel){panel=el("section","ft-od-panel");panel.setAttribute("role","dialog");panel.setAttribute("aria-label","悬浮寮");root.append(panel);doc.addEventListener("pointerdown",onOutside,true);doc.addEventListener("keydown",onPanelKey,true);}
     // Only explicit opening/re-matching resolves saved IDs; no background traversal.
     reconcile();renderPanel();notify(false);return true;
@@ -275,17 +347,28 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
   function renderPanel(){
     if(!panel)return;
     panel.replaceChildren();
-    const head=el("div","ft-od-head"),title=el("strong","","悬浮寮");
-    head.append(title,button("关闭","xmark",close));panel.append(head);
-    if(selected){
-      const info=el("div","ft-od-note","确认收纳「"+labelFor(selected)+"」？仅收纳这个悬浮球，不关闭它的脚本。");
-      const row=el("div","ft-od-actions");row.append(button("确认收纳",null,()=>{const target=selected;selected=null;if(!capture(target)){message="目标已失效、已收纳或不能安全收纳。";notify();}}),button("取消",null,()=>{selected=null;renderPanel();}));panel.append(info,row);return;
+    panel.dataset.managing=String(managing);
+    const row=el("div","ft-od-dock-row"),tools=el("div","ft-od-tools");
+    tools.append(button("连续点选收纳","crosshairs",startPicker,"ft-od-pick"),button(managing?"返回图标":"管理","gear",()=>{managing=!managing;renderPanel();},"ft-od-manage"),button("关闭","xmark",close));
+    row.append(tools);
+    if(!managing){
+      for(const item of items){
+        const app=button("打开 "+item.name,"circle-dot",()=>activate(item),"ft-od-app");
+        app.replaceChildren(renderOrbSkin(doc,item.skin));app.dataset.key=item.id;
+        app.disabled=!item.el?.isConnected;
+        const badge=explicitBadge(item.el);if(badge)app.append(el("span","ft-od-icon-badge",badge));
+        row.append(app);
+      }
+      panel.append(row);
+      if(!items.length)panel.append(el("div","ft-od-note","点击准星连续点选悬浮球"));
+      if(message)panel.append(el("div","ft-od-note",message));
+      return;
     }
-    const row=el("div","ft-od-actions");
-    row.append(button("点选收纳",null,startPicker,"ft-od-pick"),button("重新匹配",null,()=>reconcile({retry:true})),button("全部取出",null,()=>{all(true);close();}),button("全部收回",null,()=>all(false)));
     panel.append(row);
-    const note=el("div","ft-od-note",message||(win.__ST_FLAT_DOCK_DESTROY__?"检测到独立悬浮寮；建议先关闭独立版，避免重复收纳。":"收纳闲置悬浮球，减少动态效果的绘制负担。取出后点击原球使用；原脚本仍运行。"));
-    panel.append(note);
+    const actions=el("div","ft-od-actions");
+    actions.append(button("重新匹配","rotate",()=>reconcile({retry:true})),button("全部取出","arrow-up-from-bracket",()=>{all(true);close();}),button("全部收回","arrow-down-to-bracket",()=>all(false)));
+    panel.append(actions);
+    if(message)panel.append(el("div","ft-od-note",message));
     const list=el("div","ft-od-list");list.setAttribute("role","list");
     if(!items.length)list.append(el("div","ft-od-note","暂无收纳项，点击准星选择一个悬浮球。"));
     for(const item of items){
@@ -301,7 +384,7 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
       const detail=el("span","ft-od-detail");detail.append(name,state);
       const action=button(item.taken||item.suspended?"收回":"取出",null,()=>toggleItem(item));action.disabled=unavailable;
       const remove=button("移出收纳（恢复原样）","xmark",()=>forget(item));
-      r.append(grip,detail,action,remove);list.append(r);
+      r.append(grip,renderOrbSkin(doc,item.skin),detail,action,remove);list.append(r);
     }
     panel.append(list);
   }
@@ -315,7 +398,7 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
     if(!picking&&!picker)return;
     picking=false;picker?.remove();picker=null;doc.removeEventListener("pointerdown",onPick,true);doc.removeEventListener("keydown",onPickKey,true);notify(false);
   }
-  function onPickKey(e){if(e.key==="Escape"){e.preventDefault();stopPicker();message="已取消点选。";open();}}
+  function onPickKey(e){if(e.key==="Escape"){e.preventDefault();stopPicker();message="";open();}}
   function onPick(e){
     if(!picking||root?.contains(e.target)||e.button!==0&&e.pointerType==="mouse")return;
     e.preventDefault();e.stopImmediatePropagation();
@@ -323,23 +406,21 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
     // Swallow only the selection gesture. A new user interaction clears it.
     doc.addEventListener("pointerdown",clearTail,true);
     tailTimer=win.setTimeout(clearTail,1200);
-    const target=(e.composedPath?.()||[e.target]).find(n=>n?.nodeType===1&&n.getRootNode()===doc);
-    const node=pickOrb(target,win);
-    if(!node){message="未找到可安全收纳的独立悬浮球，请重新点选。";stopPicker();open();return;}
-    stopPicker();open();selected=node;renderPanel();
+    const target=(e.composedPath?.()||[e.target]).find(n=>n?.nodeType===1&&n.ownerDocument===doc);
+    if(!capture(target)){message="未识别可收纳的球，请继续点选";notify(false);}
   }
   function startPicker(){
     if(!enabled)return;
     if(!win.PointerEvent){message="当前宿主不支持安全点选。";notify();return;}
-    close();clearTail();picking=true;
-    picker=el("div","ft-od-picker");picker.append(el("span","","点击要收纳的悬浮球"),button("取消点选","xmark",()=>{stopPicker();open();}));root.append(picker);
+    close();clearTail();picking=true;message="";syncDockTheme(root,win);
+    picker=el("div","ft-od-picker");picker.append(el("span","ft-od-pick-status","连续点选悬浮球"),button("完成点选","check",()=>{stopPicker();message="";open();}));root.append(picker);
     doc.addEventListener("pointerdown",onPick,{capture:true,passive:false});doc.addEventListener("keydown",onPickKey,true);notify(false);
   }
   function mount(){
     if(root||!doc.body)return;
     inject();root=el("div");root.id=ROOT;handle=button("悬浮寮","layer-group",()=>{if(suppressClick){suppressClick=false;return;}if(picking){stopPicker();open();}else if(panel)close();else open();},"ft-od-handle");
     handle.append(el("span","ft-od-count","0"));const dot=el("span","ft-od-dot");dot.hidden=true;handle.append(dot);
-    root.append(handle);doc.body.append(root);position();
+    root.append(handle);doc.body.append(root);syncDockTheme(root,win);position();
     handle.addEventListener("pointerdown",e=>{if(e.button!==0&&e.pointerType==="mouse")return;suppressClick=false;drag={id:e.pointerId,x:e.clientX,y:e.clientY,top,side,moved:false};try{handle.setPointerCapture(e.pointerId);}catch{}});
     handle.addEventListener("pointermove",e=>{if(!drag||drag.id!==e.pointerId)return;if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>6){drag.moved=true;close();}if(drag.moved){top=clamp(drag.top+(e.clientY-drag.y)/Math.max(1,win.innerHeight),.07,.9);side=e.clientX<win.innerWidth/2?"left":"right";position();}});
     handle.addEventListener("pointerup",e=>{if(!drag||drag.id!==e.pointerId)return;const moved=drag.moved;drag=null;if(moved){suppressClick=true;savePosition();}});
@@ -359,7 +440,7 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
     enabled=false;stopPicker();clearTail();close();
     observer?.disconnect();observer=null;if(scanTimer!==null)win.clearTimeout(scanTimer);scanTimer=null;unbindReady();
     for(const item of items){restore(item);item.el=null;item.taken=false;item.suspended=false;item.rewrites=[];}items=items.filter(e=>e.ref);
-    drag=null;root?.remove();root=null;handle=null;doc.getElementById(STYLE)?.remove();message="";notify(false);
+    drag=null;root?.remove();root=null;handle=null;for(const st of sheets.values())st.remove();sheets.clear();message="";notify(false);
   }
   function setEnabled(value){
     if(disposed)return false;
@@ -377,7 +458,7 @@ export function createOrbDock({win=window,settingsStore,context=()=>null,onChang
   return {boot,setEnabled,snapshot,open,close,capture,reconcile,destroy,releaseAll:()=>all(true),recallAll:()=>all(false)};
 }
 export function orbDockCardMarkup(state={}){
-  return '<div class="lt-box lt-boost-box lt-orbdock-card"><div class="lt-row"><label class="lt-switch-label"><input type="checkbox" class="lt-orbdock-chk" '+(state.enabled?"checked":"")+'><span>悬浮寮 · 收纳闲置悬浮球</span></label><span class="lt-badge-pill lt-orbdock-badge"></span></div><div class="lt-sub-status">把不用的悬浮球收起来，减少毛玻璃、动画和阴影的绘制负担。只收纳亲手选中的球，不停止原脚本。</div><div class="lt-row"><button class="lt-btn lt-orbdock-open" type="button" '+(state.enabled?"":"disabled")+'>悬浮球管理</button><span class="lt-sub-status lt-orbdock-status"></span></div></div>';
+  return '<div class="lt-box lt-boost-box lt-orbdock-card"><div class="lt-row"><label class="lt-switch-label"><input type="checkbox" class="lt-orbdock-chk" '+(state.enabled?"checked":"")+'><span>悬浮寮 · 收纳闲置悬浮球</span></label><span class="lt-badge-pill lt-orbdock-badge"></span></div><div class="lt-sub-status">把不用的悬浮球收起来，减少毛玻璃、动画和阴影的绘制负担。盒内点击图标直接打开原功能，不停止原脚本。</div><div class="lt-row"><button class="lt-btn lt-orbdock-open" type="button" '+(state.enabled?"":"disabled")+'>悬浮球管理</button><span class="lt-sub-status lt-orbdock-status"></span></div></div>';
 }
 export function syncOrbDockCard(root,s={}){
   const chk=root?.querySelector(".lt-orbdock-chk");if(!chk)return;

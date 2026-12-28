@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 const root=resolve(dirname(fileURLToPath(import.meta.url)),".."),bin=process.env.CHROME_BIN;
 assert.ok(bin,"Set CHROME_BIN to the installed Chromium/Chrome executable");
 const server=createServer(async(req,res)=>{
-  const routes={"/":"tests/fixtures/orb-dock-browser.html","/modules/orb-dock.js":"modules/orb-dock.js","/style.css":"style.css"};
+  const routes={"/":"tests/fixtures/orb-dock-browser.html","/modules/orb-dock.js":"modules/orb-dock.js","/modules/orb-dock-visual.js":"modules/orb-dock-visual.js","/style.css":"style.css"};
   const path=routes[req.url];
   if(!path){res.writeHead(404);res.end();return;}
   res.writeHead(200,{"Content-Type":path.endsWith(".js")?"text/javascript":path.endsWith(".css")?"text/css":"text/html"});

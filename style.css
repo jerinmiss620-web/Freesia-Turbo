@@ -507,17 +507,17 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
 
 #ft-sidestory-fab[data-unread="true"]::after{content:"";position:absolute;bottom:3px;left:3px;width:8px;height:8px;border-radius:50%;background:var(--SmartThemeQuoteColor,currentColor)}
 
-/* 悬浮寮 · flat, theme-inheriting and mounted only when enabled. */
+/* 悬浮寮 · compact icon launcher, solid theme tint, opt-in. */
 #ft-orb-dock{--ft-od-bg:var(--SmartThemeBlurTintColor,Canvas);--ft-od-fg:var(--SmartThemeBodyColor,CanvasText);--ft-od-border:var(--SmartThemeBorderColor,currentColor);--ft-od-accent:var(--SmartThemeQuoteColor,var(--ft-od-fg));--ft-od-top:42%;color:var(--ft-od-fg);font-family:var(--mainFontFamily,inherit);font-size:max(12px,var(--mainFontSize,1em));line-height:1.4}
 #ft-orb-dock *,#ft-orb-dock *::before,#ft-orb-dock *::after{box-sizing:border-box;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;filter:none!important;text-shadow:none!important;animation:none!important;transition:none!important}
 #ft-orb-dock [hidden]{display:none!important}
 #ft-orb-dock .ft-od-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;min-width:32px;width:auto;max-width:100%;padding:4px 9px;margin:0;font:inherit;font-size:max(12px,.95em);color:inherit;background:transparent;border:1px solid var(--ft-od-border);border-radius:10px;cursor:pointer;white-space:nowrap}
 #ft-orb-dock .ft-od-btn:disabled{opacity:.5;cursor:default}
-#ft-orb-dock .ft-od-handle{position:fixed!important;z-index:10021;top:clamp(8px,var(--ft-od-top),calc(100% - 64px));right:max(5px,env(safe-area-inset-right));left:auto;width:34px!important;min-width:34px!important;max-width:34px!important;min-height:54px;padding:5px 0!important;display:flex;flex-direction:column;gap:2px;border-radius:18px!important;border:1px solid var(--ft-od-border);background:var(--ft-od-bg)!important;color:var(--ft-od-fg)!important;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+#ft-orb-dock .ft-od-handle{position:fixed!important;z-index:2147483005;top:clamp(8px,var(--ft-od-top),calc(100% - 64px));right:max(5px,env(safe-area-inset-right));left:auto;width:34px!important;min-width:34px!important;max-width:34px!important;min-height:54px;padding:5px 0!important;display:flex;flex-direction:column;gap:2px;border-radius:18px!important;border:1px solid var(--ft-od-border);background:var(--ft-od-bg)!important;color:var(--ft-od-fg)!important;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
 #ft-orb-dock[data-side="left"] .ft-od-handle{left:max(5px,env(safe-area-inset-left));right:auto}
 #ft-orb-dock .ft-od-count{font-size:max(12px,.85em);font-variant-numeric:tabular-nums}
 #ft-orb-dock .ft-od-dot{position:absolute;top:5px;right:4px;width:7px;height:7px;background:var(--ft-od-accent);border-radius:50%}
-#ft-orb-dock .ft-od-panel{position:fixed!important;z-index:10022;right:max(46px,env(safe-area-inset-right));left:auto;top:clamp(8px,var(--ft-od-top),max(8px,calc(100dvh - min(68dvh,440px) - 12px)));width:min(340px,calc(100vw - 56px));max-height:min(68dvh,440px);display:flex;flex-direction:column;gap:8px;padding:8px;color:var(--ft-od-fg);background:var(--ft-od-bg);border:1px solid var(--ft-od-border);border-radius:12px;overflow:hidden}
+#ft-orb-dock .ft-od-panel{position:fixed!important;z-index:2147483006;right:max(46px,env(safe-area-inset-right));left:auto;top:clamp(8px,var(--ft-od-top),max(8px,calc(100dvh - min(68dvh,440px) - 12px)));width:max-content;max-width:min(324px,calc(100vw - 56px));max-height:min(68dvh,440px);display:flex;flex-direction:column;gap:6px;padding:6px;color:var(--ft-od-fg);background:var(--ft-od-bg);border:1px solid var(--ft-od-border);border-radius:12px;overflow:hidden}
 #ft-orb-dock[data-side="left"] .ft-od-panel{left:max(46px,env(safe-area-inset-left));right:auto}
 #ft-orb-dock .ft-od-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex:none}
 #ft-orb-dock .ft-od-head strong{font-size:max(12px,1em)}
@@ -533,4 +533,17 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
 #ft-orb-dock .ft-od-detail{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 #ft-orb-dock .ft-od-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #ft-orb-dock .ft-od-item-state{font-size:max(12px,.86em);opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#ft-orb-dock .ft-od-picker{position:fixed!important;z-index:10023;left:50%;transform:translateX(-50%);top:max(8px,env(safe-area-inset-top));max-width:calc(100vw - 16px);display:flex;align-items:center;gap:8px;white-space:nowrap;padding:6px 8px;background:var(--ft-od-bg);border:1px solid var(--ft-od-accent);border-radius:12px;color:var(--ft-od-fg);font-size:max(12px,1em)}
+#ft-orb-dock .ft-od-picker{position:fixed!important;z-index:2147483007;left:50%;transform:translateX(-50%);top:max(8px,env(safe-area-inset-top));max-width:calc(100vw - 16px);width:max-content;display:flex;align-items:center;gap:8px;white-space:normal;padding:6px 8px;background:var(--ft-od-bg);border:1px solid var(--ft-od-accent);border-radius:12px;color:var(--ft-od-fg);font-size:max(12px,1em)}
+
+#ft-orb-dock .ft-od-panel[data-managing="true"]{width:min(340px,calc(100vw - 56px));max-width:none}
+#ft-orb-dock .ft-od-dock-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--ft-od-border) transparent}
+#ft-orb-dock .ft-od-tools{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto}
+#ft-orb-dock .ft-od-tools .ft-od-btn,#ft-orb-dock .ft-od-actions .ft-od-btn{width:28px;min-width:28px;min-height:28px;padding:3px;border:0;border-radius:8px}
+#ft-orb-dock .ft-od-btn:hover{background:var(--ft-od-surface,var(--ft-od-bg))}
+#ft-orb-dock .ft-od-app{position:relative;flex:0 0 38px;width:38px;min-width:38px;height:38px;padding:2px;border:0;border-radius:10px;background:transparent}
+#ft-orb-dock .ft-od-skin{display:inline-flex;flex:none;align-items:center;justify-content:center;width:34px;height:34px;border-radius:8px;overflow:hidden;color:inherit;background:var(--ft-od-surface,var(--ft-od-bg));font-size:clamp(15px,1.2em,20px);line-height:1;pointer-events:none}
+#ft-orb-dock .ft-od-skin[data-round="true"]{border-radius:50%}
+#ft-orb-dock .ft-od-skin svg{display:block;width:68%;height:68%}
+#ft-orb-dock .ft-od-skin img{display:block;width:100%;height:100%;object-fit:contain}
+#ft-orb-dock .ft-od-icon-badge{position:absolute;top:0;right:0;min-width:15px;min-height:15px;border-radius:8px;padding:0 3px;line-height:15px;font-size:12px;color:var(--ft-od-bg);background:var(--ft-od-fg);font-variant-numeric:tabular-nums}
+#ft-orb-dock .ft-od-pick-status{min-width:0;overflow-wrap:anywhere}

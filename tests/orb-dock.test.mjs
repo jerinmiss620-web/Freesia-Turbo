@@ -17,3 +17,11 @@ test("display organization card is explicitly off by default and management is u
   assert.match(on,/lt-orbdock-chk" checked/);
   assert.doesNotMatch(on,/lt-orbdock-open" type="button" disabled/);
 });
+
+test("shadow-root IDs remain distinct from document IDs and invalid paths are rejected",()=>{
+  const raw={kind:"id",id:"orb",tag:"BUTTON",parentId:"$root"};
+  const items=normalizeOrbItems([{ref:raw},{ref:{...raw,shadowHosts:["host"]}},{ref:{...raw,shadowHosts:["other"]}},{ref:{...raw,shadowHosts:[""]}},{ref:{...raw,shadowHosts:["host"]}}]);
+  assert.equal(items.length,3);
+  assert.deepEqual(items[1].ref.shadowHosts,["host"]);
+  assert.notEqual(items[0].id,items[1].id);
+});
