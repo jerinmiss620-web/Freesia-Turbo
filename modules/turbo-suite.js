@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.87)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.88)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -295,7 +295,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.87";
+  const VERSION = "1.4.88";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -9008,6 +9008,15 @@ button.lt-btn.danger {
           const wrap = (fn, kind) => function(...args) {
             if (!hookToken.alive || hookToken.gen !== forensic.deepHookGen || inDeepProbe || !forensic.phase || !isTracingActive()) return Reflect.apply(fn,this,args);
             if (key === "textContent" && kind === ":get") return Reflect.apply(fn,this,args);
+            if (key === "querySelector" || key === "querySelectorAll") {
+              const t = WIN.performance.now();
+              try { return Reflect.apply(fn, this, args); }
+              finally {
+                inDeepProbe = true;
+                try { evidenceOperation(key, t, this); } catch (_) {}
+                finally { inDeepProbe = false; }
+              }
+            }
             const styleNode = this?.nodeType===1 && this.tagName==="STYLE" ? this : args.find(x=>x?.nodeType===1 && x.tagName==="STYLE");
             if (key==="textContent" && !styleNode) return Reflect.apply(fn,this,args);
             const t = WIN.performance.now();
@@ -12514,6 +12523,7 @@ button.lt-btn.danger {
     startMeta: null,
     pulse: null,
     chatMeta: null,
+    chatArray: null,
     sessionMetrics: {
       startScanMs: "unavailable",
       rafFrames: 0,
@@ -12993,7 +13003,7 @@ button.lt-btn.danger {
     removeStoredKey(STORAGE_KEY_BB_PULSE);
     if (!silentUi) {
       updateBlackBoxUi();
-      updateLiveTleUi();
+      if (!isTracingActive()) updateLiveTleUi();
     }
   }
 
@@ -13052,6 +13062,7 @@ button.lt-btn.danger {
     }
     bbEngine.chatWatching = false;
     bbEngine.chatMeta = null;
+    bbEngine.chatArray = null;
     removeStoredKey(STORAGE_KEY_BB_CHAT);
     if (!silentUi) {
       updateBlackBoxUi();
@@ -13066,6 +13077,10 @@ button.lt-btn.danger {
       updateBlackBoxUi();
       return;
     }
+    const chatId = String(ctx?.getCurrentChatId?.() ?? ctx?.chatId ?? "unknown");
+    const sameSession = bbEngine.chatWatching && bbEngine.chatMeta?.chatId === chatId
+      && bbEngine.chatArray === ctx.chat;
+    if (sameSession) return;
     stopBlackBoxChatSession({ silentUi: true });
     try {
       const chatEl = DOC.getElementById("chat");
@@ -13077,8 +13092,7 @@ button.lt-btn.danger {
           : String(ctx?.name2 || "未知角色");
       const now = Date.now();
       const mountedMesStart = chatEl ? chatEl.getElementsByClassName("mes").length : 0;
-      const risks = inspectRegexAndRendererRisks(ctx);
-
+      bbEngine.chatArray = ctx.chat;
       bbEngine.chatWatching = true;
       bbEngine.chatMeta = {
         active: true,
@@ -13113,14 +13127,25 @@ button.lt-btn.danger {
         heapRatioPeak: null,
         heapRatioLast: null,
         visibilityState: isDocHidden() ? "hidden" : "visible",
-        risks,
+        risks: null,
+        riskScanStatus: "pending",
         errors: [],
       };
+      const meta = bbEngine.chatMeta;
       flushBlackBoxChatWatch();
       // 仅低频写轻量心跳（无 rAF、无持续 DOM 观察），避免驻留期间增加耗电发热
       bbEngine.chatTimer = WIN.setInterval(() => {
-        if (!bbEngine.chatWatching || !bbEngine.chatMeta) return;
-        if (!bbEngine.streaming) flushBlackBoxChatWatch();
+        if (!bbEngine.chatWatching || bbEngine.chatMeta !== meta || bbEngine.streaming) return;
+        // Use the existing heartbeat rather than create another timer. Do not
+        // run the expensive static risk scan inside the chat-switch or test path.
+        if (meta.riskScanStatus === "pending" && !isTracingActive()) {
+          try {
+            meta.risks = inspectRegexAndRendererRisks(getSTContext());
+            meta.riskScanStatus = "complete";
+          } catch (_) { meta.riskScanStatus = "unavailable"; }
+          updateBlackBoxUi();
+        }
+        flushBlackBoxChatWatch();
       }, 4000);
       updateBlackBoxUi();
     } catch (err) {
@@ -13704,7 +13729,7 @@ button.lt-btn.danger {
 
   function updateBlackBoxUi() {
     const panel = DOC.getElementById(PANEL_ID);
-    if (!panel || state.minimized || panel.style?.display === "none") return;
+    if (!panel || state.minimized || panel.style?.display === "none" || isTracingActive()) return;
     const root = panel?.__tiRoot;
     if (!root) return;
 
@@ -16986,7 +17011,7 @@ button.lt-btn.danger {
                 <input type="checkbox" class="lt-cmg-effects-chk">
                 <span>🫥 降级卡片毛玻璃与重阴影（大幅省 GPU 退烧）</span>
               </label>
-              <div class="lt-sub-status">受限说明：开启后将关闭角色卡卡片、气泡与卡内逃逸浮层的 backdrop-filter 实时毛玻璃模糊、超大扩散阴影及 blur/drop-shadow 滤镜（保留边框与正常亮度对比度，关闭即恢复），不改动酒馆外层主题皮肤。</div>
+              <div class="lt-sub-status">受限说明：开启后将关闭消息正文内部卡片、同源 iframe 与已识别卡内逃逸浮层的 backdrop-filter 实时毛玻璃模糊、超大扩散阴影及 blur/drop-shadow 滤镜（保留边框与正常亮度对比度，关闭即恢复），保留 .mes、.mes_block、.mes_text、头像容器的主题毛玻璃和阴影。</div>
               <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频、动效、自适应高度与毛玻璃特效全部正常加载运行）</div>
             </div>` : ""}
 

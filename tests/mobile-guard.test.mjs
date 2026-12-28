@@ -179,6 +179,8 @@ test("visual guard is opt-in and restores on end, stop, disable and unload", t =
   f.controls.visual.checked = true; f.controls.visual.onchange();
   f.es.emit("stream_token_received");
   assert.equal(f.styles.size,1);
+  assert.doesNotMatch([...f.styles][0].textContent, /backdrop-filter|box-shadow/);
+  assert.match([...f.styles][0].textContent, /animation-play-state: paused/);
   f.es.emit("generation_ended");
   assert.equal(f.styles.size,0);
   f.es.emit("stream_token_received"); f.es.emit("generation_stopped");

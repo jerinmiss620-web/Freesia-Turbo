@@ -244,7 +244,7 @@ ${profileMarkup()}
     <button type="button" class="lt-btn" data-m="restore">恢复原值</button>
   </div>
   <div class="lt-sub-status">会更改酒馆原生流式帧率，测试后请恢复。不会提高已有的低帧率。其他限帧扩展请先关闭。</div>
-  <label class="lt-switch-label"><input type="checkbox" data-m="visual">滑动和流式期间减少动效与毛玻璃</label>
+  <label class="lt-switch-label"><input type="checkbox" data-m="visual">滑动和流式期间减少动效（保留主题毛玻璃）</label>
   <label class="lt-switch-label"><input type="checkbox" data-m="extend">回复结束后再减效 2 秒（仅聊天外层）</label>
   <div class="lt-sub-status" data-m="applyMessage"></div>
 </div>`;
@@ -312,8 +312,7 @@ function visualGuard(win, context) {
     // Only host message surfaces. Do not change iframe contents or script timers.
     style.textContent = `
       #chat > .mes, #chat > .mes .mes_block, #chat > .mes .mes_text {
-        transition: none !important; backdrop-filter: none !important;
-        -webkit-backdrop-filter: none !important;
+        transition: none !important;
       }
       #chat > .mes:not(.last_mes), #chat > .mes .mes_text, #chat > .mes .avatar {
         animation-play-state: paused !important;

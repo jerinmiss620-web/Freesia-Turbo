@@ -476,7 +476,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
     if (prefs.reduceCardEffects) {
       rules.push(
-        `#chat .mes_text,#chat .mes_text *,#chat .mes_text *::before,#chat .mes_text *::after,[${OVERLAY_GUARD_ATTR}],[${OVERLAY_GUARD_ATTR}] *,[${OVERLAY_GUARD_ATTR}] *::before,[${OVERLAY_GUARD_ATTR}] *::after,html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel):not(#freesia_turbo_drawer):not(#ft-update-modal-backdrop):not(#ft-charpf-modal-backdrop):not(#freesia-turbo-preflight-modal),html>:not(head):not(body):not(script):not(style):not(#freesia-turbo-panel):not(#freesia_turbo_drawer):not(#ft-update-modal-backdrop):not(#ft-charpf-modal-backdrop):not(#freesia-turbo-preflight-modal) *{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}`
+        `#chat .mes_text :not(.mes,.mes_block,.mes_text,.mesAvatarWrapper),#chat .mes_text :not(.mes,.mes_block,.mes_text,.mesAvatarWrapper)::before,#chat .mes_text :not(.mes,.mes_block,.mes_text,.mesAvatarWrapper)::after,[${OVERLAY_GUARD_ATTR}],[${OVERLAY_GUARD_ATTR}] *,[${OVERLAY_GUARD_ATTR}] *::before,[${OVERLAY_GUARD_ATTR}] *::after{backdrop-filter:none !important;-webkit-backdrop-filter:none !important;}`
       );
     }
     if (rules.length === 0) {
@@ -488,7 +488,8 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       style.id = HOST_STYLE_ID;
       doc.head.appendChild(style);
     }
-    style.textContent = rules.join("\n");
+    const css = rules.join("\n");
+    if (style.textContent !== css) style.textContent = css;
   }
 
   function splitTopLevelCss(str, delimiter) {
@@ -662,6 +663,11 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
   }
 
+  function isThemeMessageShell(el) {
+    const classes = String(el?.className || "").split(/\s+/);
+    return ["mes", "mes_block", "mes_text", "mesAvatarWrapper"].some(name => classes.includes(name));
+  }
+
   function patchComputedEffects(rootContainer, viewWin, savedList, patchedSet, maxNodes = 320) {
     if (!viewWin || typeof viewWin.getComputedStyle !== "function" || !rootContainer || !savedList) return;
     const targets = [];
@@ -672,6 +678,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
 
     for (const el of targets) {
       if (!el || el.nodeType !== 1 || !el.style || (patchedSet && patchedSet.has(el))) continue;
+      if (viewWin === win && isThemeMessageShell(el)) continue;
       if (el.hasAttribute?.(FRAME_STYLE_ATTR) || el.id === HOST_STYLE_ID) continue;
       const cs = tryCall(() => viewWin.getComputedStyle(el), null);
       if (!cs) continue;
@@ -726,6 +733,9 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       if (tag?.sheet && !sheets.includes(tag.sheet)) sheets.push(tag.sheet);
     }
     for (const sheet of sheets) {
+      // A style element in light DOM can target the entire host, not just its card.
+      // Keep its rules intact and downgrade only actual card descendants.
+      if (viewWin === win && rootContainer.nodeType === 1) continue;
       const ownerNode = tryCall(() => sheet?.ownerNode, null);
       if (ownerNode?.hasAttribute?.(FRAME_STYLE_ATTR) || ownerNode?.id === HOST_STYLE_ID) continue;
       const rules = tryCall(() => sheet?.cssRules, null);
@@ -741,6 +751,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
       if (el?.style) inlineNodes.push(el);
     }
     for (const el of inlineNodes) {
+      if (viewWin === win && isThemeMessageShell(el)) continue;
       patchEffectStyleDecl(el.style, savedList, patchedSet, el);
     }
     if (viewWin) {
@@ -1352,7 +1363,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     const tag = String(el.nodeName || "");
     if (tag === "HEAD" || tag === "BODY" || tag === "SCRIPT" || tag === "STYLE" || tag === "LINK") return false;
     const id = String(el.id || "");
-    if (ST_NATIVE_ROOT_IDS.has(id) || /^freesia/i.test(id) || /^ft-/i.test(id)) return false;
+    if (ST_NATIVE_ROOT_IDS.has(id) || /^freesia/i.test(id) || /^(?:ft-|tle-)/i.test(id) || String(el.className || "").split(/\s+/).includes("tle-chat-fade-edge-overlay")) return false;
     if (chatEl && (el === chatEl || tryCall(() => chatEl.contains(el), false))) return false;
     if (doc?.documentElement && el.parentElement === doc.documentElement) return true;
     if (doc?.body && el.parentElement === doc.body) {
@@ -3407,7 +3418,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
                   }
                   if (prefs.reduceCardEffects && !applyingHostEffects && m.attributeName === "style" && isInsideMesTextOrShadow(m.target)) {
                     patchedHostEffectOwners.delete(m.target);
-                    effectRoots.add(m.target.closest?.(".mes_text") || m.target);
+                    if (!isThemeMessageShell(m.target)) effectRoots.add(m.target);
                   }
                 }
                 continue;
@@ -3428,8 +3439,9 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
                 scanShadowRootsInSubtree(add);
                 if (prefs.blockCardAudio) scanAudioSubtree(add);
                 if (prefs.freezeCardAnimations) needAnim = true;
-                if (prefs.reduceCardEffects && !applyingHostEffects && isInsideMesTextOrShadow(add)) {
-                  effectRoots.add(add.closest?.(".mes_text") || add);
+                if (prefs.reduceCardEffects && !applyingHostEffects) {
+                  if (isInsideMesTextOrShadow(add)) effectRoots.add(add);
+                  else for (const body of tryCall(() => add.querySelectorAll?.(".mes_text") || [], [])) effectRoots.add(body);
                 }
               }
             }

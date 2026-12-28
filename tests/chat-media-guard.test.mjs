@@ -1859,3 +1859,30 @@ test("freezeCardAnimations sleeps idle card-iframe setInterval polling after gra
 
 
 
+
+
+test("card GPU degradation preserves theme message shells and only reduces card descendants", () => {
+  const env = makeEnv();
+  const outer = makeElement("div"); outer.className = "mes";
+  const avatar = makeElement("div"); avatar.className = "mesAvatarWrapper";
+  const block = makeElement("div"); block.className = "mes_block";
+  const body = makeElement("div"); body.className = "mes_text";
+  const card = makeElement("div"); card.className = "card";
+  env.chat.appendChild(outer); outer.appendChild(avatar); outer.appendChild(block); block.appendChild(body); body.appendChild(card);
+  for (const el of [outer, avatar, block, body, card]) {
+    el.style = makeCssStyleDecl({ backdropFilter: "blur(15px)", boxShadow: "0 0 40px 20px #000" });
+  }
+  env.win.getComputedStyle = el => ({ backdropFilter: el.style?.getPropertyValue?.("backdrop-filter") || "none", boxShadow: el.style?.getPropertyValue?.("box-shadow") || "none", filter: "none" });
+  env.guard.boot(); env.guard.setPref("reduceCardEffects", true);
+  for (const el of [outer, avatar, block, body]) {
+    assert.equal(el.style.getPropertyValue("backdrop-filter"), "blur(15px)");
+    assert.equal(el.style.getPropertyValue("box-shadow"), "0 0 40px 20px #000");
+  }
+  assert.equal(card.style.getPropertyValue("backdrop-filter"), "none");
+  assert.equal(card.style.getPropertyValue("box-shadow"), "none");
+  const css = env.head.children.find(el => el.id === "ft-chat-media-guard-style").textContent;
+  assert.doesNotMatch(css, /#chat \.mes_text[,\{]|html>:/);
+  env.guard.setPref("reduceCardEffects", false);
+  assert.equal(card.style.getPropertyValue("backdrop-filter"), "blur(15px)");
+  env.guard.destroy();
+});
