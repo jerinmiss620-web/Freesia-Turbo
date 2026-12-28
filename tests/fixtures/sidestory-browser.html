@@ -1,6 +1,6 @@
 <!doctype html><meta charset="utf-8"><title>Side story reader regression</title>
 <link rel="stylesheet" href="/style.css">
-<style>:root{--SmartThemeBodyColor:rgb(31,41,51);--SmartThemeBlurTintColor:rgb(244,246,248);--SmartThemeBorderColor:rgb(102,102,102);--SmartThemeQuoteColor:rgb(70,90,150)}#chat .mes_text {backdrop-filter:blur(8px); background:rgba(255,255,255,.3);container-type:inline-size}#chat .test-cqw{width:30cqw}</style>
+<style>:root{font-size:15px;--SmartThemeBodyColor:rgb(31,41,51);--SmartThemeBlurTintColor:rgb(244,246,248);--SmartThemeBorderColor:rgb(102,102,102);--SmartThemeQuoteColor:rgb(70,90,150)}#chat .mes_text {backdrop-filter:blur(8px); background:rgba(255,255,255,.3);container-type:inline-size}#chat .test-cqw{width:30cqw}</style>
 <div id="extensions_settings2"><div id="freesia_turbo_drawer"><div class="inline-drawer-header">加速侠</div><div class="ft-drawer-body"></div></div></div><div id="chat"><div class="mes" mesid="1799"><div class="mes_block"><div class="mes_text"><div class="test-cqw">正文不变</div></div></div></div></div>
 <div id="result" data-ft-result="WAIT">WAIT</div>
 <script type="module">
@@ -31,6 +31,9 @@ try{
   assert(!document.querySelector("#ft-sidestory-reader"),"reader preconstructed at rest");
   for(let i=0;i<20&&!document.querySelector("#ft-sidestory-floor-entry");i++)await wait();
   assert(document.querySelector("#ft-sidestory-floor-entry small")?.textContent==="3 篇","latest floor entry missing");
+  const floorStyle=getComputedStyle(document.querySelector("#ft-sidestory-floor-entry"));
+  assert(parseFloat(floorStyle.minHeight)>=32&&floorStyle.borderRadius==="12px"&&parseFloat(floorStyle.fontSize)>=12,"floor entry comfort bounds failed");
+  assert(parseFloat(getComputedStyle(document.querySelector("#ft-sidestory-floor-entry small")).fontSize)>=12,"floor entry small text below 12px");
   document.querySelector("#ft-sidestory-floor-entry").click();
   const text=document.querySelector("#chat .mes_text"), before=getComputedStyle(text).backdropFilter;
   for(let i=0;i<240;i++){if(document.querySelector('[data-sr="progress"]')?.textContent==="5400 篇")break;await wait();}
@@ -50,19 +53,40 @@ try{
   assert(document.querySelectorAll("#ft-sidestory-reader iframe").length===1,"reading not restored");
   document.querySelector('[data-sr="settings-tab"]').click();
   chat[0].mes+="<小剧场>历史中文番外</小剧场>";
-  const tags=document.querySelector('[data-sr="tags"]');tags.value="＜小剧场＞</小剧场>";tags.dispatchEvent(new Event("input"));
+  chat[1799].mes+="<小剧场>最新中文番外</小剧场>";
+  const tags=document.querySelector('[data-sr="tags"]');
+  assert(tags.tagName==="TEXTAREA","one-per-line tag input missing");
+  const root=document.documentElement;
+  root.style.setProperty("--SmartThemeBlurTintColor","rgb(35,35,35)");root.style.setProperty("--SmartThemeBodyColor","rgb(240,240,240)");
+  assert(getComputedStyle(tags).backgroundColor==="rgb(35, 35, 35)","textarea does not inherit dark surface");
+  assert(getComputedStyle(tags).color==="rgb(240, 240, 240)","textarea does not inherit dark text");
+  assert(getComputedStyle(document.querySelector("#ft-sidestory-reader")).borderRadius==="14px","reader radius regression");
+  for(const n of document.querySelectorAll('#ft-sidestory-reader [data-sr="settings-pane"] :is(small,b,strong,button,textarea,select,span)')){
+    if(n.getClientRects().length)assert(parseFloat(getComputedStyle(n).fontSize)>=12,"reader text below 12px: "+n.textContent);
+  }
+  tags.value="details, 小剧场";tags.dispatchEvent(new Event("input",{bubbles:true}));
   document.querySelector('[data-sr="apply"]').click();
-  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="summary"]')?.textContent.includes("收录 1 篇"))break;await wait();}
-  assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 1 篇"),"historical capture with new tags failed");
-  assert(document.querySelector('[data-sr="feedback"]').textContent.includes("标签已保存"),"save status absent");
-  assert(prefs.get("sidestoryTags")[0]==="小剧场","tag not persisted");
+  // Verify the literal case reported by the user: both tags are saved before
+  // the asynchronous history index, even on immediate close/reopen.
+  assert(JSON.stringify(prefs.get("sidestoryTags"))===JSON.stringify(["details","小剧场"]),"two comma-separated tags not persisted immediately");
+  assert(document.querySelector('[data-sr="saved-tags"]').textContent.includes("<details>"),"details shown as rejected");
+  reader.close();document.querySelector("#ft-sidestory-entry button").click();
+  assert(document.querySelector('[data-sr="tags"]').value==="details\n小剧场","two saved tags lost after immediate reopen");
+  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="summary"]')?.textContent.includes("收录 5402 篇"))break;await wait();}
+  assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 5402 篇"),"details + Chinese history capture failed");
+  assert(document.querySelector('[data-sr="summary"]').textContent.includes("<details> 3 篇")&&document.querySelector('[data-sr="summary"]').textContent.includes("<小剧场> 1 篇"),"latest per-tag capture feedback incorrect");
+  const field=document.querySelector('[data-sr="tags"]');field.value="小剧场\n番外";field.dispatchEvent(new Event("input",{bubbles:true}));
+  chat[0].mes+="<番外>第二种历史标签</番外>";
+  document.querySelector('[data-sr="apply"]').click();
+  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="summary"]')?.textContent.includes("收录 3 篇"))break;await wait();}
+  assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 3 篇"),"newline tag capture failed");
   document.querySelector('[data-sr="isolation-apply"]').click();
-  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="feedback"]')?.textContent.includes("隔离未生效")&&!document.querySelector('[data-sr="apply"]').disabled)break;await wait();}
+  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="feedback"]')?.textContent.includes("隔离未生效"))break;await wait();}
   assert(document.querySelector('[data-sr="feedback"]').textContent.includes("隔离未生效"),"unsupported isolation failure hidden");
-  assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 1 篇"),"unsupported isolation prevented capture");
+  assert(document.querySelector('[data-sr="summary"]').textContent.includes("收录 3 篇"),"unsupported isolation prevented capture");
   reader.close();
   document.querySelector("#ft-sidestory-entry button").click();
-  assert(document.querySelector('[data-sr="tags"]').value==="小剧场","saved tag missing after reopen");
+  assert(document.querySelector('[data-sr="tags"]').value==="小剧场\n番外","saved tag missing after reopen");
   reader.close();
   chat.push({name:"角色",mes:"<小剧场>新的番外</小剧场>",swipe_id:0});
   source.emit("generation_started","normal",{},false);
@@ -72,7 +96,7 @@ try{
   assert(row.querySelector("#ft-sidestory-floor-entry small")?.textContent==="1 篇","new generation floor entry not moved");
   assert(document.querySelectorAll("#ft-sidestory-floor-entry").length===1,"duplicate floor buttons");
   row.querySelector("#ft-sidestory-floor-entry").click();
-  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="progress"]')?.textContent==="2 篇")break;await wait();}
+  for(let i=0;i<240;i++){if(document.querySelector('[data-sr="progress"]')?.textContent==="4 篇")break;await wait();}
   assert(document.querySelector('[data-sr="title"]').textContent.includes("#1800"),"new generation not opened at latest");
   reader.close();iso.destroy();
   assert(!document.querySelector("#ft-sidestory-reader")&&!document.querySelector("iframe"),"close retained reader document");
@@ -80,6 +104,6 @@ try{
   assert(text.querySelector(".test-cqw").textContent==="正文不变","host text changed");
   reader.destroy();
   assert(!document.querySelector("#ft-sidestory-entry")&&!document.querySelector("#ft-sidestory-floor-entry"),"entries leaked");
-  result.dataset.ftResult="PASS";result.textContent="PASS: 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, tag apply/reopen, unsupported isolation, generation entry, close and host theme intact";
+  result.dataset.ftResult="PASS";result.textContent="PASS: 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, details + comma/newline tags, immediate save/reopen, dark input & 12px typography, unsupported isolation, generation entry, close and host theme intact";
 }catch(e){result.dataset.ftResult="FAIL";result.textContent=String(e.stack||e)}
 </script>

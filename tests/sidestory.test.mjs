@@ -2,14 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
 import {normalizeStoryTags,parseStoryRanges,stripStoryRanges,indexMessage,createStoryIndex} from "../modules/sidestory-parser.js";
-import {createSideStoryIsolation,STORY_PREF,STORY_TAG_PREF} from "../modules/sidestory-isolation.js";
+import {createSideStoryIsolation,STORY_PREF,STORY_TAG_PREF,STORY_TAG_STORAGE} from "../modules/sidestory-isolation.js";
 import {renderStoryMarkdown,selectStorySource,detectStoryTags} from "../modules/sidestory-reader.js";
 import {createRegexShield} from "../modules/regex-shield.js";
 
 const tags=["sidestory","小剧场","番外"];
 const strip=(s,opt)=>stripStoryRanges(s,parseStoryRanges(s,tags),opt);
 test("Chinese names, exact tag boundaries, inline attributes and case",()=>{
-  assert.deepEqual(normalizeStoryTags("<小剧场>, SideStory, <番外>, sidestory, details, div, think"), {tags:["小剧场","sidestory","番外"],rejected:["details","div","think"]});
+  assert.deepEqual(normalizeStoryTags("<小剧场>, SideStory, <番外>, sidestory, details, div, think"), {tags:["小剧场","sidestory","番外","details","div","think"],rejected:[]});
   assert.equal(strip('前<小剧场 a="1>2">一</小剧场>中<SIDESTORY>二</sidestory>尾<sidestory2>保留</sidestory2>'),'前中尾<sidestory2>保留</sidestory2>');
 });
 test("nested tags preserve exact external text and capture outer body",()=>{
@@ -162,6 +162,35 @@ test("capture tags are saved even if isolation is unsupported, including pasted 
   assert.equal(result.ok,false);assert.equal(result.tagsSaved,true);
   assert.deepEqual(h.prefs.get(STORY_TAG_PREF),["小剧场","theater"]);
   assert.deepEqual(h.iso.snapshot().tags,["小剧场","theater"]);
-  const invalid=await h.iso.apply({enabled:false,nextTags:"details",reload:false});
+  const invalid=await h.iso.apply({enabled:false,nextTags:"script",reload:false});
   assert.equal(invalid.tagsSaved,false);assert.deepEqual(h.iso.snapshot().tags,["小剧场","theater"]);
+});
+
+test("explicit details and second tag work with comma, newlines, pasted attributes and nesting",()=>{
+  const expected=["details","小剧场"];
+  for(const raw of ["details, 小剧场","details\n小剧场","<details open class='story'>，＜小剧场＞</小剧场>","&lt;details&gt;\n小剧场"]){
+    assert.deepEqual(normalizeStoryTags(raw),{tags:expected,rejected:[]});
+  }
+  const msg={mes:"正文<details open><summary>番外标题</summary>第一段<details><summary>内嵌</summary>内部</details>末尾</details><小剧场>第二篇</小剧场>正文"};
+  const parts=indexMessage(msg,expected).parts;
+  assert.equal(parts.length,2);assert.equal(parts[0].title,"番外标题");assert.equal(parts[1].tag,"小剧场");
+  assert.equal(stripStoryRanges(msg.mes,parseStoryRanges(msg.mes,expected)),"正文正文");
+});
+test("capture save is immediate during generation and persists across controller recreation with stale host settings",async()=>{
+  const h=mockHost(),memory=new Map();
+  const win={document:{querySelector:()=>null},setTimeout,localStorage:{getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v)}};
+  const store={get:(k,d)=>h.prefs.get(k)??d,set:(k,v)=>h.prefs.set(k,v)};
+  const iso=createSideStoryIsolation({win,context:()=>h.ctx,settingsStore:store,regexShield:h.shield});
+  await iso.apply({enabled:true,nextTags:"sidestory",reload:false});
+  h.ctx.eventSource.emit("start","normal",{},false);
+  const result=iso.saveCaptureTags("details, 小剧场, script");
+  assert.equal(result.ok,true);assert.equal(result.persisted,true);assert.deepEqual(result.rejected,["script"]);
+  assert.deepEqual(iso.snapshot().tags,["details","小剧场"]);assert.deepEqual(iso.snapshot().isolationTags,["sidestory"]);assert.equal(iso.snapshot().pending,true);
+  assert.equal((await iso.apply({enabled:true,reload:false})).ok,false);
+  assert.deepEqual(JSON.parse(memory.get(STORY_TAG_STORAGE)).tags,["details","小剧场"]);
+  iso.destroy();h.prefs.set(STORY_TAG_PREF,["sidestory"]);
+  const reopened=createSideStoryIsolation({win,context:()=>h.ctx,settingsStore:store,regexShield:h.shield});
+  assert.deepEqual(reopened.snapshot().tags,["details","小剧场"]);
+  assert.equal(reopened.saveCaptureTags("script, ???").ok,false);
+  assert.deepEqual(reopened.snapshot().tags,["details","小剧场"]);reopened.destroy();
 });
