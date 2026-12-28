@@ -9,7 +9,7 @@ const result=document.getElementById("result");
 const assert=(value,message)=>{if(!value)throw new Error(message)};
 const wait=()=>new Promise(r=>setTimeout(r,20));
 try{
-  const html=makeStoryDocument(document,'第一段\n\n第二段<br>第三行\n\n第四段 <strong>强调</strong><script>globalThis.BAD=true</script><iframe src="https://invalid.invalid"></iframe><a href="javascript:alert(1)" onclick="alert(1)">链接</a><style>body{color:#123456}</style>',{rich:true});
+  const html=makeStoryDocument(document,'第一段\n\n第二段<br>第三行\n\n第四段 <strong>强调</strong><script>globalThis.BAD=true<\/script><iframe src="https://invalid.invalid"></iframe><a href="javascript:alert(1)" onclick="alert(1)">链接</a><style>body{color:#123456}</style>',{rich:true});
   const parsed=new DOMParser().parseFromString(html,"text/html");
   assert(parsed.body.textContent.includes("第一段\n\n第二段"),"mixed text line breaks lost");
   assert(parsed.body.textContent.includes("第三行\n\n第四段"),"mixed paragraph breaks lost");

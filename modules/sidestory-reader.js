@@ -115,11 +115,12 @@ export function detectStoryTags(chat){
 }
 
 export function createSideStoryReader({win,context,isolation}){
-  const doc=win.document;let dialog=null,frame=null,drawer=null,disposed=false,index=null,indexKey="",chatRef=null;
+  const doc=win.document;let dialog=null,frame=null,drawer=null,disposed=false,index=null,indexKey="",chatRef=null,closedChatRef=null;
   let entries=[],selected=null,page=0,query="",building=false,malformed=0,malformedFloors=new Set(),buildEpoch=0,cleanups=[],pending=null,activeChatKey=null;
   let mode="rich",directory=false,openTab="read",configDirty=false;
   const ctx=()=>{try{return context()||null;}catch{return null;}};
   const chat=()=>ctx()?.chat||[];
+  const hostGenerating=()=>{const c=ctx();try{return typeof c?.isGenerating==="function"?!!c.isGenerating():c?.isGenerating===true;}catch{return false;}};
   const currentKey=()=>ctx()?.chatId??ctx()?.getCurrentChatId?.()??null;
   const el=(tag,text,cls)=>{const n=doc.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const $=id=>dialog?.querySelector("[data-sr='"+id+"']");
@@ -172,9 +173,10 @@ export function createSideStoryReader({win,context,isolation}){
   async function rebuild(){
     if(!dialog||disposed)return;
     const ticket=++buildEpoch,c=chat(),key=currentKey(),tags=isolation.snapshot().tags,keyTags=tags.join(",");
-    if(!index||chatRef!==c||keyTags!==indexKey){index=createStoryIndex(tags);indexKey=keyTags;chatRef=c;}
+    if(!index||(chatRef||closedChatRef?.deref())!==c||keyTags!==indexKey){index=createStoryIndex(tags);indexKey=keyTags;}
+    chatRef=c;closedChatRef=null;
     const previous=selected;entries=[];malformedFloors.clear();malformed=0;building=true;paintDirectory();
-    let restored=false,first=null,lastPaint=0;
+    let restored=false,first=null,lastPaint=0,batchStart=win.performance?.now?.()??Date.now();
     for(let i=c.length-1;i>=0;i--){
       if(ticket!==buildEpoch||!dialog||disposed||chat()!==c||currentKey()!==key)return;
       const message=c[i], data=index.get(message);if(data.malformed){malformedFloors.add(i);malformed++;}
@@ -184,9 +186,9 @@ export function createSideStoryReader({win,context,isolation}){
         if(!previous&&!selected){select(entry);restored=true;}
         if(samePick(entry,previous)){selected=entry;if(previous.rawRef!==entry.rawRef||previous.floor!==entry.floor)select(entry);restored=true;}
       }
-      if(i%24===0){
+      if(i%24===0||(win.performance?.now?.()??Date.now())-batchStart>=10){
         if(Date.now()-lastPaint>120){paintDirectory();lastPaint=Date.now();}
-        await new Promise(resolve=>win.setTimeout(resolve,0));
+        await new Promise(resolve=>win.setTimeout(resolve,0));batchStart=win.performance?.now?.()??Date.now();
       }
     }
     if(ticket!==buildEpoch||!dialog)return;
@@ -215,8 +217,8 @@ export function createSideStoryReader({win,context,isolation}){
     const c=ctx(),source=c?.eventSource,et=c?.eventTypes||c?.event_types||{};
     if(!source?.on)return;
     const bind=(key,fn)=>{const e=et[key];if(!e)return;const off=source.on(e,fn);cleanups.push(()=>{try{if(typeof off==="function")off();else(source.removeListener||source.off)?.call(source,e,fn);}catch{}});};
-    bind("CHAT_CHANGED",()=>{if(activeChatKey!=null&&currentKey()===activeChatKey){index=null;chatRef=null;indexKey="";scheduleRebuild();}else{close();index=null;chatRef=null;indexKey="";}});
-    for(const key of ["MESSAGE_EDITED","MESSAGE_UPDATED","MESSAGE_SWIPED","CHARACTER_MESSAGE_RENDERED"])bind(key,id=>{if(!isolation.snapshot().generating)updateOne(id);});
+    bind("CHAT_CHANGED",()=>{if(activeChatKey!=null&&currentKey()===activeChatKey){index=null;chatRef=null;indexKey="";scheduleRebuild();}else{close();index=null;chatRef=null;closedChatRef=null;indexKey="";}});
+    for(const key of ["MESSAGE_EDITED","MESSAGE_UPDATED","MESSAGE_SWIPED","CHARACTER_MESSAGE_RENDERED"])bind(key,id=>{if(!isolation.snapshot().generating&&!hostGenerating())updateOne(id);});
     bind("MESSAGE_DELETED",scheduleRebuild);
     bind("GENERATION_ENDED",()=>updateOne(chat().length-1));
     bind("GENERATION_STOPPED",()=>updateOne(chat().length-1));
@@ -287,6 +289,11 @@ export function createSideStoryReader({win,context,isolation}){
     ++buildEpoch;if(pending!==null){win.clearTimeout(pending);pending=null;}
     for(const off of cleanups.splice(0))off();clearFrame();
     const d=dialog;dialog=null;d.remove();entries=[];selected=null;building=false;directory=false;page=0;query="";activeChatKey=null;
+    // No strong reference to an old conversation once the reader is closed.
+    // Weak-key parser cache survives a same-chat reopen; old chats can be GC'd.
+    if(chatRef&&typeof win.WeakRef==="function")closedChatRef=new win.WeakRef(chatRef);
+    else{closedChatRef=null;index=null;indexKey="";}
+    chatRef=null;
   }
   function mountDrawer(){
     if(disposed)return false;
@@ -298,5 +305,5 @@ export function createSideStoryReader({win,context,isolation}){
     drawer.innerHTML=`<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>Freesia · 番外与小剧场按需渲染</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content"><div class="ft-drawer-body"><div class="ft-drawer-status">性能优化：从正文 DOM 和 AI 上下文提前剔除小剧场；只在独立阅读窗口按需渲染一篇，关闭即释放。保留原始记录和主题样式。</div><button type="button" class="menu_button ft-sr-open">打开番外阅读器与设置</button><div class="ft-drawer-status ft-sr-drawer-status" role="status"></div></div></div></div>`;
     drawer.querySelector(".ft-sr-open").onclick=open;host.append(drawer);syncStatus();return true;
   }
-  return {open,close,mountDrawer,syncStatus,destroy(){disposed=true;close();drawer?.remove();drawer=null;index=null;chatRef=null;}};
+  return {open,close,mountDrawer,syncStatus,destroy(){disposed=true;close();drawer?.remove();drawer=null;index=null;chatRef=null;closedChatRef=null;}};
 }
