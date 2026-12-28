@@ -1,7 +1,8 @@
-import { DEFAULT_STORY_TAGS, normalizeStoryTags, parseStoryRanges, stripStoryRanges } from "./sidestory-parser.js";
+import { DEFAULT_STORY_TAGS, normalizeStoryTags, parseStoryRanges, stripStoryRanges, createStoryExclusionPlan } from "./sidestory-parser.js";
 
 export const STORY_PREF = "sidestoryIsolation";
 export const STORY_TAG_PREF = "sidestoryTags";
+export const STORY_EXCLUSION_PREF = "sidestoryExcludedContainers";
 export const STORY_TAG_STORAGE = "freesia-turbo:sidestory-tags:v2";
 export const STORY_INTERCEPTOR = "FreesiaTurboSideStoryPrompt";
 const IDS = ["d17796af-9a0a-4a18-a3b3-5d6731dfe101","d17796af-9a0a-4a18-a3b3-5d6731dfe102"];
@@ -32,6 +33,7 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
   try{stored=JSON.parse(win.localStorage?.getItem(STORY_TAG_STORAGE)||"null");}catch{}
   let captureTags=normalizeStoryTags(stored?.tags||settingsStore.get(STORY_TAG_PREF,DEFAULT_STORY_TAGS)).tags;
   if(!captureTags.length)captureTags=[...DEFAULT_STORY_TAGS];
+  let excludedTags=normalizeStoryTags(stored?.excluded??settingsStore.get(STORY_EXCLUSION_PREF,[])).tags;
   let tags=[...captureTags];
   const pendingTags=()=>tags.join(",")!==captureTags.join(",");
   const needleFor=()=>new RegExp("<(?:"+tags.join("|")+")(?=[\\s/>])","iu");
@@ -51,13 +53,28 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
   const active=()=>requested&&recordStatus();
   function snapshot(){
     return {requested, active:active(), busy,tags:[...captureTags],isolationTags:[...tags],pending:requested&&pendingTags(),generating,
-      reason:requested&&pendingTags()?"捕获标签已保存；隔离仍使用旧标签，请同步隔离后刷新聊天。":requested&&!busy&&binding&&!active()?"番外隔离规则已被移动、停用或替换；请重新应用，当前不剔除内容":reason,
+      excludedTags:[...excludedTags],reason:requested&&pendingTags()?"捕获标签已保存；隔离仍使用旧标签，请同步隔离后刷新聊天。":requested&&!busy&&binding&&!active()?"番外隔离规则已被移动、停用或替换；请重新应用，当前不剔除内容":reason,
       filterCalls,removed};
   }
   function parse(raw){
-    return parseStoryRanges(raw,tags);
+    return parseStoryRanges(raw,tags,{excluded:probe?[]:filterPlan?.ranges(raw)||[]});
   }
-  let probe=false, readerEngine=null;
+  let probe=false, readerEngine=null, readerEnginePromise=null, filterPlan=null;
+  function currentRules(){
+    const c=ctx(),es=c?.extensionSettings;
+    if(es?.disabledExtensions?.includes("regex"))return {rules:[],native:false};
+    const engine=binding?.engine||readerEngine;
+    if(typeof engine?.getRegexScripts==="function"){
+      try{const rules=engine.getRegexScripts({allowedOnly:true});if(Array.isArray(rules))return {rules,native:true};}catch{}
+    }
+    return {rules:Array.isArray(es?.regex)?es.regex:[],native:false};
+  }
+  function capturePlan(){
+    const {rules,native}=currentRules();
+    const plan=createStoryExclusionPlan({rules,captureTags,manualTags:excludedTags});
+    filterPlan=createStoryExclusionPlan({rules,captureTags:tags,manualTags:excludedTags});
+    return {...plan,native};
+  }
   function transform(raw,mode){
     if(disposed||bypass||(!probe&&!active()))return raw;
     if(typeof raw!=="string"||!raw.includes("<")||!needle.test(raw))return raw;
@@ -87,7 +104,7 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
     };
     bind(et.GENERATION_STARTED||"generation_started",(type,options,dryRun)=>{
       if(dryRun||options?.dryRun||options?.quiet_prompt||["quiet","impersonate"].includes(type))return;
-      generating=true;previewOwner=null;notify();
+      generating=true;previewOwner=null;capturePlan();notify();
     });
     const end=()=>{
       generating=false;
@@ -106,7 +123,7 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
     };
     bind(et.GENERATION_ENDED||"generation_ended",end);
     bind(et.GENERATION_STOPPED||"generation_stopped",end);
-    bind(et.CHAT_CHANGED||"chat_id_changed",()=>{generating=false;previewOwner=null;previewRepairPending=null;notify();});
+    bind(et.CHAT_CHANGED||"chat_id_changed",()=>{generating=false;previewOwner=null;previewRepairPending=null;capturePlan();notify();});
   }
   function stop(){
     removeOwned(boundContext); if(ctx()?.extensionSettings!==boundContext?.extensionSettings)removeOwned(ctx());
@@ -124,6 +141,7 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
       if(ticket!==epoch||disposed||!requested||ctx()?.extensionSettings!==es){handle?.dispose();return false;}
       const engine=handle?.engine;
       if(!handle?.live()||typeof engine?.getRegexScripts!=="function"||engine.regex_placement?.AI_OUTPUT!==2)throw Error("宿主没有可验证的正则处理接口（旧版 ST / 部分 TT）");
+      readerEngine=engine;capturePlan();
       const records=markerRecords(), tag=tags[0], sample="FT正文<"+tag+">FT番外</"+tag+">FT续文";
       // The exact native regex callback must traverse the owned scoped seam.
       probe=true;
@@ -153,16 +171,26 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
     if(disposed)return {ok:false,tagsSaved:false,message:"阅读器已卸载"};
     const valid=normalizeStoryTags(nextTags);
     if(!valid.tags.length)return {ok:false,tagsSaved:false,rejected:valid.rejected,message:valid.rejected.length?"没有可用标签："+valid.rejected.join("、")+"。原已保存设置未改动。":"请至少填写一个捕获标签。原已保存设置未改动。"};
-    captureTags=[...valid.tags];
+    captureTags=[...valid.tags];capturePlan();
     let localSaved=false,hostSaved=false;
     try{
-      const json=JSON.stringify({tags:captureTags});
+      const json=JSON.stringify({tags:captureTags,excluded:excludedTags});
       win.localStorage?.setItem(STORY_TAG_STORAGE,json);
       localSaved=win.localStorage?.getItem(STORY_TAG_STORAGE)===json;
     }catch{}
     try{settingsStore.set(STORY_TAG_PREF,[...captureTags]);hostSaved=JSON.stringify(settingsStore.get(STORY_TAG_PREF,[]))===JSON.stringify(captureTags);}catch{}
     notify();
     return {ok:true,tagsSaved:true,persisted:localSaved||hostSaved,tags:[...captureTags],rejected:valid.rejected,message:(localSaved||hostSaved?"标签已保存":"标签已在本次会话生效，持久化失败")+"："+captureTags.map(t=>"<"+t+">").join("、")+(valid.rejected.length?"；以下无效或代码保护标签未采纳："+valid.rejected.join("、"):"")+"。"};
+  }
+  function saveExclusionTags(input){
+    const valid=normalizeStoryTags(input);
+    if(!valid.tags.length&&valid.rejected.length)return {ok:false,message:"排除标签无效："+valid.rejected.join("、")+"，原设置未改动。"};
+    excludedTags=[...valid.tags];
+    let localSaved=false,hostSaved=false;
+    try{const json=JSON.stringify({tags:captureTags,excluded:excludedTags});win.localStorage?.setItem(STORY_TAG_STORAGE,json);localSaved=win.localStorage?.getItem(STORY_TAG_STORAGE)===json;}catch{}
+    try{settingsStore.set(STORY_EXCLUSION_PREF,[...excludedTags]);hostSaved=JSON.stringify(settingsStore.get(STORY_EXCLUSION_PREF,[]))===JSON.stringify(excludedTags);}catch{}
+    capturePlan();notify();
+    return {ok:true,persisted:localSaved||hostSaved,message:(localSaved||hostSaved?"已保存手动排除":"手动排除已在本次会话生效")+"："+(excludedTags.map(t=>"<"+t+">").join("、")||"无")+(valid.rejected.length?"；未采纳："+valid.rejected.join("、"):"")+"。"};
   }
   function isEditingMessage(){
     const nodes=win.document?.querySelectorAll?.("#chat .edit_textarea,#chat .reasoning_edit_textarea");
@@ -175,7 +203,7 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
     const saved=saveCaptureTags(nextTags);
     if(!saved.ok)return saved;
     const previousRequested=requested, previousActive=active(), previousTags=tags.join(",");
-    tags=[...captureTags];needle=needleFor();requested=!!enabled;
+    tags=[...captureTags];needle=needleFor();requested=!!enabled;capturePlan();
     settingsStore.set(STORY_PREF,requested);
     bindEvents();
     let ok=true;
@@ -222,8 +250,9 @@ export function createSideStoryIsolation({win,context,settingsStore,regexShield,
   }
   async function prepareReaderFormat(){
     if(binding?.engine||readerEngine)return false;
-    readerEngine=await regexShield.getReaderRegexEngine?.();return !!readerEngine?.getRegexedString;
+    if(!readerEnginePromise)readerEnginePromise=Promise.resolve().then(()=>regexShield.getReaderRegexEngine?.()).then(engine=>{if(!disposed&&engine)readerEngine=engine;return !!engine;}).catch(()=>false);
+    return readerEnginePromise;
   }
-  return {boot,apply,saveCaptureTags,snapshot,active,readerFormat,prepareReaderFormat,promptInterceptor,
+  return {boot,apply,saveCaptureTags,saveExclusionTags,capturePlan,snapshot,active,readerFormat,prepareReaderFormat,promptInterceptor,
     destroy(){disposed=true;++epoch;stop();for(const off of eventCleanups.splice(0))off();eventSource=null;}};
 }

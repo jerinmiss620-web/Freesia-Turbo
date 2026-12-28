@@ -389,6 +389,7 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
 #ft-sidestory-reader input:not([type="checkbox"]),#ft-sidestory-reader select,#ft-sidestory-reader textarea{
   background:var(--ft-sr-surface);padding:6px 9px;
 }
+#ft-sidestory-reader textarea[data-sr="excluded-tags"]{display:block;width:100%;min-height:clamp(32px,2.2em,36px);resize:vertical;max-height:100px}
 #ft-sidestory-reader textarea[data-sr="tags"]{display:block;width:100%;min-height:clamp(78px,6em,112px);resize:vertical;max-height:180px;white-space:pre-wrap}
 #ft-sidestory-reader button.ft-sr-primary{border-color:var(--SmartThemeQuoteColor,var(--ft-sr-border));font-weight:600;background:color-mix(in srgb,var(--SmartThemeQuoteColor,var(--ft-sr-fg)) 12%,transparent)}
 #ft-sidestory-reader .ft-sr-pane{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;overflow:hidden}

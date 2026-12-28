@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
-import {normalizeStoryTags,parseStoryRanges,stripStoryRanges,indexMessage,createStoryIndex} from "../modules/sidestory-parser.js";
+import {normalizeStoryTags,parseStoryRanges,stripStoryRanges,indexMessage,createStoryIndex,createStoryExclusionPlan,wholeStoryDeletionRule,sliceStoryText} from "../modules/sidestory-parser.js";
 import {createSideStoryIsolation,STORY_PREF,STORY_TAG_PREF,STORY_TAG_STORAGE} from "../modules/sidestory-isolation.js";
 import {renderStoryMarkdown,selectStorySource,detectStoryTags} from "../modules/sidestory-reader.js";
 import {createRegexShield} from "../modules/regex-shield.js";
@@ -193,4 +193,41 @@ test("capture save is immediate during generation and persists across controller
   assert.deepEqual(reopened.snapshot().tags,["details","小剧场"]);
   assert.equal(reopened.saveCaptureTags("script, ???").ok,false);
   assert.deepEqual(reopened.snapshot().tags,["details","小剧场"]);reopened.destroy();
+});
+
+const branchDeletion={id:"preset-delete-branches",findRegex:String.raw`/\s*<branches>[\s\S]*?</branches>\s*/g`,replaceString:"",placement:[2],promptOnly:true,disabled:false,minDepth:null,maxDepth:null,substituteRegex:0};
+test("explicit prompt removal of branches excludes nested details but keeps legitimate stories and original raw",()=>{
+  const raw="正文<枝杈>无关</枝杈><branches><details><summary>分支选项</summary>误捕获</details></branches><details><summary>真番外</summary>真正内容</details>";
+  const plan=createStoryExclusionPlan({rules:[branchDeletion],captureTags:["details"]});
+  assert.deepEqual(plan.autoTags,["branches"]);
+  const indexed=indexMessage({mes:raw},["details"],plan);
+  assert.equal(indexed.parts.length,1);assert.equal(indexed.parts[0].title,"真番外");assert.equal(indexed.excludedCount,1);
+  assert.equal(selectStorySource({mes:raw},indexed.parts[0],x=>x,["details"],false),"<summary>真番外</summary>真正内容");
+  assert.match(raw,/误捕获/);
+  const embedded="<sidestory>引言<details><summary>第一篇</summary>正文<branches><details>误捕获</details></branches>结尾</details><details><summary>第二篇</summary>第二篇正文</details></sidestory>";
+  const p=createStoryExclusionPlan({rules:[branchDeletion],captureTags:["sidestory","details"]});
+  const result=indexMessage({mes:embedded},["sidestory","details"],p);
+  assert.equal(result.parts.length,2);for(const e of result.parts)assert.doesNotMatch(selectStorySource({mes:embedded},e,x=>x,["sidestory","details"],true),/误捕获|<branches>/);
+});
+test("exclusion honours only enabled applicable exact removal; own story deletion does not prevent archive",()=>{
+  for(const patch of [{disabled:true},{replaceString:"保留"},{placement:[1]},{promptOnly:false,markdownOnly:false},{maxDepth:1},{minDepth:1},{findRegex:"/<branches>.*<\/branches>/g"}]){
+    assert.equal(wholeStoryDeletionRule({...branchDeletion,...patch}),null);
+  }
+  assert.ok(wholeStoryDeletionRule({...branchDeletion,findRegex:String.raw`/\s*<branches>[\s\S]*?<\/branches>\s*/g`}));
+  const storyDelete={...branchDeletion,findRegex:String.raw`/<details>[\s\S]*?<\/details>/g`};
+  const raw="<branches><details>A</details></branches><details>B</details>";
+  assert.equal(indexMessage({mes:raw},["details"],createStoryExclusionPlan({rules:[storyDelete],captureTags:["details"]})).parts.length,2);
+  const manually=createStoryExclusionPlan({rules:[],captureTags:["details"],manualTags:["branches"]});
+  assert.equal(indexMessage({mes:raw},["details"],manually).parts.length,1);
+  const missing="<branches>".repeat(20000)+"<details>正常番外</details>";
+  assert.equal(createStoryExclusionPlan({rules:[branchDeletion],captureTags:["details"]}).ranges(missing).length,0);
+});
+test("native allowed regex list includes preset branch deletion without rerunning it; manual exclusion persists",async()=>{
+  const h=mockHost();
+  let allowedCalls=0;const engine={getRegexScripts(opts){assert.equal(opts.allowedOnly,true);allowedCalls++;return [branchDeletion];}};
+  const iso=createSideStoryIsolation({win:{document:{querySelector:()=>null},setTimeout},context:()=>h.ctx,settingsStore:{get:(k,d)=>h.prefs.get(k)??d,set:(k,v)=>h.prefs.set(k,v)},regexShield:{getReaderRegexEngine:async()=>engine}});
+  iso.saveCaptureTags("details");await iso.prepareReaderFormat();
+  const plan=iso.capturePlan();assert.equal(plan.native,true);assert.deepEqual(plan.autoTags,["branches"]);assert.ok(allowedCalls);
+  iso.saveExclusionTags("choices");assert.deepEqual(iso.snapshot().excludedTags,["choices"]);assert.equal(indexMessage({mes:"<choices><details>A</details></choices><details>B</details>"},["details"],iso.capturePlan()).parts.length,1);
+  assert.deepEqual(h.prefs.get("sidestoryExcludedContainers"),["choices"]);iso.destroy();
 });

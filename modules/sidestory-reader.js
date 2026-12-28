@@ -1,4 +1,4 @@
-import { createStoryIndex, normalizeStoryTags, parseStoryRanges, isStoryMessage, indexMessage } from "./sidestory-parser.js";
+import { createStoryIndex, normalizeStoryTags, parseStoryRanges, isStoryMessage, indexMessage, sliceStoryText } from "./sidestory-parser.js";
 
 const READER_ID="ft-sidestory-reader", DRAWER_ID="ft-sidestory-entry", PAGE=40;
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -37,11 +37,11 @@ function unwrapFullHtmlFence(raw){
   return m?m[1]:raw;
 }
 export function selectStorySource(message,entry,format,tags,rich){
-  const raw=message.mes,body=raw.slice(entry.start,entry.end);
+  const raw=message.mes,body=sliceStoryText(raw,entry.start,entry.end,entry.excluded);
   if(!rich)return body;
   // Run the original display regex on a complete copy of the selected outer
   // tag, including the exact original attributes, but never the other stories.
-  const wrapped=raw.slice(entry.outerStart,entry.bodyStart)+body+raw.slice(entry.bodyEnd,entry.outerEnd);
+  const wrapped=sliceStoryText(raw,entry.outerStart,entry.bodyStart,entry.excluded)+body+sliceStoryText(raw,entry.bodyEnd,entry.outerEnd,entry.excluded);
   const formatted=format(wrapped);
   if(typeof formatted!=="string"||formatted===wrapped||!formatted.trim())return body;
   const p=parseStoryRanges(formatted,tags);
@@ -99,7 +99,7 @@ export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=16}={})
     ':root{color-scheme:light dark;color:'+fg+';background:'+bg+'}body{font:'+([14,16,18,20].includes(fontSize)?fontSize:16)+'px/1.8 system-ui,sans-serif;margin:0;padding:16px;overflow-wrap:anywhere;white-space:pre-wrap}small,sub,sup,code{font-size:max(12px,.9em)}p{margin:0 0 1em}h1,h2,h3,h4{line-height:1.35;margin:.8em 0 .4em;color:'+accent+'}hr{border:0;border-top:1px solid currentColor;opacity:.25}blockquote{margin:1em 0;padding:0 .8em;border-left:2px solid currentColor}pre{white-space:pre-wrap;overflow:auto}img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse;display:block;overflow:auto}td,th{padding:.3em .5em;border:1px solid #8888}details{margin:.5em 0}summary{cursor:pointer}'+
     '</style></head><body>'+result.innerHTML+'</body></html>';
 }
-export function detectStoryTags(chat){
+export function detectStoryTags(chat,plan){
   const seen=new Set();
   let visited=0;
   for(let i=chat.length-1;i>=0&&visited<24;i--){
@@ -110,7 +110,7 @@ export function detectStoryTags(chat){
       if(name==="details"||/(?:side[-_]?story|extra[-_]?story|bonus[-_]?story|theat(?:er|re)|番外|小剧场|外传)/iu.test(name))names.add(name);
     }
     const valid=normalizeStoryTags([...names]).tags;
-    if(valid.length)for(const r of parseStoryRanges(raw,valid).ranges)seen.add(r.tag);
+    if(valid.length)for(const r of parseStoryRanges(raw,valid,{excluded:plan?.ranges(raw)||[]}).ranges)seen.add(r.tag);
   }return [...seen];
 }
 
@@ -126,6 +126,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   const malformedFloors=new Set();
   let mode=pref.get("sidestoryReadMode","rich"),fontSize=pref.get("sidestoryFontSize",16),floorEnabled=pref.get("sidestoryFloorEntry",true),directory=false,openTab="read",dirty=false,applying=false;
   let feedback="",feedbackError=false,scanSummary="",newestFirst=true,activeChatKey=null,draftTags=null;
+  let capturePlan=null,planDirty=true,engineReady=false,enginePending=null;
   let source=null,eventCleanups=[],observer=null,chatHost=null,floorTimer=null,floorButton=null,latestCache=null,generating=false;
   const ctx=()=>{try{return context()||null;}catch{return null;}};
   const chat=()=>storyChat(win,ctx());
@@ -143,6 +144,21 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     $("feedback").dataset.error=String(feedbackError);
     setText($("summary"),scanSummary);
   }
+  function getPlan(refresh=false){
+    if(refresh||planDirty||!capturePlan){
+      capturePlan=isolation.capturePlan?.()||null;planDirty=false;
+      if(dialog){
+        const names=capturePlan?.autoTags||[];
+        setText($("auto-excluded"),"自动排除："+(names.length?names.map(t=>"<"+t+">").join("、"):"未发现可确认的整块删除规则")+(capturePlan?.native?"":"（仅读取全局规则；其他规则可手动排除）"));
+      }
+    }
+    return capturePlan;
+  }
+  function ensureEngine(){
+    if(engineReady)return Promise.resolve();
+    if(!enginePending)enginePending=Promise.resolve(isolation.prepareReaderFormat?.()).catch(()=>false).then(()=>{engineReady=true;planDirty=true;latestCache=null;queueFloor();});
+    return enginePending;
+  }
   function syncStatus(){
     const s=isolation.snapshot();
     if(drawer)setText(drawer.querySelector(".ft-sr-drawer-status"),s.pending?"捕获已更新 · 隔离待同步":s.active?"正文与上下文隔离已启用":s.requested?"隔离未生效 · 可正常阅读":"仅阅读 · 未启用隔离");
@@ -152,6 +168,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
       $("isolation-apply").disabled=applying||s.busy;
       if(!dirty){const text=s.tags.join("\n");if($("tags").value!==text)$("tags").value=text;}
       setText($("saved-tags"),"已生效："+s.tags.map(t=>"<"+t+">").join("、"));
+      setText($("saved-excluded"),"手动排除："+((s.excludedTags||[]).map(t=>"<"+t+">").join("、")||"无"));
       $("generic-note").hidden=!s.tags.some(t=>["details","summary","div","span","article","section","p","think","thinking","reasoning","status","statusblock","table"].includes(t));
       if(!applying)$("isolation-apply").textContent=s.requested?"关闭隔离":"启用隔离";
       $("enabled").textContent=s.pending?"待同步":s.active?"已启用":s.requested?"未生效":"未启用";
@@ -204,19 +221,21 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   }
   async function rebuild({latest=false}={}){
     if(!dialog||disposed)return;
-    const ticket=++buildEpoch,c=chat(),key=currentKey(),tags=isolation.snapshot().tags,keyTags=tags.join(",");
-    if(!index||indexTags!==keyTags||activeChatKey!==key){index=createStoryIndex(tags);indexTags=keyTags;}
+    const ticket=++buildEpoch;await ensureEngine();
+    if(ticket!==buildEpoch||!dialog||disposed)return;
+    const c=chat(),key=currentKey(),tags=isolation.snapshot().tags,plan=getPlan(true),keyTags=tags.join(",")+"|"+(plan?.key||"");
+    if(!index||indexTags!==keyTags||activeChatKey!==key){index=createStoryIndex(tags,plan);indexTags=keyTags;}
     activeChatKey=key;
     const previous=latest?null:selected;entries=[];malformed=0;malformedFloors.clear();building=true;scanSummary="正在收录历史消息…";updateFeedback();clearFrame();selected=null;paintDirectory();
     if(!c){building=false;scanSummary="未读取到宿主聊天数据，请打开一段聊天后重试。";updateFeedback();select(null);return;}
     // Snapshot once. Some host adapters return a fresh array on every call.
     // Only a real chat-key change or a newer rebuild cancels this scan.
-    const snapshot=Array.from(c),out=[];let malformedCount=0,actors=0;
+    const snapshot=Array.from(c),out=[];let malformedCount=0,actors=0,excludedCount=0,latestSkipped=0;const last=latestActor(snapshot);
     let batchStart=win.performance?.now?.()??Date.now();
     for(let i=snapshot.length-1;i>=0;i--){
       if(ticket!==buildEpoch||!dialog||disposed)return;
       const message=snapshot[i];if(isStoryMessage(message))actors++;
-      const data=index.get(message);if(data.malformed){malformedCount++;malformedFloors.add(i);}
+      const data=index.get(message);excludedCount+=data.excludedCount||0;if(i===last)latestSkipped=data.excludedCount||0;if(data.malformed){malformedCount++;malformedFloors.add(i);}
       for(let j=0;j<data.parts.length;j++)out.push({...data.parts[j],floor:i,part:j+1,swipe:message.swipe_id,rawRef:message.mes});
       if(i%24===0||(win.performance?.now?.()??Date.now())-batchStart>=10){
         await new Promise(resolve=>win.setTimeout(resolve,0));
@@ -227,8 +246,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     }
     if(ticket!==buildEpoch||!dialog)return;
     entries=out;malformed=malformedCount;building=false;
-    scanSummary="已检查 "+snapshot.length+" 楼（角色消息 "+actors+" 条），收录 "+entries.length+" 篇"+(malformed?"；"+malformed+" 楼标签异常":"")+"。";
-    const last=latestActor(snapshot);
+    scanSummary="已检查 "+snapshot.length+" 楼（角色消息 "+actors+" 条），收录 "+entries.length+" 篇"+(excludedCount?"；跳过 "+excludedCount+" 个排除区块":"")+(malformed?"；"+malformed+" 楼标签异常":"")+"。";
     if(last>=0){
       const latestEntries=out.filter(e=>e.floor===last),raw=snapshot[last].mes;
       const counts=new Map();for(const e of latestEntries)counts.set(e.tag,(counts.get(e.tag)||0)+1);
@@ -237,7 +255,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
         if(count)return "<"+t+"> "+count+" 篇";
         const exists=new RegExp("<"+t+"(?=[\\s/>])","iu").test(raw);
         return "<"+t+"> "+(exists?"有原始标签，未形成完整可收录篇目":"原始消息未找到");
-      }).join("；")+"。";
+      }).join("；")+(latestSkipped?"；本楼已排除 "+latestSkipped+" 个区块":"")+"。";
     }
     updateFeedback();select(entries.find(e=>samePick(e,previous))||entries[0]);paintDirectory();
   }
@@ -249,7 +267,8 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
   }
   function updateOne(id,{latest=false}={}){
     if(!dialog||disposed||applying)return;
-    const c=chat(),key=currentKey(),n=Number(id?.messageId??id?.mesid??id);
+    const c=chat(),key=currentKey(),n=Number(id?.messageId??id?.mesid??id),plan=getPlan();
+    if(indexTags!==isolation.snapshot().tags.join(",")+"|"+(plan?.key||"")){scheduleRebuild(latest);return;}
     if(!c||!index||building||pending!==null||key!==activeChatKey||id==null||!Number.isInteger(n)||n<0||!c[n]){scheduleRebuild(latest);return;}
     const msg=c[n],old=entries.filter(e=>e.floor===n),data=index.get(msg);
     if(data.malformed)malformedFloors.add(n);else malformedFloors.delete(n);
@@ -271,11 +290,12 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     if(!host||i<0){removeFloor();return;}
     const row=host.querySelector('.mes[mesid="'+i+'"]'),target=row?.querySelector(".mes_block")||row;
     if(!target){removeFloor();return;}
-    const m=c[i],tags=isolation.snapshot().tags,tagKey=tags.join(",");
+    const m=c[i],tags=isolation.snapshot().tags;
+    if(!engineReady)void ensureEngine();const plan=getPlan(),tagKey=tags.join(",")+"|"+(plan?.key||"");
     // Never parse a growing streaming buffer. Capture once on completion.
     const gen=isGenerating();
     if(!gen&&(!latestCache||latestCache.raw!==m.mes||latestCache.swipe!==m.swipe_id||latestCache.key!==tagKey))
-      latestCache={raw:m.mes,swipe:m.swipe_id,key:tagKey,count:indexMessage(m,tags).parts.length};
+      latestCache={raw:m.mes,swipe:m.swipe_id,key:tagKey,count:indexMessage(m,tags,plan).parts.length};
     const count=gen?0:latestCache?.count||0;
     if(!floorButton){floorButton=el("button",undefined,"ft-sr-floor-entry");floorButton.id="ft-sidestory-floor-entry";floorButton.type="button";floorButton.innerHTML=icon("book-open")+'<span></span><small></small>'+icon("chevron-right");floorButton.onclick=e=>{e.preventDefault();e.stopPropagation();open({latest:true});};}
     if(floorButton.parentElement!==target)target.append(floorButton);
@@ -303,9 +323,9 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     for(const off of eventCleanups.splice(0))off();source=next;
     if(!source?.on)return;
     const bind=(key,fallback,fn)=>{const e=et[key]||fallback,off=source.on(e,fn);const src=source;eventCleanups.push(()=>{try{if(typeof off==="function")off();else(src.removeListener||src.off)?.call(src,e,fn);}catch{}});};
-    bind("CHAT_CHANGED","chat_id_changed",()=>{generating=false;latestCache=null;observeChat();queueFloor();scheduleRebuild(true);});
+    bind("CHAT_CHANGED","chat_id_changed",()=>{generating=false;latestCache=null;planDirty=true;observeChat();queueFloor();scheduleRebuild(true);});
     bind("GENERATION_STARTED","generation_started",(type,opts,dry)=>{if(dry||opts?.dryRun||opts?.quiet_prompt||["quiet","impersonate"].includes(type))return;generating=true;queueFloor();});
-    const done=()=>{generating=false;queueFloor();updateOne(latestActor(chat()),{latest:true});};
+    const done=()=>{generating=false;planDirty=true;queueFloor();updateOne(latestActor(chat()),{latest:true});};
     bind("GENERATION_ENDED","generation_ended",done);bind("GENERATION_STOPPED","generation_stopped",done);
     for(const [key,fallback] of [["MESSAGE_EDITED","message_edited"],["MESSAGE_UPDATED","message_updated"],["MESSAGE_SWIPED","message_swiped"],["CHARACTER_MESSAGE_RENDERED","character_message_rendered"]])
       bind(key,fallback,id=>{if(!isGenerating()){queueFloor();updateOne(id);}});
@@ -323,7 +343,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     const result=isolation.saveCaptureTags(raw);
     feedback=result.message;feedbackError=!result.ok||!result.persisted||!!result.rejected?.length;
     if(!result.ok){dirty=true;draftTags=raw;updateFeedback();syncStatus();return;}
-    dirty=false;draftTags=null;latestCache=null;syncStatus();updateFeedback();queueFloor();
+    dirty=false;draftTags=null;latestCache=null;planDirty=true;syncStatus();updateFeedback();queueFloor();
     // Capture and its result are independent of native regex registration.
     // Index even if the host is editing, generating, or validating isolation.
     await rebuild({latest:true});
@@ -373,6 +393,9 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
           <textarea data-sr="tags" rows="3" aria-label="捕获标签" placeholder="sidestory&#10;details&#10;小剧场" autocomplete="off" spellcheck="false"></textarea>
           <div class="ft-sr-actions"><button type="button" class="menu_button ft-sr-primary" data-sr="apply">应用标签</button><button type="button" class="menu_button" data-sr="detect">识别近期标签</button><button type="button" class="menu_button" data-sr="rescan">重新收录历史</button></div>
           <div class="ft-sr-saved" data-sr="saved-tags"></div>
+          <div class="ft-sr-note" data-sr="auto-excluded" role="status"></div>
+          <label><small>排除外层标签（可选）：其内部即使有捕获标签也不收录。如 branches；每行一个，或逗号分隔。</small><textarea data-sr="excluded-tags" rows="1" aria-label="排除外层标签" placeholder="branches" autocomplete="off" spellcheck="false"></textarea></label>
+          <div class="ft-sr-actions"><button type="button" class="menu_button" data-sr="apply-excluded">应用排除</button><small data-sr="saved-excluded"></small></div>
           <small data-sr="generic-note" hidden>注意：details 等通用标签可能也包含状态栏或普通折叠内容；开启隔离会同时剔除匹配的全部完整标签，请仅填写确实用于番外的标签。</small>
           <div data-sr="suggest" class="ft-sr-note"></div><div data-sr="feedback" class="ft-sr-status" role="status"></div><div data-sr="summary" class="ft-sr-note" role="status"></div>
         </section>
@@ -395,20 +418,28 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     $("font").onclick=()=>{const sizes=[14,16,18,20];fontSize=sizes[(sizes.indexOf(fontSize)+1)%sizes.length];$("size").value=String(fontSize);pref.set("sidestoryFontSize",fontSize);select(selected);};
     $("floor").checked=floorEnabled;$("floor").onchange=e=>{floorEnabled=e.target.checked;pref.set("sidestoryFloorEntry",floorEnabled);observer?.disconnect();observer=null;chatHost=null;observeChat();updateFloor();};
     $("tags").oninput=()=>{dirty=true;draftTags=$("tags").value;feedback="标签尚未保存";feedbackError=false;updateFeedback();};
-    $("detect").onclick=()=>{const found=detectStoryTags(chat()||[]);$("suggest").replaceChildren();
+    $("detect").onclick=()=>{const found=detectStoryTags(chat()||[],getPlan(true));$("suggest").replaceChildren();
       if(!found.length){setText($("suggest"),"近期未发现明确标签，请手动填写。");return;}
       $("suggest").append(el("span","候选（点击加入，再应用）："));
       for(const tag of found){const b=el("button",tag,"menu_button");b.type="button";b.onclick=()=>{$("tags").value=[...new Set([...normalizeStoryTags($("tags").value).tags,tag])].join("\n");dirty=true;draftTags=$("tags").value;feedback="标签尚未保存";updateFeedback();};$("suggest").append(b);}
     };
     $("apply").onclick=e=>{e.preventDefault();e.stopPropagation();void applyTags();};
     $("tags").addEventListener("keydown",e=>e.stopPropagation());
+    $("excluded-tags").value=(isolation.snapshot().excludedTags||[]).join("\n");
+    $("excluded-tags").addEventListener("keydown",e=>e.stopPropagation());
+    $("apply-excluded").onclick=e=>{
+      e.preventDefault();e.stopPropagation();
+      const result=isolation.saveExclusionTags($("excluded-tags").value);
+      feedback=result.message;feedbackError=!result.ok||!result.persisted;
+      if(result.ok){$("excluded-tags").value=(isolation.snapshot().excludedTags||[]).join("\n");planDirty=true;latestCache=null;queueFloor();void rebuild({latest:true});}
+      syncStatus();updateFeedback();
+    };
     $("isolation-apply").onclick=()=>void apply(!isolation.snapshot().requested);
     $("retry").onclick=()=>void apply(true);
     $("rescan").onclick=()=>void rebuild({latest:true});
     dirty=draftTags!==null;if(dirty)$("tags").value=draftTags;syncStatus();updateFeedback();showTab(tab);bindEvents();
     if(typeof dialog.showModal==="function")dialog.showModal();else dialog.setAttribute("open","");
-    void rebuild({latest});
-    const local=dialog;void Promise.resolve(isolation.prepareReaderFormat?.()).then(ready=>{if(ready&&dialog===local&&openTab==="read"&&selected&&mode==="rich")select(selected);}).catch(()=>{});return true;
+    void rebuild({latest});return true;
   }
   function close(){
     if(!dialog)return;
