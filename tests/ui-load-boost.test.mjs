@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { createUiLoadBoost } from "../modules/ui-load-boost.js";
 
 function createFakeDomEnv() {
@@ -278,4 +279,37 @@ test("uiLoadBoost personaLazy stays active while closed and restores Au-User ava
   assert.equal(closedNativeImg.getAttribute("data-ft-lazy-src"), null);
 
   uiBoost.destroy();
+});
+
+
+test("chat switch shield never mutates html and cleans only its own local markers", t => {
+  const env = createFakeDomEnv();
+  const eventSource = new EventEmitter();
+  env.win.SillyTavern = { getContext: () => ({ eventSource }) };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  env.win.setTimeout = setTimeout; env.win.clearTimeout = clearTimeout;
+  const roots = ["chat", "saved_scoped_scripts", "saved_preset_scripts"].map(id => {
+    const el = new env.FakeElement("DIV", id);
+    env.byId.set(id, el); env.doc.documentElement.append(el);
+    return el;
+  });
+  let rootWrites = 0;
+  const root = env.doc.documentElement.classList;
+  const add = root.add.bind(root), remove = root.remove.bind(root);
+  root.add = (...xs) => { if (xs.includes("ft-chat-switch-burst")) rootWrites++; add(...xs); };
+  root.remove = (...xs) => { if (xs.includes("ft-chat-switch-burst")) rootWrites++; remove(...xs); };
+  const ui = createUiLoadBoost({ settingsStore: { get: () => ({ enabled: true, personaLazy: false, bgPanelOpt: false, bgDefer: false, regexDefer: false, styleDedup: false, recentChatsCache: false }), set() {} }, win: env.win, doc: env.doc });
+  try {
+    ui.boot();
+    eventSource.emit("chat_id_changed", "chat-a");
+    assert.ok(roots.every(el => el.classList.contains("ft-chat-switch-burst")));
+    eventSource.emit("chat_id_changed", "chat-b");
+    t.mock.timers.tick(280);
+    assert.ok(roots.every(el => !el.classList.contains("ft-chat-switch-burst")));
+    eventSource.emit("chat_id_changed", "chat-c");
+    ui.setEnabled(false);
+    assert.ok(roots.every(el => !el.classList.contains("ft-chat-switch-burst")));
+    assert.equal(rootWrites, 0);
+  } finally { ui.destroy(); }
+  assert.equal(rootWrites, 0);
 });

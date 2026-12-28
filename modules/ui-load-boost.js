@@ -135,6 +135,7 @@ export function createUiLoadBoost({ settingsStore, win = window, doc = document 
     styleDedupObserver: null,
     styleDedupApplying: false,
     chatBurstTimer: null,
+    chatBurstTargets: new Set(),
     prewarmTimer: null,
     recentCacheMap: new Map(),
     recentInFlight: new Map(),
@@ -1435,22 +1436,6 @@ export function createUiLoadBoost({ settingsStore, win = window, doc = document 
         installRegexDeferHook({ silentFallback: false });
       }
     };
-    const clearChatBurstShield = () => {
-      if (state.chatBurstTimer !== null) {
-        WIN.clearTimeout(state.chatBurstTimer);
-        state.chatBurstTimer = null;
-      }
-      DOC.documentElement?.classList?.remove("ft-chat-switch-burst");
-    };
-    const triggerChatBurstShield = () => {
-      if (state.cleaned || !prefs.enabled || !DOC.documentElement?.classList) return;
-      DOC.documentElement.classList.add("ft-chat-switch-burst");
-      if (state.chatBurstTimer !== null) WIN.clearTimeout(state.chatBurstTimer);
-      state.chatBurstTimer = WIN.setTimeout(() => {
-        state.chatBurstTimer = null;
-        DOC.documentElement?.classList?.remove("ft-chat-switch-burst");
-      }, 280);
-    };
     const onChatChangedGuard = (newChatId) => {
       triggerChatBurstShield();
       // 若此时背景延迟/正则抽屉延迟尚未挂上钩子，在目标监听器执行前最后一次补挂！
@@ -1481,6 +1466,32 @@ export function createUiLoadBoost({ settingsStore, win = window, doc = document 
     } else {
       bind(ccEv, onChatChangedGuard);
     }
+  }
+
+  // Mark only the three regions affected by this transient shield; never flip
+  // a class on html/body (which invalidates style across unrelated workspaces).
+  function clearChatBurstShield() {
+    if (state.chatBurstTimer !== null) {
+      WIN.clearTimeout(state.chatBurstTimer);
+      state.chatBurstTimer = null;
+    }
+    for (const el of state.chatBurstTargets) el.classList?.remove("ft-chat-switch-burst");
+    state.chatBurstTargets.clear();
+  }
+
+  function triggerChatBurstShield() {
+    if (state.cleaned || !prefs.enabled) return;
+    const targets = new Set(["saved_scoped_scripts", "saved_preset_scripts", "chat"]
+      .map(id => DOC.getElementById(id)).filter(el => el?.classList));
+    for (const el of state.chatBurstTargets) {
+      if (!targets.has(el)) el.classList.remove("ft-chat-switch-burst");
+    }
+    for (const el of targets) {
+      if (!el.classList.contains("ft-chat-switch-burst")) el.classList.add("ft-chat-switch-burst");
+    }
+    state.chatBurstTargets = targets;
+    if (state.chatBurstTimer !== null) WIN.clearTimeout(state.chatBurstTimer);
+    state.chatBurstTimer = WIN.setTimeout(clearChatBurstShield, 280);
   }
 
   function unbindSTEvents() {
@@ -1568,11 +1579,7 @@ export function createUiLoadBoost({ settingsStore, win = window, doc = document 
       try { state.styleDedupObserver.disconnect(); } catch (_) {}
       state.styleDedupObserver = null;
     }
-    if (state.chatBurstTimer !== null) {
-      WIN.clearTimeout(state.chatBurstTimer);
-      state.chatBurstTimer = null;
-    }
-    DOC.documentElement?.classList?.remove("ft-chat-switch-burst");
+    clearChatBurstShield();
     restoreDedupedStyles();
     removeBgDeferHook({ flushPending: false });
     removeRegexDeferHook({ flushPending: false });
@@ -1583,6 +1590,7 @@ export function createUiLoadBoost({ settingsStore, win = window, doc = document 
 
   function setEnabled(val) {
     prefs.enabled = Boolean(val);
+    if (!prefs.enabled) clearChatBurstShield();
     savePrefs();
     syncHooks();
   }

@@ -1,4 +1,4 @@
-// Freesia Turbo · modules/turbo-suite.js (v1.4.89)
+// Freesia Turbo · modules/turbo-suite.js (v1.4.90)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
@@ -295,7 +295,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, regexShield, uiBoos
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.89";
+  const VERSION = "1.4.90";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -8987,65 +8987,9 @@ button.lt-btn.danger {
       p.probeCostMs += WIN.performance.now() - probeStart;
     }
   }
-  function installDeepHooks() {
-    if (!forensic.deep || forensic.deepHooksInstalled) return;
-    let inDeepProbe = false;
-    const hookToken = { gen: ++forensic.deepHookGen, alive: true };
-    const boundAnalyzerGen = analyzers.getCurrentSessionGen();
-    forensic.deactivateDeepHooks = () => { hookToken.alive = false; };
-    const targets = [[WIN.Node?.prototype,["appendChild","insertBefore","removeChild","replaceChild"],["textContent"]],
-      [WIN.Element?.prototype,["remove","replaceChildren","append","prepend","insertAdjacentHTML","getBoundingClientRect","getClientRects","querySelector","querySelectorAll"],["innerHTML","outerHTML","scrollTop","scrollHeight","clientWidth","clientHeight"]],
-      [WIN.HTMLElement?.prototype,[],["offsetWidth","offsetHeight","offsetTop","offsetLeft"]],
-      [WIN.CSSStyleSheet?.prototype,["insertRule","deleteRule","replaceSync"],[]],
-      [WIN,["getComputedStyle"],[]]];
-    for (const [obj, methods, accessors] of targets) {
-      if (!obj) continue;
-      for (const key of [...methods,...accessors]) {
-        try {
-          const desc = Object.getOwnPropertyDescriptor(obj,key);
-          if (!desc || !desc.configurable) continue;
-          const next = {...desc};
-          const wrap = (fn, kind) => function(...args) {
-            if (!hookToken.alive || hookToken.gen !== forensic.deepHookGen || inDeepProbe || !forensic.phase || !isTracingActive()) return Reflect.apply(fn,this,args);
-            if (key === "textContent" && kind === ":get") return Reflect.apply(fn,this,args);
-            if (key === "querySelector" || key === "querySelectorAll") {
-              const t = WIN.performance.now();
-              try { return Reflect.apply(fn, this, args); }
-              finally {
-                inDeepProbe = true;
-                try { evidenceOperation(key, t, this); } catch (_) {}
-                finally { inDeepProbe = false; }
-              }
-            }
-            const styleNode = this?.nodeType===1 && this.tagName==="STYLE" ? this : args.find(x=>x?.nodeType===1 && x.tagName==="STYLE");
-            if (key==="textContent" && !styleNode) return Reflect.apply(fn,this,args);
-            const t = WIN.performance.now();
-            const opLabel = `${styleNode ? "style." : ""}${key}${kind}`;
-            const opTarget = styleNode || (this === WIN ? args[0] : this);
-            try { return Reflect.apply(fn,this,args); }
-            finally {
-              inDeepProbe = true;
-              try {
-                const dur = WIN.performance.now() - t;
-                try { evidenceOperation(opLabel, t, opTarget); } catch (_) {}
-                try { analyzers.onDeepDomOp(opLabel, t, dur, opTarget, args, this, boundAnalyzerGen); } catch (_) {}
-              } finally {
-                inDeepProbe = false;
-              }
-            }
-          };
-          if (methods.includes(key) && typeof desc.value === "function") next.value = wrap(desc.value,"");
-          else if (accessors.includes(key)) {
-            if (desc.get && key !== "textContent") next.get = wrap(desc.get,":get");
-            if (desc.set) next.set = wrap(desc.set,":set");
-          } else continue;
-          Object.defineProperty(obj,key,next);
-          forensic.hooks.push({obj,key,desc,next,gen:hookToken.gen,token:hookToken});
-        } catch (_) {}
-      }
-    }
-    forensic.deepHooksInstalled = forensic.hooks.length > 0;
-  }
+  // Global DOM prototype wrappers were removed from normal/deep benchmark
+  // execution. Native LoAF + CPU sampling and direct virtualizer spans retain
+  // attribution without perturbing hot-path browser/host APIs.
   function removeEvidenceHooks() {
     discardEvidence();
     try { forensic.deactivateDeepHooks?.(); } catch (_) {}
@@ -9103,8 +9047,8 @@ button.lt-btn.danger {
     }));
     const rawListeners = state.traceListenerRuns.filter(x=>inRange(x.startAt,x.totalMs)).slice(0,10000).map(x=>({id:x.runId,eventName:x.eventName,index:x.index,startAt:x.startAt,syncMs:x.syncMs,totalMs:x.totalMs,asyncWallMs:Math.max(0,x.totalMs-x.syncMs),pending:x.pending===true,fnName:x.fnName,owner:x.guess,sourcePath:x.sourcePath,triggeredUrls:x.triggeredUrls.map(evidenceUrl)}));
     const rawEvents = state.traceEvents.filter(x=>inRange(x.startAt,x.totalMs)).slice(0,10000).map(x=>({name:x.name,startAt:x.startAt,syncMs:x.syncMs,totalMs:x.totalMs,pending:x.pending===true,listenerCount:x.listenerCount}));
-    const result = {status:"captured",mode:p.deep?"deep":"standard",timeOrigin:WIN.performance.timeOrigin,markPrefix:p.markPrefix,
-      boundaries:phaseBounds.map(([name,startAt,endAt])=>({name,startAt,endAt})),capabilities:{longAnimationFrame:Boolean(forensic.observerType),resourceObserver:Boolean(forensic.resourceObserver),selfProfiling:typeof WIN.Profiler==="function",deepHooks:forensic.hooks.map(x=>x.key)},
+    const result = {status:"captured",mode:p.deep?"deep-native":"standard",timeOrigin:WIN.performance.timeOrigin,markPrefix:p.markPrefix,
+      boundaries:phaseBounds.map(([name,startAt,endAt])=>({name,startAt,endAt})),capabilities:{longAnimationFrame:Boolean(forensic.observerType),resourceObserver:Boolean(forensic.resourceObserver),selfProfiling:typeof WIN.Profiler==="function",deepHooks:[],synchronousProbeStatus:p.deep?"disabled-safety":"not-requested",virtualizerDirectSpans:p.deep},
       memoryStartMB:p.memoryStartMB,memoryEndMB:getMemoryMB(),probeCostMs:p.probeCostMs,dropped:p.dropped,
       longFrames:p.longFrames.filter(x=>inRange(x.startAt,x.durationMs)).map(x=>({...x,phaseOverlapMs:overlap(x.startAt,x.durationMs)})),
       longTasks:state.traceLongTasks.filter(x=>inRange(x.startAt,x.duration)).map(x=>({...x,phaseOverlapMs:overlap(x.startAt,x.duration)})),
@@ -9528,7 +9472,6 @@ button.lt-btn.danger {
     installPaintMutationProbe();
     installEvidenceObserver();
     installResourceObserver();
-    installDeepHooks();
   }
 
   function scanCssHazards(cssText) {
@@ -10469,7 +10412,9 @@ button.lt-btn.danger {
         blackbox: getBlackBoxState(),
         deepAttribution: {
           enabled: Boolean(forensic.deep),
-          deepHooksActive: Boolean(forensic.deepHooksInstalled),
+          deepHooksActive: false,
+          mode: forensic.deep ? "deep-native" : "standard",
+          synchronousProbeStatus: forensic.deep ? "disabled-safety" : "not-requested",
           deepRestoreReport: { ...forensic.deepRestoreReport },
           profilerRestoreReport: { ...state.profilerRestoreReport },
           analyzersCleanupReport: analyzers.getCleanupReport(),
@@ -11120,7 +11065,7 @@ button.lt-btn.danger {
   function appendEvidenceSummary(lines,d,heading) {
     const f=d?.forensicEvidence;
     if (!f || f.status!=="captured") return;
-    lines.push(`- **${heading}深度证据**：${f.mode} · LoAF ${f.capabilities.longAnimationFrame?"支持":"不可用"} (${f.longFrames.length}帧) · CPU 采样 ${f.cpuProfile.status} · 额外探针 ${f.operations.length}条（部分同步操作 ≥4ms）`);
+    lines.push(`- **${heading}深度证据**：${f.mode} · LoAF ${f.capabilities.longAnimationFrame?"支持":"不可用"} (${f.longFrames.length}帧) · CPU 采样 ${f.cpuProfile.status} · 额外探针 ${f.operations.length}条${f.capabilities.synchronousProbeStatus === "disabled-safety" ? "（仅加速侠内部埋点；全局同步探针已停用）" : ""}`);
     const rank=f.longFrames.flatMap(x=>x.scripts||[]).sort((a,b)=>b.durationMs-a.durationMs).slice(0,8);
     for(const x of rank) lines.push(`  - LoAF: ${x.functionName||"匿名"} ${x.source||"未知来源"}:${x.sourceCharPosition??"?"} · ${fmtShort(x.durationMs)} · 强制布局 ${fmtShort(x.forcedStyleAndLayoutMs)}`);
     if ((f.cpuProfile?.status === "success" || f.cpuProfile?.status === "captured") && f.cpuProfile.topFrames?.length) {
@@ -11141,7 +11086,9 @@ button.lt-btn.danger {
       const br = ia.browserRender;
       lines.push(
         `- **🔬 ${heading}三路内部分析器摘要（统一时间轴 ${ia.timeline?.unifiedEventCount ?? 0} 事件）**：`,
-        `  - **A. 聊天加载分析器**：IDB ${cl.indexedDB.calls}次(等待${fmtShort(cl.indexedDB.totalWaitMs)} / 同步回调${fmtShort(cl.indexedDB.totalBusinessCallbackMs ?? 0)} / 回调后微任务${fmtShort(cl.indexedDB.maxPostCallbackMicrotaskMs ?? 0)} / 宏任务排空${fmtShort(cl.indexedDB.maxPostCallbackTaskDrainMs ?? 0)}) · LocalForage(${cl.localForage?.status || "-"}: getItem×${cl.localForage?.getItemCalls ?? 0}) · JSON.parse ${cl.jsonParse.calls}次(${fmtBytes(cl.jsonParse.totalBytes)}/${fmtShort(cl.jsonParse.totalMs)}) · 消息DOM ${cl.messageDom.nativeOps}次(插${cl.messageDom.mesInsertedCount}楼) · 图片 ${cl.images.resourceCount}资源(${fmtBytes(cl.images.resourceTotalTransferBytes || 0)}) · CHAT_CHANGED ${cl.chatChangedQueue.listenerCount}监听(同步CPU ${fmtShort(cl.chatChangedQueue.totalSyncCpuMs ?? cl.chatChangedQueue.totalSyncMs)} / 最慢异步 ${fmtShort(cl.chatChangedQueue.maxAsyncCompletionMs ?? 0)})`,
+        cl.synchronousProbeStatus && cl.synchronousProbeStatus !== "enabled"
+          ? `  - **A. 聊天加载分析器**：IDB / LocalForage / JSON.parse / 消息DOM同步调用未采集（${cl.synchronousProbeStatus === "disabled-safety" ? "安全停用" : "标准模式"}）；图片 ${cl.images.resourceCount}资源(${fmtBytes(cl.images.resourceTotalTransferBytes || 0)}) · CHAT_CHANGED ${cl.chatChangedQueue.listenerCount}监听(同步CPU ${fmtShort(cl.chatChangedQueue.totalSyncCpuMs ?? cl.chatChangedQueue.totalSyncMs)} / 最慢异步 ${fmtShort(cl.chatChangedQueue.maxAsyncCompletionMs ?? 0)})`
+          : `  - **A. 聊天加载分析器**：IDB ${cl.indexedDB.calls}次(等待${fmtShort(cl.indexedDB.totalWaitMs)} / 同步回调${fmtShort(cl.indexedDB.totalBusinessCallbackMs ?? 0)} / 回调后微任务${fmtShort(cl.indexedDB.maxPostCallbackMicrotaskMs ?? 0)} / 宏任务排空${fmtShort(cl.indexedDB.maxPostCallbackTaskDrainMs ?? 0)}) · LocalForage(${cl.localForage?.status || "-"}: getItem×${cl.localForage?.getItemCalls ?? 0}) · JSON.parse ${cl.jsonParse.calls}次(${fmtBytes(cl.jsonParse.totalBytes)}/${fmtShort(cl.jsonParse.totalMs)}) · 消息DOM ${cl.messageDom.nativeOps}次(插${cl.messageDom.mesInsertedCount}楼) · 图片 ${cl.images.resourceCount}资源(${fmtBytes(cl.images.resourceTotalTransferBytes || 0)}) · CHAT_CHANGED ${cl.chatChangedQueue.listenerCount}监听(同步CPU ${fmtShort(cl.chatChangedQueue.totalSyncCpuMs ?? cl.chatChangedQueue.totalSyncMs)} / 最慢异步 ${fmtShort(cl.chatChangedQueue.maxAsyncCompletionMs ?? 0)})`,
         `  - **B. Virtualizer Profiler**：${
           vp.active
             ? `窗口更新 ${vp.windowUpdates.appliedCount}/${vp.windowUpdates.applyCalls}次(跳过${vp.windowUpdates.skippedSameSigCount}) · 挂载+${vp.domMountDetach.mountedMesCount}楼(${fmtShort(vp.domMountDetach.mountTotalMs)})/分离-${vp.domMountDetach.detachedMesCount}楼(${fmtShort(vp.domMountDetach.detachTotalMs)}) · 高度测量 ${vp.heightMeasure.measureOuterCalls}次(${fmtShort(vp.heightMeasure.measureTotalMs)}) · 滚动恢复 ${vp.scrollRestore.calls}次(${fmtShort(vp.scrollRestore.totalMs)}, 最大补偿${vp.scrollRestore.maxAbsDeltaPx}px)`
@@ -11149,7 +11096,7 @@ button.lt-btn.danger {
               ? "未激活（勾选「深度归因」后自动开启内部埋点，测完自动撤销）"
               : "未触发（虚拟化未开启或本轮未命中窗口更新）"
         }`,
-        `  - **C. 浏览器渲染分析器**：LongTask ${br.longTasks.count}次(${fmtShort(br.longTasks.totalMs)}) · LoAF ${br.loaf.frameCount}帧(${fmtShort(br.loaf.totalDurationMs)}) · Forced Reflow 探针${br.forcedReflow.forcedCalls ?? br.forcedReflow.probeCalls}次(${fmtShort(br.forcedReflow.probeTotalMs)})/LoAF强制布局${fmtShort(br.forcedReflow.loafForcedStyleAndLayoutMs)} · STYLE注入(${br.styleRecalc.styleApiCalls}次/${br.styleRecalc.styleInjectionGroupCount ?? 0}组归并) · Paint/掉帧(${br.paintComposite.estimatedDroppedFrames}帧/最长帧间隔${fmtShort(br.paintComposite.maxFrameGapMs)}) · CPU Profile=${br.cpuProfile?.status || "not-supported"}${br.cpuProfile?.errorName ? `(${br.cpuProfile.errorName})` : ""} · 探针开销 ${fmtShort(ia.diagnosticsMeta?.totalProbeCostMs ?? 0)}`
+        `  - **C. 浏览器渲染分析器**：LongTask ${br.longTasks.count}次(${fmtShort(br.longTasks.totalMs)}) · LoAF ${br.loaf.frameCount}帧(${fmtShort(br.loaf.totalDurationMs)}) · Forced Reflow 探针${br.forcedReflow.synchronousProbeStatus && br.forcedReflow.synchronousProbeStatus !== "enabled" ? "未采集" : `${br.forcedReflow.forcedCalls ?? br.forcedReflow.probeCalls}次(${fmtShort(br.forcedReflow.probeTotalMs)})`}/LoAF强制布局${fmtShort(br.forcedReflow.loafForcedStyleAndLayoutMs)} · STYLE变更(${br.styleRecalc.styleSheetMutations ?? 0}次 DOM 观察；${br.styleRecalc.synchronousProbeStatus && br.styleRecalc.synchronousProbeStatus !== "enabled" ? "同步API未采集" : `${br.styleRecalc.styleApiCalls}次/${br.styleRecalc.styleInjectionGroupCount ?? 0}组归并`}) · Paint/掉帧(${br.paintComposite.estimatedDroppedFrames}帧/最长帧间隔${fmtShort(br.paintComposite.maxFrameGapMs)}) · CPU Profile=${br.cpuProfile?.status || "not-supported"}${br.cpuProfile?.errorName ? `(${br.cpuProfile.errorName})` : ""} · 探针开销 ${fmtShort(ia.diagnosticsMeta?.totalProbeCostMs ?? 0)}`
       );
       if (d?.bgDeferDiagnostics) {
         const bd = d.bgDeferDiagnostics;
@@ -11702,7 +11649,7 @@ button.lt-btn.danger {
               ${stageSummary ? `<div style="font-size:12px;opacity:.82;">阶段：${esc(stageSummary)}</div>` : ""}
               <div class="lt-diag-item">
                 <span>C. 浏览器渲染（Reflow / Style / 掉帧 / CPU）</span>
-                <span class="lt-mono lt-warn" style="flex:none;">Reflow×${br.forcedReflow.probeCalls}(${fmtShort(br.forcedReflow.probeTotalMs)}) / 掉帧${br.paintComposite.estimatedDroppedFrames} / ${esc(br.cpuProfile?.status || "-")}</span>
+                <span class="lt-mono lt-warn" style="flex:none;">${br.forcedReflow.synchronousProbeStatus && br.forcedReflow.synchronousProbeStatus !== "enabled" ? "LoAF布局 " + fmtShort(br.forcedReflow.loafForcedStyleAndLayoutMs) : `Reflow×${br.forcedReflow.probeCalls}(${fmtShort(br.forcedReflow.probeTotalMs)})`} / 掉帧${br.paintComposite.estimatedDroppedFrames} / ${esc(br.cpuProfile?.status || "-")}</span>
               </div>
             `;
           })() : ""}
@@ -17192,13 +17139,13 @@ button.lt-btn.danger {
             <div class="lt-box">
               <span class="lt-section-label">🔧 进阶复测与底栏监听</span>
               <div class="lt-row">
-                <label class="lt-switch-label" title="额外同步 DOM/布局探针与可用时浏览器 JS 自采样；会产生额外开销，仅用于归因复测">
+                <label class="lt-switch-label" title="浏览器原生长帧、可用时 JS CPU 自采样、虚拟化内部埋点；不替换全局 DOM/数据库 API">
                   <input type="checkbox" class="lt-deep-chk" ${forensic.deep ? "checked" : ""}>
-                  <span>深度归因（复测专用）</span>
+                  <span>深度归因（低干扰）</span>
                 </label>
                 <button type="button" class="lt-btn lt-editor-inspect-btn" style="padding:2px 8px;font-size:12px;" title="只读检查当前挂载在聊天底栏 #send_textarea 上的 jQuery input/paste 监听器，排查粘贴卡顿是否来自第三方输入监听">查底栏粘贴监听</button>
               </div>
-              <div class="lt-sub-status">勾选深度归因后激活 A.聊天加载 / B.Virtualizer埋点 / C.浏览器渲染三路探针；测完自动撤销。</div>
+              <div class="lt-sub-status">深度归因保留虚拟化内部耗时和浏览器原生 CPU/长帧证据；为防止测速诱发长时间卡顿，暂停全局 DOM、IndexedDB、LocalForage、JSON 与图片解码同步侵入探针。无法取证的字段明确标记未采集。</div>
               <div class="lt-editor-inspect-out" style="display:none;margin-top:4px;"></div>
             </div>
 

@@ -246,21 +246,22 @@ export function createInternalAnalyzers({
     };
   }
 
-  function makeEmptySession(t0, deep) {
+  function makeEmptySession(t0, deep, intrusive = false) {
     return {
       gen: ++deepSessionGen,
       active: true,
       deep: Boolean(deep),
+      intrusive: Boolean(intrusive),
       t0,
       timeOrigin: win.performance.timeOrigin,
       probeCostMs: 0,
 
       idb: {
         trackingCapabilities: {
-          onsuccess: deep ? "unsupported" : "not-requested",
-          onerror: deep ? "unsupported" : "not-requested",
-          addEventListener: deep ? "unsupported" : "not-requested",
-          removeEventListener: deep ? "unsupported" : "not-requested",
+          onsuccess: intrusive ? "unsupported" : deep ? "disabled-safety" : "not-requested",
+          onerror: intrusive ? "unsupported" : deep ? "disabled-safety" : "not-requested",
+          addEventListener: intrusive ? "unsupported" : deep ? "disabled-safety" : "not-requested",
+          removeEventListener: intrusive ? "unsupported" : deep ? "disabled-safety" : "not-requested",
         },
         calls: 0,
         completed: 0,
@@ -280,7 +281,7 @@ export function createInternalAnalyzers({
         dropped: 0,
       },
       localForage: {
-        status: deep ? "not-found" : "not-requested",
+        status: intrusive ? "not-found" : deep ? "disabled-safety" : "not-requested",
         hooksInstalled: [],
         instanceSerial: 0,
         instances: [], // bounded 60
@@ -1400,7 +1401,7 @@ export function createInternalAnalyzers({
   ══════════════════════════════════════════════════════════════════ */
 
   function onDeepDomOp(label, startAt, durationMs, target, argNodes = null, receiverNode = null, expectedGen = null) {
-    if (inDomOpProbe || !session || !session.active || !session.deep) return;
+    if (inDomOpProbe || !session || !session.active || !session.intrusive) return;
     if (expectedGen !== null && session.gen !== expectedGen) return;
     inDomOpProbe = true;
     try {
@@ -1628,14 +1629,17 @@ export function createInternalAnalyzers({
     }
   }
 
-  function beginSession(t0, deep) {
+  function beginSession(t0, deep, { intrusive = false } = {}) {
     discardSession();
     dirtyLayoutFlag = false;
     lastDirtyAt = 0;
     inDomOpProbe = false;
-    session = makeEmptySession(t0, deep);
+    // Native deep mode preserves the host API identities and executes no IDB / JSON /
+    // LocalForage / image-decode wrappers. Intrusive hooks are retained solely for
+    // isolated developer investigations, never selected by the benchmark UI.
+    session = makeEmptySession(t0, deep, Boolean(deep && intrusive));
     startRenderMonitors();
-    if (deep) installDeepAnalyzerHooks();
+    if (session.intrusive) installDeepAnalyzerHooks();
   }
 
   function freezeSession() {
@@ -1933,8 +1937,10 @@ export function createInternalAnalyzers({
       });
 
     const chatLoadAnalyzer = {
-      mode: s.deep ? "deep" : "standard",
+      mode: s.intrusive ? "deep-intrusive" : s.deep ? "deep-native" : "standard",
+      synchronousProbeStatus: s.intrusive ? "enabled" : s.deep ? "disabled-safety" : "not-requested",
       indexedDB: {
+        status: s.intrusive ? "enabled" : s.deep ? "disabled-safety" : "not-requested",
         trackingCapabilities: s.idb.trackingCapabilities,
         calls: s.idb.calls,
         completed: s.idb.completed,
@@ -1974,6 +1980,7 @@ export function createInternalAnalyzers({
         getItems: lfEntriesClean,
       },
       jsonParse: {
+        status: s.intrusive ? "enabled" : s.deep ? "disabled-safety" : "not-requested",
         calls: s.jsonParse.calls,
         trackedCalls: s.jsonParse.trackedCalls,
         totalBytes: s.jsonParse.totalBytes,
@@ -1990,6 +1997,7 @@ export function createInternalAnalyzers({
         responseJsonReads: fetchJsonReads,
       },
       messageDom: {
+        status: s.intrusive ? "enabled" : s.deep ? "disabled-safety" : "not-requested",
         nativeOps: s.messageDom.nativeOps,
         mesInsertedCount: s.messageDom.mesInsertedCount,
         innerHtmlSetCount: s.messageDom.innerHtmlSetCount,
@@ -2009,6 +2017,7 @@ export function createInternalAnalyzers({
         })),
       },
       images: {
+        decodeProbeStatus: s.intrusive ? "enabled" : s.deep ? "disabled-safety" : "not-requested",
         resourceCount: imgResources.length,
         resourceTotalTransferBytes: imgResources.reduce((a, b) => a + b.transferSize, 0),
         resourceMaxDurationMs: r1(imgResources.reduce((a, b) => Math.max(a, b.durationMs), 0)),
@@ -2263,6 +2272,7 @@ export function createInternalAnalyzers({
         })),
       },
       forcedReflow: {
+        synchronousProbeStatus: s.intrusive ? "enabled" : s.deep ? "disabled-safety" : "not-requested",
         loafForcedStyleAndLayoutMs: r1(loafForcedLayoutMs),
         probeCalls: s.forcedReflow.calls,
         forcedCalls: s.forcedReflow.forcedCalls,
@@ -2288,6 +2298,7 @@ export function createInternalAnalyzers({
         })),
       },
       styleRecalc: {
+        synchronousProbeStatus: s.intrusive ? "enabled" : s.deep ? "disabled-safety" : "not-requested",
         loafStyleAndLayoutWindowMs: r1(loafStyleLayoutMs),
         styleSheetMutations: paintProbe?.styleOpsCount ?? 0,
         rootAttrFlips: paintProbe?.rootFlipsCount ?? 0,
@@ -2449,6 +2460,7 @@ export function createInternalAnalyzers({
     unifiedEvents.sort((a, b) => a.offsetMs - b.offsetMs);
 
     const diagnosticsMeta = {
+      synchronousProbeStatus: s.intrusive ? "enabled" : s.deep ? "disabled-safety" : "not-requested",
       analyzerProbeCostMs: r2(s.probeCostMs),
       forensicProbeCostMs: r2(forensicEvidence?.probeCostMs || 0),
       totalProbeCostMs: r2(s.probeCostMs + (forensicEvidence?.probeCostMs || 0)),
@@ -2503,7 +2515,7 @@ export function createInternalAnalyzers({
     discardSession,
     onDeepDomOp,
     finalizeSession,
-    getCurrentForcedLayoutMs: () => (session ? session.forcedReflow.totalMs : null),
+    getCurrentForcedLayoutMs: () => (session?.intrusive ? session.forcedReflow.totalMs : null),
     getCleanupReport: () => ({
       restoredCount: lastCleanupReport.restoredCount,
       skippedThirdParty: lastCleanupReport.skippedThirdParty.slice(),
@@ -2517,13 +2529,14 @@ export function createInternalAnalyzers({
         gen: session.gen,
         active: Boolean(session.active),
         deep: Boolean(session.deep),
+        intrusive: Boolean(session.intrusive),
         jsonParseCalls: session.jsonParse.calls,
         idbCalls: session.idb.calls,
         localForageGetItemCalls: session.localForage.getItemCalls,
         imageDecodeCalls: session.images.decodeCalls,
         domLoadedCount: session.images.domLoadedCount,
         domErrorCount: session.images.domErrorCount,
-        domStyleOps: session.domOps.styleOps,
+        domStyleOps: session.styleRecalcOps.calls,
         forcedReflowCalls: session.forcedReflow.calls,
       };
     },

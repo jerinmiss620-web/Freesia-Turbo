@@ -287,21 +287,30 @@ export const mobileMarkup = `
 
 function visualGuard(win, context) {
   const doc = win.document;
-  let style, scrolling, watchdog, abort, hold, active = false, extend = false;
+  let style, scrolling, watchdog, abort, hold, visualChat, active = false, extend = false;
+  const marker = "ft-visual-guard-active";
   const unbind = [];
-  const on = () => { if (style && !style.isConnected) doc.head.appendChild(style); };
+  const on = () => {
+    const chat = doc.getElementById("chat");
+    if (chat === visualChat) return;
+    visualChat?.classList?.remove(marker);
+    visualChat = chat;
+    if (visualChat && !visualChat.classList?.contains(marker)) visualChat.classList?.add(marker);
+  };
   const reset = () => {
     win.clearTimeout(scrolling);
     win.clearTimeout(watchdog);
     win.clearTimeout(hold);
     hold = null;
     active = false;
-    style?.remove();
+    visualChat?.classList?.remove(marker);
+    visualChat = null;
   };
   function disable() {
     reset();
     abort?.abort();
     while (unbind.length) unbind.pop()();
+    style?.remove();
     style = null;
   }
   function enable() {
@@ -311,12 +320,14 @@ function visualGuard(win, context) {
     style = doc.createElement("style");
     // Only host message surfaces. Do not change iframe contents or script timers.
     style.textContent = `
-      #chat > .mes, #chat > .mes .mes_block, #chat > .mes .mes_text {
+      #chat.ft-visual-guard-active > .mes, #chat.ft-visual-guard-active > .mes .mes_block, #chat.ft-visual-guard-active > .mes .mes_text {
         transition: none !important;
       }
-      #chat > .mes:not(.last_mes), #chat > .mes .mes_text, #chat > .mes .avatar {
+      #chat.ft-visual-guard-active > .mes:not(.last_mes), #chat.ft-visual-guard-active > .mes .mes_text, #chat.ft-visual-guard-active > .mes .avatar {
         animation-play-state: paused !important;
       }`;
+    // Install once while opted in; only the chat-local marker changes at scroll boundaries.
+    doc.head.appendChild(style);
     abort = new win.AbortController();
     const signal = abort.signal;
     doc.addEventListener("scroll", e => {
@@ -332,7 +343,7 @@ function visualGuard(win, context) {
         hold = null;
         active = false;
       }
-      if (active) return;
+      if (active) { on(); return; }
       win.clearTimeout(watchdog);
       active = true;
       on();

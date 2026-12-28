@@ -17,6 +17,8 @@ function fixture(t) {
   const store = new Map(), observers = [], frames = new Set(), nodes = [], styles = new Set();
   const slider = { value: "30", min: "5", max: "100", step: "5",
     dispatchEvent(e) { assert.equal(e.type, "input"); prefs.streaming_fps = +this.value; } };
+  const chatClasses = new Set();
+  chat.classList = {add: token => chatClasses.add(token), remove: token => chatClasses.delete(token), contains: token => chatClasses.has(token)};
   chat.getElementsByTagName = tag => nodes.filter(n => n.tagName === tag.toUpperCase());
   doc.body = { dataset: {} };
   doc.getElementById = id => id === "chat" ? chat : id === "streaming_fps" ? slider : null;
@@ -181,13 +183,35 @@ test("visual guard is opt-in and restores on end, stop, disable and unload", t =
   assert.equal(f.styles.size,1);
   assert.doesNotMatch([...f.styles][0].textContent, /backdrop-filter|box-shadow/);
   assert.match([...f.styles][0].textContent, /animation-play-state: paused/);
+  const sheet = [...f.styles][0];
+  assert.equal(f.chat.classList.contains("ft-visual-guard-active"), true);
   f.es.emit("generation_ended");
-  assert.equal(f.styles.size,0);
+  assert.equal(f.chat.classList.contains("ft-visual-guard-active"), false);
+  assert.deepEqual([...f.styles], [sheet], "stream end must not remove stylesheet");
   f.es.emit("stream_token_received"); f.es.emit("generation_stopped");
-  assert.equal(f.styles.size,0);
+  assert.equal(f.chat.classList.contains("ft-visual-guard-active"), false);
+  assert.deepEqual([...f.styles], [sheet], "repeated stream must not replace stylesheet");
   f.es.emit("stream_token_received"); f.controls.visual.checked = false; f.controls.visual.onchange(); f.clean();
   f.controls.visual.checked = true; f.controls.visual.onchange();
   f.es.emit("stream_token_received"); g.destroy(); f.clean();
+});
+
+test("scroll guard reuses one scoped stylesheet through repeated idle/scroll transitions", t => {
+  const f = fixture(t), g = f.mount();
+  f.controls.visual.checked = true; f.controls.visual.onchange();
+  const sheet = [...f.styles][0];
+  assert.ok(sheet);
+  assert.match(sheet.textContent, /#chat\.ft-visual-guard-active > \.mes/);
+  assert.equal(f.chat.classList.contains("ft-visual-guard-active"), false);
+  f.doc.closest = selector => selector === "#chat" ? f.chat : null;
+  for (let i = 0; i < 5; i++) {
+    f.doc.dispatchEvent(new Event("scroll"));
+    assert.equal(f.chat.classList.contains("ft-visual-guard-active"), true);
+    f.tick(280);
+    assert.equal(f.chat.classList.contains("ft-visual-guard-active"), false);
+    assert.deepEqual([...f.styles], [sheet]);
+  }
+  g.destroy(); f.clean();
 });
 
 function parkedSettings(f) {
@@ -580,14 +604,14 @@ test("opt-in visual hold spans the tail, with fresh streams, chat switch and sto
   f.controls.extend.checked = true; f.controls.extend.onchange();
   const begin = () => f.es.emit("stream_token_received");
   const end = () => f.es.emit("generation_ended");
-  begin(); end(); f.tick(1999); assert.equal(f.styles.size,1);
-  f.tick(1); assert.equal(f.styles.size,0);
+  begin(); end(); f.tick(1999); assert.equal(f.chat.classList.contains("ft-visual-guard-active"),true);
+  f.tick(1); assert.equal(f.chat.classList.contains("ft-visual-guard-active"),false);
   begin(); end(); f.tick(1500); begin(); f.tick(1000);
-  assert.equal(f.styles.size,1);
-  end(); f.es.emit("switch"); assert.equal(f.styles.size,0);
-  begin(); end(); f.es.emit("generation_stopped"); assert.equal(f.styles.size,0);
+  assert.equal(f.chat.classList.contains("ft-visual-guard-active"),true);
+  end(); f.es.emit("switch"); assert.equal(f.chat.classList.contains("ft-visual-guard-active"),false);
+  begin(); end(); f.es.emit("generation_stopped"); assert.equal(f.chat.classList.contains("ft-visual-guard-active"),false);
   begin(); end(); f.controls.extend.checked=false; f.controls.extend.onchange();
-  assert.equal(f.styles.size,0);
+  assert.equal(f.chat.classList.contains("ft-visual-guard-active"),false);
   g.destroy(); f.clean();
 });
 
