@@ -21,6 +21,7 @@ try{
     if(important)b.style.setProperty("display","inline-flex","important");document.body.append(b);return b;
   };
   const orbs=Array.from({length:24},(_,i)=>newOrb("test-orb-"+i,i===0));
+  orbs[1].innerHTML='<i class="fa-solid fa-book" style="display:inline-block;width:22px;height:22px;cursor:grab"></i>';
   let clicks=0,ups=0;orbs[0].addEventListener("click",()=>clicks++);orbs[1].addEventListener("pointerup",e=>{orbs[1].setPointerCapture(e.pointerId);ups++;});
   // Actual 通讯侠 DOM contract: a large pointer-through open ShadowRoot,
   // fixed 44px entry and sibling phone window. Strong ID display rule.
@@ -59,7 +60,7 @@ try{
   const pick=target=>{target.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,composed:true,pointerType:"mouse",button:0,pointerId:1}));target.click?.();};
   pick(orbs[0]);assert(clicks===0&&dock.snapshot().parked===1&&dock.snapshot().picking,"first selection did not park immediately");
   pick(msg.entry.querySelector("path"));assert(dock.snapshot().parked===2&&dock.snapshot().picking,"Shadow DOM icon selection failed");
-  pick(orbs[1]);assert(dock.snapshot().parked===3&&dock.snapshot().picking&&!document.querySelector(".ft-od-panel"),"third selection requested confirmation or stopped picker");
+  pick(orbs[1].firstElementChild);assert(dock.snapshot().parked===3&&getComputedStyle(orbs[1]).display==="none"&&dock.snapshot().picking&&!document.querySelector(".ft-od-panel"),"third selection requested confirmation or stopped picker");
   const finish=document.querySelector('button[aria-label="完成点选"]');finish.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,composed:true,pointerType:"mouse",button:0,pointerId:2}));finish.click();
   assert(!dock.snapshot().picking&&document.querySelector(".ft-od-panel"),"finish did not return to launcher");
   assert(getComputedStyle(msg.entry).display==="none"&&!msg.host.hasAttribute("data-ft-orb-parked")&&!msg.phone.hasAttribute("data-ft-orb-parked"),"Shadow DOM host or sibling panel was parked");

@@ -38,17 +38,23 @@ export function pickOrb(target,win){
   const doc=win.document;
   while(target&&target.namespaceURI==="http://www.w3.org/2000/svg")target=target.parentElement;
   if(!target||target.ownerDocument!==doc||!openScope(target,doc)||isProtected(target))return null;
-  let interactive=null;
+  let interactive=null,semantic=null;
   for(let el=target,i=0;el&&i<16&&el!==doc.body&&el!==doc.documentElement;el=parentOf(el),i++){
     if(isProtected(el))return null;
-    const cs=win.getComputedStyle(el);
-    if(!interactive&&(el.matches("button,[role=button],a")||/^(pointer|grab|grabbing)$/.test(cs.cursor)||/(?:orb|ball|fab|launch|trigger)/i.test(el.id+" "+el.getAttribute("class")))&&cs.pointerEvents!=="none"&&smallSafe(el,win))interactive=el;
-    if(cs.position==="fixed"){
-      if(interactive&&interactive!==el)return interactive;
-      if(cs.pointerEvents!=="none"&&smallSafe(el,win))return el;
-      return null;
+    const cs=win.getComputedStyle(el),action=el.matches("button,[role=button],a");
+    if(cs.pointerEvents!=="none"&&smallSafe(el,win)){
+      if(!semantic&&action)semantic=el;
+      if(!interactive&&(action||/^(pointer|grab|grabbing)$/.test(cs.cursor)||/(?:orb|ball|fab|launch|trigger)/i.test(el.id+" "+el.getAttribute("class"))))interactive=el;
     }
-    if(cs.position==="absolute"&&([doc.body,doc.documentElement,doc.getElementById("sheld")].includes(el.parentNode)||el.parentNode?.host)&&(Number(cs.zIndex)>=10||el.parentNode?.host)&&cs.pointerEvents!=="none"&&smallSafe(el,win))return interactive||el;
+    if(cs.position==="fixed"||cs.position==="absolute"&&([doc.body,doc.documentElement,doc.getElementById("sheld")].includes(el.parentNode)||el.parentNode?.host)&&(Number(cs.zIndex)>=10||el.parentNode?.host)){
+      // A fixed button is the orb, never its inherited-cursor <i>/<span>.
+      // For a fixed shell with a separate menu/window, retain that sibling.
+      if(cs.pointerEvents!=="none"&&smallSafe(el,win)){
+        if(!action&&semantic&&semantic!==el&&Array.from(el.children).some(ch=>!ch.contains(semantic)&&looksLikePopup(ch)))return semantic;
+        return el;
+      }
+      return semantic||interactive;
+    }
   }
   return null;
 }
