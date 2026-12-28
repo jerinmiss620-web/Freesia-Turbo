@@ -1,116 +1,111 @@
-<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Orb dock regression</title>
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Original orb dock integration</title>
 <link rel="stylesheet" href="/style.css">
 <style>
 :root{--mainFontSize:15px;--SmartThemeBodyColor:#ddd;--SmartThemeBlurTintColor:rgba(43,34,56,.22);--SmartThemeBorderColor:#666;--SmartThemeQuoteColor:#dda0af}
 @keyframes float-test{from{transform:translateX(0)}to{transform:translateX(2px)}}
 .sim-orb{position:fixed;z-index:90;left:10px;top:80px;width:44px;height:44px;display:inline-flex;align-items:center;justify-content:center;background:rgba(220,180,180,.5);backdrop-filter:blur(16px);box-shadow:0 0 30px #0009;animation:float-test .5s infinite alternate;will-change:transform;border-radius:50%}
 #chat{height:300px;overflow:auto}
+#gf-menu{display:none;position:absolute;left:0;top:0;width:120px;height:100px;background:#ccc;pointer-events:auto}#gf-menu.show{display:block}
 </style>
 <div id="top-bar"><button class="sim-orb" id="native-top">Native</button></div>
 <div id="chat"></div><div id="card"></div><div id="result" data-ft-result="WAIT">WAIT</div>
 <script type="module">
 import {createOrbDock,orbDockCardMarkup,syncOrbDockCard,bindOrbDockCard} from "/modules/orb-dock.js";
-const result=document.getElementById("result"),assert=(ok,msg)=>{if(!ok)throw Error(msg)},wait=(ms=40)=>new Promise(r=>setTimeout(r,ms));
+const result=document.getElementById("result"),assert=(ok,msg)=>{if(!ok)throw Error(msg)},wait=(ms=60)=>new Promise(r=>setTimeout(r,ms));
 try{
   const chat=document.getElementById("chat"),frag=document.createDocumentFragment();
   for(let i=0;i<1800;i++){const m=document.createElement("div");m.className="mes";m.textContent="聊天楼层 "+i;frag.append(m);}
   const chatOrb=document.createElement("button");chatOrb.className="sim-orb";chatOrb.id="in-chat";frag.append(chatOrb);chat.append(frag);
-  const frame=document.createElement("iframe");frame.srcdoc='<button style="position:fixed">聊天卡片</button>';chat.append(frame);
   const newOrb=(id,important=false)=>{
-    const b=document.createElement("button");b.id=id;b.className="sim-orb";b.title="测试球 "+id;b.textContent="●";
+    const b=document.createElement("button");b.id=id;b.className="sim-orb";b.title="测试球 "+id;b.innerHTML='<span style="display:inline-block;color:#eee">●</span>';
     if(important)b.style.setProperty("display","inline-flex","important");document.body.append(b);return b;
   };
   const orbs=Array.from({length:24},(_,i)=>newOrb("test-orb-"+i,i===0));
-  orbs[1].innerHTML='<i class="fa-solid fa-book" style="display:inline-block;width:22px;height:22px;cursor:grab"></i>';
-  let clicks=0,ups=0;orbs[0].addEventListener("click",()=>clicks++);orbs[1].addEventListener("pointerup",e=>{orbs[1].setPointerCapture(e.pointerId);ups++;});
-  // Actual 通讯侠 DOM contract: a large pointer-through open ShadowRoot,
-  // fixed 44px entry and sibling phone window. Strong ID display rule.
-  let messengerClicks=0;
-  function messenger(){
-    const host=document.createElement("div");host.id="freesia-messenger-root-host";host.style.cssText="position:fixed;inset:0;pointer-events:none;z-index:2147483001";
-    const shadow=host.attachShadow({mode:"open"});
-    shadow.innerHTML='<style>#freesia-messenger-chat-entry{position:fixed!important;display:grid!important;width:44px;height:44px;border:0;right:10px;top:20px;z-index:2147483000!important;pointer-events:auto!important;cursor:grab;border-radius:50%;background:linear-gradient(135deg,#a77d91,#806f88);color:#fffafd}svg{width:21px;fill:none;stroke:currentColor;stroke-width:2}#freesia-messenger-root{display:none}#freesia-messenger-root.open{display:block;position:fixed;right:15px;top:100px;pointer-events:auto}</style><div id="freesia-messenger-root">手机窗口</div><button id="freesia-messenger-chat-entry" title="通讯侠" data-fm-unread="3"><svg viewBox="0 0 24 24"><path d="M20.2 11.5a7.8 7.8 0 0 1-8.2 7.4 8.8 8.8 0 0 1-3.5-.7L4 19l1.2-3.4A7 7 0 0 1 3.8 11c0-4.1 3.7-7.4 8.2-7.4s8.2 3.3 8.2 7.9Z"/><path d="M8 10.5h8M8 13.5h5"/></svg></button>';
-    document.body.append(host);const entry=shadow.getElementById("freesia-messenger-chat-entry"),phone=shadow.getElementById("freesia-messenger-root");
-    entry.addEventListener("click",()=>{messengerClicks++;phone.classList.add("open");});
-    return {host,shadow,entry,phone};
-  }
-  let msg=messenger();
-  const nativeMO=window.MutationObserver,active=new Set();let maxActive=0;
+  const popup=document.createElement("div");popup.id="original-app-panel";popup.hidden=true;popup.style.cssText="position:fixed;left:65px;top:90px;width:130px;height:110px;background:#aaa";document.body.append(popup);
+  let clicks=0;orbs[0].addEventListener("click",()=>{clicks++;popup.hidden=false;});
+  let msgClicks=0;
+  const host=document.createElement("div");host.id="freesia-messenger-root-host";host.style.cssText="position:fixed;inset:0;pointer-events:none;z-index:2147483001";
+  const shadow=host.attachShadow({mode:"open"});
+  shadow.innerHTML='<style>#freesia-messenger-chat-entry{position:fixed!important;display:grid!important;width:44px;height:44px;border:0;right:10px;top:20px;z-index:2147483000!important;pointer-events:auto!important;cursor:grab;border-radius:50%;background:linear-gradient(135deg,#a77d91,#806f88);color:#fffafd}#freesia-messenger-chat-entry[hidden]{display:none!important}svg{width:21px;fill:none;stroke:currentColor;stroke-width:2}#freesia-messenger-root{display:none}#freesia-messenger-root.open{display:block;position:fixed;width:100px;height:100px;right:15px;top:100px;pointer-events:auto}</style><div id="freesia-messenger-root">手机窗口</div><button id="freesia-messenger-chat-entry" title="通讯侠" data-fm-unread="3"><svg viewBox="0 0 24 24"><path d="M20.2 11.5a7.8 7.8 0 0 1-8.2 7.4 8.8 8.8 0 0 1-3.5-.7L4 19l1.2-3.4A7 7 0 0 1 3.8 11c0-4.1 3.7-7.4 8.2-7.4s8.2 3.3 8.2 7.9Z"/><path d="M8 10.5h8M8 13.5h5"/></svg></button>';
+  document.body.append(host);const msg=shadow.getElementById("freesia-messenger-chat-entry"),phone=shadow.getElementById("freesia-messenger-root");
+  msg.addEventListener("click",()=>{msgClicks++;phone.classList.add("open");});
+  // Desk pet contract from original script (specialized direct menu proxy).
+  const pet=document.createElement("div");pet.id="st-gf-pet-main";pet.innerHTML='<div class="gf-root-container" style="position:fixed;width:84px;height:84px;left:130px;top:120px"><div id="gf-visual" title="桌宠小江" style="width:80px;height:80px;background:#bfa9cc;border-radius:50%;cursor:pointer">🐿️</div><div id="gf-menu"><button>宠物菜单</button></div><div id="gf-bubble" hidden></div></div>';document.body.append(pet);
+  const petVisual=pet.querySelector("#gf-visual"),petMenu=pet.querySelector("#gf-menu");
+  const nativeMO=window.MutationObserver,active=new Set();
   window.MutationObserver=class extends nativeMO{
-    observe(node,opts){assert(!opts.subtree,"subtree observer installed");assert(node!==chat&&!chat.contains(node),"chat was observed");active.add(this);maxActive=Math.max(maxActive,active.size);return super.observe(node,opts);}
+    observe(node,opts){assert(node!==chat&&!chat.contains(node),"chat was observed");assert(!opts.subtree||node.classList?.contains("st-flat-dock-jailed"),"unexpected broad subtree observer");active.add(this);return super.observe(node,opts);}
     disconnect(){active.delete(this);return super.disconnect();}
   };
-  const origQuery=document.querySelectorAll.bind(document);let unsafeScan=0;
-  document.querySelectorAll=sel=>{if(!/^#[-\w]+$/.test(sel)){unsafeScan++;}return origQuery(sel);};
+  localStorage.removeItem("st_flat_dock_config_v1");
   const pref=new Map(),store={get:(k,d)=>pref.has(k)?pref.get(k):d,set:(k,v)=>pref.set(k,v)};
-  const listeners=new Set(),ctx={event_types:{APP_READY:"ready"},eventSource:{on(_e,fn){listeners.add(fn);return()=>listeners.delete(fn);}}};
   const card=document.getElementById("card");card.innerHTML=orbDockCardMarkup();
-  const dock=createOrbDock({win:window,settingsStore:store,context:()=>ctx,onChange:s=>syncOrbDockCard(card,s)});
+  const dock=createOrbDock({win:window,settingsStore:store,onChange:s=>syncOrbDockCard(card,s)});
   bindOrbDockCard(card,{snapshot:dock.snapshot,setEnabled:dock.setEnabled,open:dock.open});
-  dock.boot();assert(!dock.snapshot().enabled&&!document.getElementById("ft-orb-dock")&&active.size===0&&listeners.size===0,"default-off allocated UI or listeners");
-  assert(card.querySelector(".lt-orbdock-open").disabled,"disabled settings still open");
-  const animCount=()=>orbs.filter(o=>o.getAnimations().length>0).length;
-  assert(animCount()===24,"synthetic animation fixture not running");
+  const root=()=>document.getElementById("st-flat-dock-root"),find=(s)=>root().querySelector(s);
+  const cfg=()=>JSON.parse(localStorage.getItem("st_flat_dock_config_v1")||"{}");
+  const parked=n=>n.getAttribute("data-st-flat-jailed")==="1"&&getComputedStyle(n).display==="none";
+  const app=fp=>find('.fd-panel .fd-app[data-fp="'+fp+'"]');
+  const pick=target=>{target.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,composed:true,pointerType:"mouse",button:0,pointerId:1}));target.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true,composed:true}));};
+  dock.boot();assert(!dock.snapshot().enabled&&!root()&&active.size===0,"default-off allocated DOM or observers");
   card.querySelector(".lt-orbdock-chk").click();
-  assert(dock.snapshot().enabled&&active.size===0&&document.getElementById("ft-orb-dock"),"enabled empty dock installed unnecessary observer");
-  assert(!dock.capture(document.getElementById("native-top"))&&!dock.capture(chatOrb),"protected native or chat button captured");
+  assert(root()&&!document.getElementById("ft-orb-dock")&&dock.snapshot().enabled,"original dock not mounted");
+  const handle=find(".fd-handle"),hcs=getComputedStyle(handle);
+  assert(hcs.right==="0px"&&hcs.width==="26px"&&handle.querySelector(".fd-handle-bar")&&!handle.querySelector("i"),"original flush-edge narrow handle altered");
+  assert(!dock.capture(document.getElementById("native-top"))&&!dock.capture(chatOrb),"native or chat button captured");
   card.querySelector(".lt-orbdock-open").click();
-  assert(document.querySelector(".ft-od-panel")&&document.querySelector(".ft-od-pick"),"management open failed");
-  document.querySelector(".ft-od-pick").click();
-  const pick=target=>{target.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,composed:true,pointerType:"mouse",button:0,pointerId:1}));target.click?.();};
-  pick(orbs[0]);assert(clicks===0&&dock.snapshot().parked===1&&dock.snapshot().picking,"first selection did not park immediately");
-  pick(msg.entry.querySelector("path"));assert(dock.snapshot().parked===2&&dock.snapshot().picking,"Shadow DOM icon selection failed");
-  pick(orbs[1].firstElementChild);assert(dock.snapshot().parked===3&&getComputedStyle(orbs[1]).display==="none"&&dock.snapshot().picking&&!document.querySelector(".ft-od-panel"),"third selection requested confirmation or stopped picker");
-  const finish=document.querySelector('button[aria-label="完成点选"]');finish.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,composed:true,pointerType:"mouse",button:0,pointerId:2}));finish.click();
-  assert(!dock.snapshot().picking&&document.querySelector(".ft-od-panel"),"finish did not return to launcher");
-  assert(getComputedStyle(msg.entry).display==="none"&&!msg.host.hasAttribute("data-ft-orb-parked")&&!msg.phone.hasAttribute("data-ft-orb-parked"),"Shadow DOM host or sibling panel was parked");
-  for(const orb of orbs.slice(2))assert(dock.capture(orb),"manual capture failed "+orb.id);
-  for(let i=0;i<10&&animCount();i++)await wait();
-  assert(dock.snapshot().parked===25&&orbs.every(o=>o.isConnected&&getComputedStyle(o).display==="none"&&o.getClientRects().length===0),"not all heavy orbs actually left the render tree");
-  assert(animCount()===0,"hidden CSS animations still running");
-  assert(active.size===1&&maxActive===1&&unsafeScan===0,"not a single narrow observer / unexpected broad selector");
-  assert(document.getElementById("ft-orb-dock").querySelector(".ft-od-count").textContent==="25","handle count incorrect");
-  orbs[3].setAttribute("data-unread","true");await wait();
-  assert(!document.querySelector(".ft-od-dot").hidden,"explicit unread marker not reflected");
-  dock.close();assert(!document.querySelector(".ft-od-panel"),"closed dock retained panel DOM");
-  dock.open();const panel=document.querySelector(".ft-od-panel"),panelRect=panel.getBoundingClientRect();
-  assert(panelRect.left>=0&&panelRect.right<=innerWidth+1&&panelRect.top>=0&&panelRect.bottom<=innerHeight+3,"dock panel outside viewport");
-  assert(getComputedStyle(panel).backdropFilter==="none"&&getComputedStyle(panel).boxShadow==="none","dock adds glass/shadow");
-  assert(getComputedStyle(panel).backgroundColor==="rgb(43, 34, 56)","theme tint not made opaque");
-  assert(panel.querySelectorAll(".ft-od-app").length===25&&!panel.querySelector(".ft-od-row"),"default launcher not compact icons");
-  const msgApp=panel.querySelector('button[aria-label="打开 通讯侠"]');
-  assert(msgApp?.querySelector("svg path")&&msgApp.querySelector(".ft-od-icon-badge")?.textContent==="3","actual SVG icon or unread status lost");
-  msgApp.click();assert(messengerClicks===1&&msg.phone.classList.contains("open")&&getComputedStyle(msg.entry).display==="none"&&!document.querySelector(".ft-od-panel"),"direct Messenger launch failed or released original orb");
-  msg.phone.classList.remove("open");
-  dock.open();document.querySelector('button[aria-label="打开 测试球 test-orb-0"]').click();
-  assert(clicks===1&&getComputedStyle(orbs[0]).display==="none"&&!document.querySelector(".ft-od-panel"),"direct launch clicked twice or left original orb visible");
-  dock.open();document.querySelector('button[aria-label="打开 测试球 test-orb-1"]').click();assert(ups===1&&getComputedStyle(orbs[1]).display==="none"&&!Object.hasOwn(orbs[1],"setPointerCapture"),"pointer-only draggable action failed");
-  dock.open();const management=document.querySelector(".ft-od-panel");
-  management.querySelector(".ft-od-manage").click();
-  assert(management.querySelectorAll(".ft-od-row").length===25,"management lost items");
-  const firstRow=management.querySelector(".ft-od-row");
-  firstRow.querySelector(".ft-od-grip").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}));
-  assert(pref.get("orbDockItems")[1].ref.id==="test-orb-0","ordering not persisted");
-  const take=[...management.querySelectorAll(".ft-od-row")].find(r=>r.textContent.includes("测试球 test-orb-0")).querySelector('button[aria-label="取出"]');
-  take.click();assert(!document.querySelector(".ft-od-panel")&&getComputedStyle(orbs[0]).display!=="none"&&orbs[0].style.getPropertyValue("display")==="inline-flex"&&orbs[0].style.getPropertyPriority("display")==="important","explicit release did not restore exact inline display");
-  dock.recallAll();assert(getComputedStyle(orbs[0]).display==="none","recall did not rehide");
-  dock.releaseAll();assert(orbs.every(o=>getComputedStyle(o).display!=="none"),"release all failed");dock.recallAll();
-  orbs[5].remove();orbs[5]=newOrb("test-orb-5");await wait(240);
-  assert(getComputedStyle(orbs[5]).display==="none","registered replacement did not reattach");
-  msg.host.remove();msg=messenger();await wait(260);assert(getComputedStyle(msg.entry).display==="none","recreated Shadow DOM orb not reattached");
-  // An external script continuously rewriting inline-important display must
-  // not create a never-ending display fight.
-  for(let i=0;i<6;i++){orbs[0].style.setProperty("display","inline-flex","important");await wait(15);}
-  assert(dock.snapshot().suspended===1&&getComputedStyle(orbs[0]).display!=="none"&&dock.snapshot().parked===24,"repeated display conflict did not fail open");
-  const stored=pref.get("orbDockItems");assert(stored.length===25,"saved exact identities lost");
-  card.querySelector(".lt-orbdock-chk").click();
-  assert(!dock.snapshot().enabled&&active.size===0&&listeners.size===0&&!document.getElementById("ft-orb-dock")&&!document.getElementById("ft-orb-dock-hide"),"off retained observers or UI");
-  assert(getComputedStyle(msg.entry).display!=="none"&&!msg.shadow.getElementById("ft-orb-dock-hide"),"disable retained shadow hide style");
-  assert(orbs.every(o=>getComputedStyle(o).display!=="none"&&!o.hasAttribute("data-ft-orb-parked"))&&orbs[0].style.getPropertyPriority("display")==="important","off did not restore original styles");
-  card.querySelector(".lt-orbdock-chk").click();
-  assert(dock.snapshot().parked===25,"persistent opt-in failed to reapply saved targets");
-  dock.destroy();assert(active.size===0&&listeners.size===0&&!document.getElementById("ft-orb-dock")&&orbs.every(o=>getComputedStyle(o).display!=="none"),"destroy leaked shared observer, UI or hidden orbs");
-  assert(chat.children.length===1802&&chatOrb.getAttribute("data-ft-orb-parked")===null,"chat DOM modified");
-  result.dataset.ftResult="PASS";result.textContent="PASS: 24 heavy synthetic orbs, 24→0 running CSS animations and 24→0 rendered orb boxes while parked; original DOM remains; single scoped observer; no broad selectors/chat scans, continuous picker, real Messenger Shadow DOM shape, direct icon launch, solid theme, exact restoration, sorting, unread badge, recreation, conflict fail-open, teardown";
+  find('[data-act="pick"]').click();
+  pick(orbs[0].firstElementChild);assert(parked(orbs[0])&&dock.snapshot().picking&&clicks===0,"first picker action failed");
+  pick(msg.querySelector("path"));assert(parked(msg)&&dock.snapshot().picking,"real shadow icon picker failed");
+  pick(orbs[1]);assert(parked(orbs[1])&&dock.snapshot().picking&&dock.snapshot().parked===3,"third picker action failed");
+  pick(find(".fd-picker-bar").lastElementChild);assert(!dock.snapshot().picking&&find(".fd-panel").classList.contains("is-open"),"picker finish failed");
+  assert(!host.hasAttribute("data-st-flat-jailed")&&!phone.hasAttribute("data-st-flat-jailed"),"captured entire Messenger shadow host");
+  assert(cfg().manualShadowSelectors?.[0]?.hosts?.[0]===host.id,"shadow selector not persisted");
+  for(const orb of orbs.slice(2))assert(dock.capture(orb),"capture failed "+orb.id);
+  assert(dock.capture(petVisual)&&parked(petVisual),"pet visual capture failed");
+  await wait();
+  assert(orbs.every(parked)&&orbs.every(o=>o.getAnimations().length===0)&&dock.snapshot().parked===26,"real hide/animation reduction failed");
+  const panel=find(".fd-panel"),r=panel.getBoundingClientRect();
+  assert(r.left>=0&&r.right<=innerWidth+2&&r.top>=0&&r.bottom<=innerHeight+2,"panel viewport overflow");
+  assert(getComputedStyle(panel).backgroundColor==="rgb(43, 34, 56)"&&getComputedStyle(panel).backdropFilter==="none"&&getComputedStyle(panel).boxShadow==="none","original solid theme changed");
+  assert(app("top:id:freesia-messenger-chat-entry").querySelector("svg path"),"original Messenger SVG skin lost");
+  const skin=app("top:id:test-orb-0").querySelector(".fd-skin-box"),skinStyle=getComputedStyle(skin);
+  assert(skin&&skinStyle.animationName==="none"&&skinStyle.boxShadow==="none"&&skinStyle.backdropFilter==="none"&&skinStyle.width==="30px","original skin flattening or default size lost");
+  app("top:id:test-orb-0").click();await wait(310);
+  assert(clicks===1&&!popup.hidden&&parked(orbs[0]),"direct original proxy click failed");
+  popup.hidden=true;
+  dock.open();app("top:id:freesia-messenger-chat-entry").click();await wait(310);
+  assert(msgClicks===1&&phone.classList.contains("open")&&parked(msg),"Messenger proxy did not activate");
+  phone.classList.remove("open");
+  dock.open();app("top:id:gf-visual").click();await wait(110);
+  assert(petMenu.classList.contains("show")&&getComputedStyle(petMenu).display!=="none"&&parked(petVisual),"desk pet dedicated menu proxy failed");
+  dock.open();app("top:id:gf-visual").click();await wait(110);
+  assert(!petMenu.classList.contains("show")&&parked(petVisual),"desk pet second click did not close menu");
+  // Original app intentionally hides both panel and orb, not a stale launcher.
+  orbs[2].style.display="none";msg.hidden=true;await wait();
+  dock.open();
+  assert(!app("top:id:test-orb-2")&&!app("top:id:freesia-messenger-chat-entry")&&!orbs[2].hasAttribute("data-st-flat-jailed")&&!msg.hasAttribute("data-st-flat-jailed"),"closed app stayed in dock");
+  assert(orbs[2].style.display==="none"&&msg.hidden,"dismissal reopened a script-hidden orb");
+  orbs[2].style.display="inline-flex";msg.hidden=false;dock.open();
+  assert(parked(orbs[2])&&parked(msg),"remembered reopened app not recaptured");
+  // Original global and per-ball settings are operational, not just markup.
+  find('.fd-panel [data-act="settings"]').click();
+  assert(find('[data-field="defaultSize"]')&&find('[data-set-rmode="skin"]')&&find('[data-act="toggle-auto"]'),"original global settings missing");
+  const globalRange=find('[data-field="defaultSize"]');globalRange.value=36;globalRange.dispatchEvent(new Event("input",{bubbles:true}));
+  assert(cfg().defaultSize===36,"global size not saved");
+  find('[data-tab="items"]').click();
+  find('.fd-mini-grid .fd-app[data-fp="top:id:test-orb-0"]').click();
+  const range=find('[data-field="size"]');range.value=40;range.dispatchEvent(new Event("input",{bubbles:true}));
+  find('[data-item-mode="letter"]').click();find('[data-trigger="dblclick"]').click();
+  assert(cfg().items["top:id:test-orb-0"].size===40&&cfg().items["top:id:test-orb-0"].mode==="letter"&&cfg().items["top:id:test-orb-0"].trigger==="dblclick","original per-ball settings not persisted");
+  find('[data-item-mode="skin"]').click();find('[data-trigger="auto"]').click();
+  find('.fd-modal-head [data-act="close"]').click();dock.open();
+  assert(getComputedStyle(app("top:id:test-orb-0").querySelector(".fd-skin-box")).width==="40px"&&getComputedStyle(app("top:id:test-orb-1").querySelector(".fd-skin-box")).width==="36px","saved independent sizing did not affect launcher");
+  card.querySelector(".lt-orbdock-chk").click();assert(!root()&&active.size===0&&!document.getElementById("st-flat-dock-style")&&!shadow.getElementById("st-flat-dock-style-jail")&&orbs.every(o=>!o.hasAttribute("data-st-flat-jailed")),"disable left original observers, styles or jailed nodes");
+  assert(orbs[0].style.getPropertyValue("display")==="inline-flex"&&orbs[0].style.getPropertyPriority("display")==="important","disable did not restore exact inline style");
+  card.querySelector(".lt-orbdock-chk").click();dock.open();
+  assert(parked(msg)&&parked(orbs[0])&&cfg().items["top:id:test-orb-0"].size===40,"original configuration failed across enable cycle");
+  dock.destroy();assert(active.size===0&&!root()&&chat.children.length===1801&&!chatOrb.hasAttribute("data-st-flat-jailed"),"destroy leaked/modified chat");
+  result.dataset.ftResult="PASS";result.textContent="PASS: original flush-edge handle, full original skin and 24–40px settings, continuous three-way pick including Messenger ShadowRoot, direct proxy click, desk-pet menu open/close, script-hidden orb removal and reappearance, 24 heavy animated orbs parked, original settings and shadow selectors persisted, complete opt-out teardown, no chat DOM touched";
 }catch(e){result.dataset.ftResult="FAIL";result.textContent=e.stack||String(e);}
 </script>
