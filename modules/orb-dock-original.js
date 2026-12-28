@@ -142,7 +142,15 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   const registry = new Map();
   const jailedElements = new Set();
   const elementGuards = new Map();
-  const notifTimers = new Map();
+  const dirtyNotifs = new Set(), outsideRecall = new Set();
+  let outsideBound=false;
+  const affectedScopes = new Map(), watchedScopes = new Map(), addedRoots = new Set(), knownMounts=new Map();
+  const expandedItems=new Set();let expansionObserver=null, expansionResize=null, expansionTimer=null;
+  const visitedFrames = new WeakMap();
+  let guardObserver=null, badgeObserver=null, scopeObserver=null, rebuildQueued=false;
+  let notifTimer=null, incrementalTimer=null, viewportFrame=null;
+  let badgeSignature='', snapshotSignature='';
+  const perf={fullScans:0,incrementalScans:0,notificationChecks:0,notificationFlushes:0,scopeChecks:0,panelRenders:0};
   const reapplyingGuard = new WeakSet();
   const autoCollapsedOnce = new WeakSet();
   const injectedRoots = new WeakSet();
@@ -157,8 +165,6 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   let selectedFp = null;
   let scanTimer = null;
   let suppressAutoScanUntil = 0;
-  let bodyObserver = null;
-  let htmlObserver = null;
   let chatChangedHandler = null;
   const timers = [];
 
@@ -1334,6 +1340,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
 
   function detectNotification(item) {
     if (!config.enableNotify) return null;
+    perf.notificationChecks++;
     const el = item.el;
     if (!el || !el.isConnected) return null;
     const targetWin = item.doc.defaultView || win;
@@ -1394,20 +1401,37 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
 
   function refreshItemNotif(fp) {
     const item = registry.get(fp);
-    if (!item) return;
-    const prev = item.notif;
-    const next = detectNotification(item);
-    if ((prev?.type || '') !== (next?.type || '') || (prev?.count || 0) !== (next?.count || 0)) {
-      item.notif = next;
-      updateHandleBadge();
-      if (isOpen) renderPanel();
-    }
+    if (!item) return false;
+    const prev = item.notif, next = detectNotification(item);
+    if ((prev?.type || '') === (next?.type || '') && (prev?.count || 0) === (next?.count || 0)) return false;
+    item.notif = next;return true;
   }
 
+  function refreshOpenBadges(changed){
+    if(!isOpen||isReleaseMode)return;
+    // Update only the changed little badges. Keep original icon, skin, button,
+    // ordering, settings, and scroll position, even under many notifications.
+    for(const btn of panel.querySelectorAll('.fd-app[data-fp]')){
+      const fp=btn.getAttribute('data-fp');if(!changed.has(fp))continue;
+      const item=registry.get(fp),wrap=btn.querySelector('.fd-ball-wrap');if(!item||!wrap)continue;
+      wrap.querySelector('.fd-notif-badge')?.remove();
+      const badge=createNotifBadgeEl(item);if(badge)wrap.append(badge);
+    }
+  }
   function scheduleItemNotifCheck(fp) {
-    if (!config.enableNotify) return;
-    if (notifTimers.has(fp)) clearTimeout(notifTimers.get(fp));
-    notifTimers.set(fp, setTimeout(() => { notifTimers.delete(fp); refreshItemNotif(fp); }, 160));
+    if (!config.enableNotify || destroyed || !registry.has(fp)) return;
+    dirtyNotifs.add(fp);
+    if(notifTimer!==null)return;
+    notifTimer=setTimeout(()=>{
+      notifTimer=null;perf.notificationFlushes++;
+      const changed=new Set();
+      for(const id of dirtyNotifs)if(refreshItemNotif(id))changed.add(id);
+      dirtyNotifs.clear();
+      if(changed.size){updateHandleBadge();refreshOpenBadges(changed);}
+    },160);
+  }
+  function cancelNotifWork(){
+    if(notifTimer!==null)clearTimeout(notifTimer);notifTimer=null;dirtyNotifs.clear();
   }
 
   function createNotifBadgeEl(item) {
@@ -1512,6 +1536,9 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     return (r.width <= 150 && r.height <= 180) || (r.width <= 180 && r.height <= 72);
   }
 
+  function setInlineIfChanged(el,property,value,priority=''){
+    if(el.style.getPropertyValue(property)!==value||el.style.getPropertyPriority(property)!==priority)el.style.setProperty(property,value,priority);
+  }
   function enforceJailStyles(el) {
     if (!el || !jailedElements.has(el)) return;
     reapplyingGuard.add(el);
@@ -1527,11 +1554,11 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       if (el.id === 'gf-visual') {
         const gfContainer = el.closest?.('.gf-root-container');
         if (gfContainer) {
-          gfContainer.style.setProperty('pointer-events', 'none', 'important');
+          setInlineIfChanged(gfContainer,'pointer-events','none','important');
           const gfMenu = gfContainer.querySelector('#gf-menu');
-          if (gfMenu) gfMenu.style.setProperty('pointer-events', 'auto', 'important');
+          if (gfMenu) setInlineIfChanged(gfMenu,'pointer-events','auto','important');
           const gfBubble = gfContainer.querySelector('#gf-bubble');
-          if (gfBubble) gfBubble.style.setProperty('pointer-events', 'auto', 'important');
+          if (gfBubble) setInlineIfChanged(gfBubble,'pointer-events','auto','important');
         }
       }
     } finally {
@@ -1687,7 +1714,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       if (cur.hidden) return true;
       if (cur.style && cur.style.display === 'none') return true;
       try {
-        if (targetWin.getComputedStyle(cur).display === 'none') return true;
+        const cs=targetWin.getComputedStyle(cur);if(cs.display==='none'||cs.visibility==='hidden'||parseFloat(cs.opacity)<.05)return true;
       } catch (_) {}
       cur = cur.parentElement || cur.getRootNode?.()?.host;
     }
@@ -1717,28 +1744,19 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       restoreOriginalPosition(item);
       detachElementGuard(el);
       jailedElements.delete(el);
-      if (keepScriptDisplayNone && el.style.getPropertyValue('display') === 'none' && el.style.getPropertyPriority('display') === '') {
-        reapplyingGuard.add(el);
-        try {
-          el.classList.remove(JAIL_CLASS);
-          el.removeAttribute(JAIL_ATTR);
-          if (el.id === 'gf-visual') {
-            const gfContainer = el.closest?.('.gf-root-container');
-            if (gfContainer) gfContainer.style.removeProperty('pointer-events');
-          }
-          el.style.removeProperty('visibility');
-        } finally {
-          reapplyingGuard.delete(el);
-        }
-      } else {
-        restoreOriginalDisplay(el);
-      }
+      const keepDisplay=keepScriptDisplayNone&&el.style.display==='none'&&el.style.getPropertyPriority('display')==='';
+      const keepVisibility=keepScriptDisplayNone&&el.style.visibility==='hidden'&&el.style.getPropertyPriority('visibility')==='';
+      restoreOriginalDisplay(el);
+      if(keepDisplay)setInlineIfChanged(el,'display','none');
+      if(keepVisibility)setInlineIfChanged(el,'visibility','hidden');
       delete el.dataset.stFlatOrigDisplay;
       delete el.dataset.stFlatOrigDisplayPrio;
       delete el.dataset.stFlatOrigVis;
       delete el.dataset.stFlatOrigVisPrio;
     }
     registry.delete(fp);
+    outsideRecall.delete(item);unwatchExpansion(item);syncOutsideListener();
+    watchClosedItem(item);
     if (selectedFp === fp) selectedFp = null;
     if (registry.size === 0) isReleaseMode = false;
     updateHandleBadge();
@@ -1749,6 +1767,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   function releaseItemCompletely(item) {
     if (!item) return;
     if (!config.whitelist.includes(item.fp)) config.whitelist.push(item.fp);
+    knownMounts.delete(item.fp);
     const sel = item.el ? buildSelector(item.el) : null;
     config.manualSelectors = config.manualSelectors.filter((s) => {
       if (sel && s === sel) return false;
@@ -1763,6 +1782,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       try{return !Array.from(shadowScope(entry)?.querySelectorAll(entry.selector)||[]).some(n=>n===item.el||n.contains(item.el)||item.el?.contains(n));}catch{return true;}
     });
     saveConfig();
+    queueObserverRebuild();
     try { item.el?.setAttribute('data-st-flat-released', '1'); } catch (_) {}
     if (item.el) unjailElement(item.el);
     registry.delete(item.fp);
@@ -1771,69 +1791,178 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     updateHandleBadge();
   }
 
-  function attachElementGuard(el, fp) {
-    if (elementGuards.has(el)) return;
-    const guards = [];
-    const mo = new MutationObserver((mutations) => {
-      const item = registry.get(fp);
-      if (!jailedElements.has(el) || reapplyingGuard.has(el) || item?.tempReleased || item?.probing) return;
-      let needRejail = false;
-      let needNotif = false;
-      let scriptClosed = false;
-      for (const m of mutations) {
-        if (m.target === el && m.type === 'attributes') {
-          if (m.attributeName === 'hidden' && el.hidden) { scriptClosed = true; break; }
-          if (m.attributeName === 'style' && el.style.getPropertyValue('display') === 'none' && el.style.getPropertyPriority('display') === '') {
-            scriptClosed = true; break;
-          }
-          if (m.attributeName === 'class') {
-            const cls = getElClassStr(el);
-            if (/(?:^|\s)(?:hidden|hide|d-none|is-hidden|closed|is-closed)(?:\s|$)/i.test(cls)) {
-              scriptClosed = true; break;
-            }
-          }
-          if (m.attributeName === 'style' || m.attributeName === 'class' || m.attributeName === 'hidden') needRejail = true;
-          if (m.attributeName !== 'style') needNotif = true;
-        } else {
-          if (m.type === 'attributes' && m.target?.tagName === 'IMG' && m.attributeName === 'src') continue;
-          needNotif = true;
+  // Three shared observers, regardless of ball count. No document/chat subtree
+  // observer. Guard attributes, optional notification subtrees, and direct
+  // ancestor/lifecycle records are deliberately separated.
+  const ROOT_GUARD_ATTRS=['style','class','hidden',JAIL_ATTR];
+  const NOTIF_ATTRS=['class','style','hidden','id','title','aria-label','data-tooltip','data-dock-badge','data-dock-status','data-unread','data-fm-unread','data-count','data-badge'];
+  function visibilityStyleChanged(m){
+    const old=String(m.oldValue||''),st=m.target.style;
+    if(!st)return false;
+    const prop=name=>{const re=new RegExp('(?:^|;)\\s*'+name+'\\s*:\\s*([^;]*)','ig');let match,value='';while((match=re.exec(old)))value=match[1].replace(/\s*!important\s*$/i,'').trim();return value;};
+    const opacity=value=>value!==''&&Number(value)<.05;
+    return prop('display')!==st.display||prop('visibility')!==st.visibility||opacity(prop('opacity'))!==opacity(st.opacity);
+  }
+  function composedParent(n){return n?.parentNode||n?.host||null;}
+  function ownership(n){
+    for(let cur=n?.nodeType===1?n:n?.parentElement;cur;cur=composedParent(cur)){
+      const record=elementGuards.get(cur);if(record&&!record.closed)return record;
+      if(cur===doc.body||cur===doc.documentElement||cur.nodeType===9)break;
+    }return null;
+  }
+  function stillJailed(el){
+    return el.classList.contains(JAIL_CLASS)&&el.getAttribute(JAIL_ATTR)==='1'&&
+      el.style.getPropertyValue('display')==='none'&&el.style.getPropertyPriority('display')==='important'&&
+      el.style.getPropertyValue('visibility')==='hidden'&&el.style.getPropertyPriority('visibility')==='important';
+  }
+  function nativeClosed(el){
+    return el.hidden||(el.style.display==='none'&&el.style.getPropertyPriority('display')==='')||
+      (el.style.visibility==='hidden'&&el.style.getPropertyPriority('visibility')==='')||
+      /(?:^|\s)(?:hidden|hide|d-none|is-hidden|closed|is-closed)(?:\s|$)/i.test(getElClassStr(el));
+  }
+  function reopenKnown(record){
+    const el=record.el;if(!record.closed||destroyed)return;
+    if(!el.isConnected||(!record.forceManual&&!config.autoCapture)){detachElementGuard(el);return;}
+    if(!isElementNormallyVisible(el,record.doc.defaultView||win))return;
+    detachElementGuard(el);
+    if(jailElement(el,record.doc,record.isIframe,record.forceManual))refreshDockAfterMembership();
+  }
+  function handleGuardMutations(records){
+    const changed=new Map();
+    for(const m of records){const r=elementGuards.get(m.target);if(!r)continue;
+      if(r.closed&&m.attributeName==='style'&&!visibilityStyleChanged(m))continue;
+      changed.set(r.el,r);}
+    for(const r of changed.values()){
+      if(elementGuards.get(r.el)!==r)continue;
+      const el=r.el,item=registry.get(r.fp);
+      if(r.closed){reopenKnown(r);continue;}
+      if(!item||!jailedElements.has(el)||reapplyingGuard.has(el)||item.probing)continue;
+      if(item.tempReleased){if(item.autoRecallOnOutside)scheduleExpansionCheck();continue;}
+      if(nativeClosed(el)){dismissClosedItem(r.fp,true);continue;}
+      if(!stillJailed(el))enforceJailStyles(el);
+    }
+  }
+  function handleBadgeMutations(records){
+    if(!config.enableNotify)return;
+    for(const m of records){
+      const r=ownership(m.target);if(!r)continue;
+      const item=registry.get(r.fp);
+      if(!item||item.probing||item.tempReleased)continue;
+      if(m.type==='attributes'){
+        if(m.attributeName==='style'&&(m.target===r.el||!visibilityStyleChanged(m)))continue;
+        if(m.attributeName==='class'&&m.target===r.el){
+          const trim=v=>String(v||'').split(/\s+/).filter(c=>c&&c!==JAIL_CLASS).join(' ');
+          if(trim(m.oldValue)===trim(getElClassStr(r.el)))continue;
         }
       }
-      if (scriptClosed) { dismissClosedItem(fp, true); return; }
-      if (needRejail) enforceJailStyles(el);
-      if (needNotif) scheduleItemNotifCheck(fp);
-    });
-    mo.observe(el, { attributes: true, childList: true, characterData: true, subtree: true });
-    guards.push(mo);
-
-    const parent = el.parentNode;
-    if (parent && parent !== doc.documentElement) {
-      const pMo = new MutationObserver(() => {
-        const item = registry.get(fp);
-        if (!item || item.probing) return;
-        const targetWin = item.doc.defaultView || win;
-        if (!el.isConnected || !isElementNormallyVisible(el, targetWin)) {
-          dismissClosedItem(fp);
-        }
-      });
-      const pObsOpts = parent === doc.body || parent.nodeType!==1
-        ? { childList: true, subtree: false }
-        : { childList: true, attributes: true, attributeFilter: ['style', 'hidden', 'class'], subtree: false };
-      try {
-        pMo.observe(parent, pObsOpts);
-        for(let p=el.parentElement||el.getRootNode()?.host;p&&p!==doc.body&&p!==doc.documentElement;p=p.parentElement||p.getRootNode()?.host){if(p!==parent)pMo.observe(p,{attributes:true,attributeFilter:['style','hidden','class'],childList:true});}
-        guards.push(pMo);
-      } catch (_) {}
+      scheduleItemNotifCheck(r.fp);
     }
-    elementGuards.set(el, guards);
   }
-
-  function detachElementGuard(el) {
-    const guards = elementGuards.get(el);
-    if (guards) {
-      guards.forEach((mo) => mo.disconnect());
-      elementGuards.delete(el);
+  function watchScope(node,needAttrs=false){
+    if(!node)return;
+    const owner=node.ownerDocument||doc,attrs=needAttrs&&node.nodeType===1&&node!==owner.body&&node!==owner.documentElement;
+    if(watchedScopes.has(node)&&(!attrs||watchedScopes.get(node)))return;
+    if(!scopeObserver)scopeObserver=new MutationObserver(handleScopeMutations);
+    scopeObserver.observe(node,attrs?{childList:true,attributes:true,attributeFilter:['style','hidden','class'],attributeOldValue:true}:{childList:true});
+    watchedScopes.set(node,attrs);
+  }
+  function indexScopes(record){
+    if(!record.el.isConnected)return;
+    for(let n=composedParent(record.el);n&&n.nodeType!==9;n=composedParent(n)){
+      if(n===doc.documentElement||n===doc.body||n.nodeType===1||n.nodeType===11){
+        let records=affectedScopes.get(n);if(!records)affectedScopes.set(n,records=new Set());records.add(record);watchScope(n,true);
+      }
+      if(n===doc.documentElement||n===record.doc.documentElement)break;
     }
+  }
+  function watchDiscovery(){
+    if(!config.autoCapture&&!config.manualSelectors.length&&!config.manualShadowSelectors.length)return;
+    watchScope(doc.body);watchScope(doc.documentElement);watchScope(doc.getElementById('sheld'));
+    for(const entry of config.manualShadowSelectors){
+      const scope=shadowScope(entry);if(scope)watchScope(scope);
+    }
+    for(const [fp,entry] of knownMounts){
+      if(!entry.forceManual&&!config.autoCapture){knownMounts.delete(fp);continue;}
+      entry.parents=entry.parents.filter(n=>n.isConnected);
+      if(!entry.parents.length){knownMounts.delete(fp);continue;}
+      for(const n of entry.parents)watchScope(n);
+    }
+  }
+  function rememberMount(item){
+    // A re-created ball may have the same ID but a new DOM node. Retain only
+    // the narrow previously selected mount path, not a document subtree.
+    const parents=[];
+    for(let n=composedParent(item.el);n&&n.nodeType!==9&&parents.length<6;n=composedParent(n)){
+      parents.push(n);if(n===item.doc.body||n===item.doc.documentElement)break;
+    }
+    knownMounts.set(item.fp,{parents,forceManual:item.forceManual,id:item.el.id||'',shadow:shadowSelection(item.el),doc:item.doc,isIframe:item.isIframe});
+  }
+  function observeRecord(record){
+    if(!guardObserver)guardObserver=new MutationObserver(handleGuardMutations);
+    guardObserver.observe(record.el,{attributes:true,attributeFilter:ROOT_GUARD_ATTRS,attributeOldValue:true});
+    if(config.enableNotify&&!record.closed){
+      if(!badgeObserver)badgeObserver=new MutationObserver(handleBadgeMutations);
+      badgeObserver.observe(record.el,{attributes:true,attributeFilter:NOTIF_ATTRS,attributeOldValue:true,childList:true,characterData:true,subtree:true});
+    }
+    indexScopes(record);
+  }
+  function queueObserverRebuild(){
+    if(rebuildQueued||destroyed)return;rebuildQueued=true;
+    Promise.resolve().then(()=>{
+      rebuildQueued=false;if(destroyed)return;
+      // Drain meaningful pending records before reconnecting; membership
+      // changes do not discard another ball's close/unread event.
+      const g=guardObserver?.takeRecords()||[],b=badgeObserver?.takeRecords()||[],a=scopeObserver?.takeRecords()||[];
+      if(g.length)handleGuardMutations(g);if(b.length)handleBadgeMutations(b);if(a.length)handleScopeMutations(a);
+      guardObserver?.disconnect();badgeObserver?.disconnect();scopeObserver?.disconnect();
+      guardObserver=badgeObserver=scopeObserver=null;affectedScopes.clear();watchedScopes.clear();
+      for(const record of elementGuards.values())observeRecord(record);
+      watchDiscovery();
+    });
+  }
+  function attachElementGuard(el, fp) {
+    if(elementGuards.has(el))return;
+    const item=registry.get(fp);if(!item)return;
+    const record={el,fp,doc:item.doc,isIframe:item.isIframe,forceManual:item.forceManual,closed:false};
+    elementGuards.set(el,record);observeRecord(record);
+  }
+  function detachElementGuard(el) {
+    const record=elementGuards.get(el);if(!record)return;
+    elementGuards.delete(el);dirtyNotifs.delete(record.fp);
+    for(const records of affectedScopes.values())records.delete(record);
+    queueObserverRebuild();
+  }
+  function watchClosedItem(item){
+    if(destroyed||!item.el?.isConnected||(!item.forceManual&&!config.autoCapture))return;
+    const record={el:item.el,fp:item.fp,doc:item.doc,isIframe:item.isIframe,forceManual:item.forceManual,closed:true};
+    elementGuards.set(item.el,record);observeRecord(record);
+  }
+  function handleScopeMutations(records){
+    const affected=new Set();
+    for(const m of records){
+      const entries=affectedScopes.get(m.target);
+      if(m.type==='attributes'){
+        if(m.attributeName==='style'&&!visibilityStyleChanged(m))continue;
+        if(m.attributeName==='class'&&m.oldValue===getElClassStr(m.target))continue;
+        if(entries)for(const r of entries)affected.add(r);
+      }else{
+        // Unrelated additions into body do not cause 24 visibility/layout
+        // checks. Only a registered node's own removal/reparent needs one.
+        if(m.removedNodes.length&&entries)for(const r of entries){
+          if(!r.el.isConnected||Array.from(m.removedNodes).some(n=>n===r.el||n.nodeType===1&&n.contains(r.el)||n===r.el.getRootNode()?.host))affected.add(r);
+        }
+        if(config.autoCapture||config.manualSelectors.length||config.manualShadowSelectors.length)
+          for(const n of m.addedNodes)if(n.nodeType===1&&!isNativeProtected(n)&&!n.closest?.('.'+JAIL_CLASS))addedRoots.add(n);
+      }
+    }
+    for(const r of affected){
+      if(elementGuards.get(r.el)!==r)continue;
+      if(r.closed){reopenKnown(r);continue;}
+      const item=registry.get(r.fp);if(!item||item.probing)continue;
+      perf.scopeChecks++;if(!r.el.isConnected||!isElementNormallyVisible(r.el,r.doc.defaultView||win))dismissClosedItem(r.fp);
+      else {indexScopes(r);}
+    }
+    if(addedRoots.size)scheduleIncrementalScan();
   }
 
   function jailElement(rawEl, targetDoc, isIframe, forceManual = false) {
@@ -1844,6 +1973,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     const gfVisual = rawEl.classList?.contains('gf-root-container') ? rawEl.querySelector('#gf-visual') : null;
     const el = gfVisual || (forceManual ? rawEl : unwrapTriggerIfContainerHasSiblingPanel(rawEl, targetWin));
     if (jailedElements.has(el) || el.classList.contains(JAIL_CLASS)) return false;
+    if(elementGuards.get(el)?.closed)detachElementGuard(el);
     for (const it of registry.values()) { if (it.el === el) return false; }
 
     const fp = computeUniqueFingerprint(el, isIframe);
@@ -1861,7 +1991,6 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
 
     jailedElements.add(el);
     enforceJailStyles(el);
-    try { attachElementGuard(el, fp); } catch (_) {}
 
     if (!forceManual && el.getAttribute('aria-expanded') === 'true' && !autoCollapsedOnce.has(el)) {
       autoCollapsedOnce.add(el);
@@ -1870,7 +1999,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     }
 
     const item = {
-      fp, el, doc: targetDoc, isIframe,
+      fp, el, doc: targetDoc, isIframe, forceManual,
       defaultLabel: extractDefaultLabel(el, registry.size + 1),
       hint: getRawHint(el),
       autoColor: PALETTE[hashString(fp) % PALETTE.length],
@@ -1886,14 +2015,17 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     };
     item.notif = detectNotification(item);
     registry.set(fp, item);
+    rememberMount(item);
+    try { attachElementGuard(el, fp); } catch (_) {}
     return true;
   }
 
   function unjailElement(el) {
     if (!el) return;
     for (const item of registry.values()) {
-      if (item.el === el) restoreOriginalPosition(item);
+      if (item.el === el){restoreOriginalPosition(item);outsideRecall.delete(item);unwatchExpansion(item);}
     }
+    syncOutsideListener();
     detachElementGuard(el);
     jailedElements.delete(el);
     restoreOriginalDisplay(el);
@@ -1903,10 +2035,45 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     delete el.dataset.stFlatOrigVisPrio;
   }
 
+  function scheduleExpansionCheck(){
+    if(expansionTimer!==null||!expandedItems.size)return;
+    expansionTimer=setTimeout(()=>{
+      expansionTimer=null;
+      for(const item of [...expandedItems]){
+        if(!item.el?.isConnected||!item.tempReleased){unwatchExpansion(item);continue;}
+        const base=item.expansionBaseline,el=item.el,w=item.doc.defaultView||win;
+        if(!base)continue;
+        if(!isElementNormallyVisible(el,w)){dismissClosedItem(item.fp,true);continue;}
+        const r=el.getBoundingClientRect();
+        if(r.width<=base.w+24&&r.height<=base.h+24&&countVisibleDescendants(el,w)<=base.visible)recallItem(item);
+      }
+    },90);
+  }
+  function rebuildExpansionWatch(){
+    expansionObserver?.disconnect();expansionResize?.disconnect();
+    expansionObserver=expansionResize=null;
+    if(!expandedItems.size||destroyed)return;
+    expansionObserver=new MutationObserver(scheduleExpansionCheck);
+    if(win.ResizeObserver)expansionResize=new win.ResizeObserver(scheduleExpansionCheck);
+    for(const item of expandedItems){
+      const el=item.el;if(!el?.isConnected)continue;
+      expansionObserver.observe(el,{attributes:true,attributeFilter:['style','class','hidden','open','aria-expanded'],childList:true});
+      expansionResize?.observe(el);
+      // The standalone proxy already bounds its visible-descendant inspection
+      // to 40 nodes. Observe only those while the selected app is expanded.
+      for(const n of Array.from(el.querySelectorAll('*')).slice(0,40)){
+        if(SKIP_TAGS.has(n.tagName))continue;
+        expansionObserver.observe(n,{attributes:true,attributeFilter:['style','class','hidden','open','aria-expanded'],childList:true});
+      }
+    }
+  }
+  function watchExpansion(item){if(!item.expansionBaseline)return;expandedItems.add(item);rebuildExpansionWatch();}
+  function unwatchExpansion(item){if(!expandedItems.delete(item))return;item.expansionBaseline=null;rebuildExpansionWatch();}
   function releaseTemporarily(item, autoRecallOnOutside) {
     if (!item?.el?.isConnected) return;
     item.tempReleased = true;
     item.autoRecallOnOutside = Boolean(autoRecallOnOutside);
+    if(item.autoRecallOnOutside){outsideRecall.add(item);watchExpansion(item);}else outsideRecall.delete(item);syncOutsideListener();
     restoreOriginalDisplay(item.el);
     updateHandleBadge();
     if (isOpen) renderPanel();
@@ -1916,6 +2083,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     if (!item?.el?.isConnected) return;
     item.tempReleased = false;
     item.autoRecallOnOutside = false;
+    outsideRecall.delete(item);unwatchExpansion(item);syncOutsideListener();
     restoreOriginalPosition(item);
     jailedElements.add(item.el);
     enforceJailStyles(item.el);
@@ -2371,6 +2539,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       item.proxyCleanup=null;
       if (el.hidden || isAncestorHiddenByDisplay(el,targetWin)) { dismissClosedItem(item.fp); return; }
       if (grew || revealedInternal) {
+        item.expansionBaseline={w:beforeW,h:beforeH,visible:beforeVisCount};
         releaseTemporarily(item, true);
         const childPopups = Array.from(el.children || [])
           .filter((ch) => !SKIP_TAGS.has(ch.tagName) && isChildShown(ch, targetWin))
@@ -2433,8 +2602,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       const targetWin = item.doc?.defaultView || win;
       if (!item.el || !item.el.isConnected) {
         if (item.el) {
-          detachElementGuard(item.el);
-          jailedElements.delete(item.el);
+          unjailElement(item.el);
         }
         registry.delete(fp);
         if (selectedFp === fp) selectedFp = null;
@@ -2449,7 +2617,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   }
 
   function scanSubtreeShallow(node, targetDoc, isIframe, depth, inFixedWrapper = false) {
-    if (!node || node.nodeType !== 1 || depth > 3) return false;
+    if (!node || node.nodeType !== 1 || depth > 3 || jailedElements.has(node)) return false;
     if (!isIframe && isNativeProtected(node)) return false;
     if (node.id === 'chat' || node.id === 'sheld' || node.tagName === 'HEAD' || node.tagName === 'BODY') return false;
 
@@ -2475,21 +2643,33 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     return found;
   }
 
-  function scanAll(includeIframes = true) {
-    let changed = pruneDeadItems();
-
-    for (const sel of config.manualSelectors) {
-      try {
-        doc.querySelectorAll(sel).forEach((n) => {
-          if (!isElementNormallyVisible(n, win)) return;
-          if (jailElement(n, doc, false, true)) changed = true;
-        });
-      } catch (_) {}
+  function refreshDockAfterMembership(){
+    updateHandleBadge();
+    if(isOpen)renderPanel();
+    if(isSettingsOpen)renderSettingsModal();
+  }
+  function matchManual(n, targetDoc, isIframe=false){
+    if(jailedElements.has(n)||isNativeProtected(n)||!isElementNormallyVisible(n,targetDoc.defaultView||win))return false;
+    return jailElement(n,targetDoc,isIframe,true);
+  }
+  function querySaved(scope,sel){
+    if(/^#[a-zA-Z_][\w-]*$/.test(sel)&&scope.getElementById){const hit=scope.getElementById(sel.slice(1));return hit?[hit]:[];}
+    return scope.querySelectorAll(sel);
+  }
+  function scanRemembered(){
+    let changed=false;
+    for(const sel of config.manualSelectors){
+      try{for(const n of querySaved(doc,sel))if(matchManual(n,doc))changed=true;}catch(_){}
     }
-
     for(const entry of config.manualShadowSelectors){
-      try{shadowScope(entry)?.querySelectorAll(entry.selector).forEach(n=>{if(isElementNormallyVisible(n,win)&&jailElement(n,doc,false,true))changed=true;});}catch(_){}
+      try{const scope=shadowScope(entry);if(scope){watchScope(scope);for(const n of querySaved(scope,entry.selector))if(matchManual(n,doc))changed=true;}}catch(_){}
     }
+    return changed;
+  }
+  function scanAll(includeIframes = true, forceFrames = true) {
+    perf.fullScans++;
+    let changed = pruneDeadItems();
+    changed=scanRemembered()||changed;
 
     if (config.autoCapture) {
       if (doc.documentElement) {
@@ -2514,7 +2694,8 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
         doc.querySelectorAll('#chat iframe').forEach((ifr) => {
           try {
             const idoc = ifr.contentDocument;
-            if (!idoc) return;
+            if (!idoc || (!forceFrames && visitedFrames.get(ifr)===idoc)) return;
+            visitedFrames.set(ifr,idoc);
             for (const child of Array.from(idoc.documentElement?.children || [])) {
               if (child.tagName === 'HEAD' || child.tagName === 'BODY') continue;
               if (scanSubtreeShallow(child, idoc, true, 0, false)) changed = true;
@@ -2527,11 +2708,42 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       }
     }
 
-    if (changed) {
-      updateHandleBadge();
-      if (isOpen) renderPanel();
-      if (isSettingsOpen) renderSettingsModal();
-    }
+    watchDiscovery();
+    if(changed)refreshDockAfterMembership();
+  }
+  function scheduleIncrementalScan(){
+    if(incrementalTimer!==null)return;
+    incrementalTimer=setTimeout(()=>{
+      incrementalTimer=null;const candidates=[...addedRoots];addedRoots.clear();
+      const allowAuto=Date.now()>=suppressAutoScanUntil;
+      perf.incrementalScans++;
+      let changed=false;
+      for(const n of candidates){
+        if(!n.isConnected||isNativeProtected(n)||jailedElements.has(n))continue;
+        // Only inspect newly added roots. For exact IDs use the document index,
+        // not a full-document query; for other saved selectors scope to n.
+        if(n.getRootNode()===doc)for(const sel of config.manualSelectors){
+          try{
+            if(/^#[a-zA-Z_][\w-]*$/.test(sel)){const hit=doc.getElementById(sel.slice(1));if(hit&&(hit===n||n.contains(hit))&&matchManual(hit,doc))changed=true;}
+            else {if(n.matches(sel)&&matchManual(n,doc))changed=true;for(const hit of n.querySelectorAll(sel))if(matchManual(hit,doc))changed=true;}
+          }catch(_){}
+        }
+        if(config.autoCapture&&allowAuto&&scanSubtreeShallow(n,n.ownerDocument,n.ownerDocument!==doc,0,false))changed=true;
+      }
+      for(const entry of config.manualShadowSelectors){
+        try{const scope=shadowScope(entry);if(scope){watchScope(scope);for(const n of querySaved(scope,entry.selector))if(!jailedElements.has(n)&&matchManual(n,doc))changed=true;}}catch(_){}
+      }
+      // Formerly captured auto-selected IDs are known exact targets, not newly
+      // guessed popup controls. Reattach them even during the proxy's
+      // short auto-discovery suppression interval.
+      if(config.autoCapture)for(const entry of knownMounts.values()){
+        if(entry.forceManual||!entry.id)continue;
+        try{const scope=entry.shadow?shadowScope(entry.shadow):entry.doc,el=scope?.getElementById(entry.id);
+          if(el&&!jailedElements.has(el)&&isElementNormallyVisible(el,entry.doc.defaultView||win)&&jailElement(el,entry.doc,entry.isIframe,false))changed=true;
+        }catch(_){}
+      }
+      watchDiscovery();if(changed)refreshDockAfterMembership();
+    },300);
   }
 
   function scheduleScan(delay = 320, includeIframes = false, fromAutoObserver = false) {
@@ -2540,7 +2752,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     scanTimer = setTimeout(() => {
       scanTimer = null;
       if (fromAutoObserver && Date.now() < suppressAutoScanUntil) return;
-      scanAll(includeIframes);
+      scanAll(includeIframes,false);
     }, delay);
   }
 
@@ -2592,8 +2804,8 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   function positionHandle() {
     const vp = getViewportBox();
     const topPx = Math.round(Math.min(Math.max(52, vp.height - 110), Math.max(52, vp.height * config.topRatio)));
-    handle.style.top = `${vp.top + topPx}px`;
-    handle.setAttribute('data-side', config.side);
+    setInlineIfChanged(handle,'top',`${vp.top + topPx}px`);
+    if(handle.getAttribute('data-side')!==config.side)handle.setAttribute('data-side', config.side);
   }
 
   function positionPanel() {
@@ -2626,24 +2838,17 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   function updateHandleBadge() {
     const countEl = handle.querySelector('.fd-handle-count');
     if (countEl && countEl.textContent!==String(registry.size)) countEl.textContent = String(registry.size);
-    try{onChange(snapshot());}catch(_){}
+    const state=snapshot(),sig=JSON.stringify([state.enabled,state.registered,state.parked,state.open,state.picking]);
+    if(sig!==snapshotSignature){snapshotSignature=sig;try{onChange(state);}catch(_){}}
 
     const alertBox = handle.querySelector('.fd-handle-alerts');
     if (!alertBox) return;
-    alertBox.innerHTML = '';
-    handle.classList.remove('has-alert-unread', 'has-alert-done', 'has-alert-busy');
-
-    if (!config.enableNotify) {
-      alertBox.classList.remove('is-visible');
-      return;
-    }
-
     let totalUnread = 0;
     let hasDot = false;
     let hasDone = false;
     let hasBusy = false;
 
-    for (const item of registry.values()) {
+    if(config.enableNotify)for (const item of registry.values()) {
       const n = item.notif;
       if (!n) continue;
       if (n.type === 'count') totalUnread += n.count;
@@ -2652,6 +2857,10 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       else if (n.type === 'busy') hasBusy = true;
     }
 
+    const nextSig=JSON.stringify([Math.min(totalUnread,100),hasDot,hasDone,hasBusy]);
+    if(nextSig===badgeSignature)return;badgeSignature=nextSig;
+    alertBox.innerHTML = '';
+    handle.classList.remove('has-alert-unread', 'has-alert-done', 'has-alert-busy');
     if (totalUnread > 0) {
       const p = doc.createElement('span');
       p.className = 'fd-handle-pill is-unread';
@@ -2752,8 +2961,9 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
 
   // ===== 极简单行一体化主面板 =====
   function renderPanel() {
+    if(!isOpen)return;
+    perf.panelRenders++;
     syncThemeColors(root, probe);
-    for (const item of registry.values()) item.notif = detectNotification(item);
     const ordered = getOrderedItems();
     if (ordered.length === 0) isReleaseMode = false;
     updateHandleBadge();
@@ -2979,6 +3189,8 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
           renderSettingsModal();
         } else if (act === 'toggle-notif') {
           config.enableNotify = !config.enableNotify;
+          if(!config.enableNotify){badgeObserver?.disconnect();badgeObserver=null;cancelNotifWork();}
+          else for(const record of elementGuards.values())observeRecord(record);
           saveConfig();
           for (const item of registry.values()) item.notif = detectNotification(item);
           updateHandleBadge();
@@ -2987,6 +3199,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
           config.autoCapture = !config.autoCapture;
           saveConfig();
           if (config.autoCapture) scanAll(true);
+          else {for(const record of [...elementGuards.values()])if(record.closed&&!record.forceManual)detachElementGuard(record.el);queueObserverRebuild();}
           renderSettingsModal();
         } else if (act === 'scan') {
           scanAll(true);
@@ -3207,7 +3420,9 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     closeSettingsModal();
     scanAll(false);
     isOpen = true;
+    syncOutsideListener();
     panel.classList.add('is-open');
+    for(const item of registry.values())refreshItemNotif(item.fp);
     renderPanel();
     positionPanel();
   }
@@ -3215,7 +3430,10 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   function closePanel() {
     isOpen = false;
     isReleaseMode = false;
+    syncOutsideListener();
     panel.classList.remove('is-open', 'is-release-mode');
+    // Hidden original skins are not needed until the user opens the dock.
+    if(panel.childNodes.length)panel.replaceChildren();
   }
 
   // ===== 手动点选抓捕 =====
@@ -3265,7 +3483,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     if(!chosen||!isElementNormallyVisible(chosen,win))return false;
     chosen.removeAttribute('data-st-flat-released');
     if(!jailElement(chosen,doc,false,true))return false;
-    rememberPicked(chosen);updateHandleBadge();
+    rememberPicked(chosen);watchDiscovery();updateHandleBadge();
     if(isOpen)renderPanel();return true;
   }
   function onPickerDown(e) {
@@ -3346,7 +3564,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   function onDocPointerDown(e) {
     if (isOpen && !root.contains(e.target)) closePanel();
     if (!root.contains(e.target)) {
-      for (const item of registry.values()) {
+      for (const item of outsideRecall) {
         if (!item.tempReleased || !item.autoRecallOnOutside || !item.el) continue;
         const insideEl = item.el.contains(e.target);
         const insideHost = item.savedPos?.target && item.savedPos.target.contains(e.target);
@@ -3358,43 +3576,35 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       }
     }
   }
-  doc.addEventListener('pointerdown', onDocPointerDown, true);
+  function syncOutsideListener(){
+    const need=!destroyed&&(isOpen||outsideRecall.size>0);if(need===outsideBound)return;outsideBound=need;
+    if(need)doc.addEventListener('pointerdown',onDocPointerDown,true);else doc.removeEventListener('pointerdown',onDocPointerDown,true);
+  }
 
   function onViewportChange() {
-    positionHandle();
-    if (isOpen) positionPanel();
-    if (isSettingsOpen) positionModal();
+    if(viewportFrame!==null)return;viewportFrame=win.requestAnimationFrame(()=>{viewportFrame=null;if(destroyed)return;positionHandle();if(isOpen)positionPanel();if(isSettingsOpen)positionModal();});
   }
   win.addEventListener('resize', onViewportChange);
   win.visualViewport?.addEventListener('resize', onViewportChange);
   win.visualViewport?.addEventListener('scroll', onViewportChange);
 
-  const onRootMutation = (mutations) => {
-    for (const m of mutations) {
-      if ((m.addedNodes && m.addedNodes.length > 0) || (m.removedNodes && m.removedNodes.length > 0)) {
-        scheduleScan(300, false, true);
-        break;
-      }
-    }
-  };
-  bodyObserver = new MutationObserver(onRootMutation);
-  if (doc.body) bodyObserver.observe(doc.body, { childList: true, subtree: false });
-  htmlObserver = new MutationObserver(onRootMutation);
-  if (doc.documentElement) htmlObserver.observe(doc.documentElement, { childList: true, subtree: false });
+  // Discovery is only active for remembered targets or explicit auto-capture.
+  watchDiscovery();
 
   try {
     const ctx = win.SillyTavern?.getContext?.();
     if (ctx?.eventSource && ctx.event_types?.CHAT_CHANGED) {
-      chatChangedHandler = () => { syncThemeColors(root, probe); scheduleScan(800, true, false); };
+      chatChangedHandler = () => { syncThemeColors(root, probe); if(config.autoCapture||config.manualSelectors.length||config.manualShadowSelectors.length||registry.size)scheduleScan(800, config.autoCapture, false); };
       ctx.eventSource.on(ctx.event_types.CHAT_CHANGED, chatChangedHandler);
     }
   } catch (_) {}
 
   positionHandle();
-  scanAll(true);
-  timers.push(setTimeout(() => { syncThemeColors(root, probe); scanAll(true); }, 1200));
-  timers.push(setTimeout(() => { syncThemeColors(root, probe); scanAll(true); }, 3500));
-  timers.push(setTimeout(() => scanAll(true), 7000));
+  if(config.autoCapture||config.manualSelectors.length||config.manualShadowSelectors.length){
+    scanAll(config.autoCapture,false);
+    // One late-load fallback for extensions that mount after APP_READY.
+    timers.push(setTimeout(()=>{syncThemeColors(root,probe);scanAll(config.autoCapture,false);},3500));
+  }
 
   function destroy() {
     if(destroyed)return;destroyed=true;
@@ -3409,10 +3619,14 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     for(const id of pendingTimers)clearTimeout(id);
     for(const stop of [...transientListeners])stop();
     for(const item of registry.values())item.proxyCleanup?.();
-    notifTimers.forEach((t) => clearTimeout(t));
-    notifTimers.clear();
-    if (bodyObserver) { bodyObserver.disconnect(); bodyObserver = null; }
-    if (htmlObserver) { htmlObserver.disconnect(); htmlObserver = null; }
+    cancelNotifWork();
+    if(incrementalTimer!==null)clearTimeout(incrementalTimer);addedRoots.clear();
+    if(viewportFrame!==null)win.cancelAnimationFrame(viewportFrame);viewportFrame=null;
+    guardObserver?.disconnect();badgeObserver?.disconnect();scopeObserver?.disconnect();
+    guardObserver=badgeObserver=scopeObserver=null;affectedScopes.clear();watchedScopes.clear();knownMounts.clear();
+    expansionObserver?.disconnect();expansionResize?.disconnect();expandedItems.clear();expansionObserver=expansionResize=null;
+    if(expansionTimer!==null)clearTimeout(expansionTimer);expansionTimer=null;
+    outsideRecall.clear();syncOutsideListener();
     doc.removeEventListener('pointerdown', onDocPointerDown, true);
     win.removeEventListener('resize', onViewportChange);
     win.visualViewport?.removeEventListener('resize', onViewportChange);
@@ -3427,7 +3641,6 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     for (const item of registry.values()) {
       if (item.tempReleased && item.el) unjailElement(item.el);
     }
-    for (const guards of elementGuards.values()) guards.forEach((mo) => mo.disconnect());
     elementGuards.clear();
     registry.clear();
     root.remove();
@@ -3447,5 +3660,5 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   win.__ST_FLAT_DOCK_DESTROY__ = destroy;
   win.addEventListener('unload', destroy);
   win.addEventListener('pagehide', destroy);
-  return {snapshot,open:openPanel,close:closePanel,capture,reconcile:()=>scanAll(false),destroy};
+  return {snapshot,open:openPanel,close:closePanel,capture,reconcile:()=>scanAll(false),performance:()=>({...perf,observers:Number(!!guardObserver)+Number(!!badgeObserver)+Number(!!scopeObserver),watchedTargets:elementGuards.size,outsideListener:outsideBound,expandedWatches:expandedItems.size}),destroy};
 }
