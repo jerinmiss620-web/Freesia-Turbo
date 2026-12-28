@@ -1,3 +1,4 @@
+import { sideStoryCardMarkup, syncSideStoryCard, bindSideStoryCard } from "./sidestory-reader.js";
 // Freesia Turbo · modules/turbo-suite.js (v1.4.91)
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
@@ -271,7 +272,7 @@ export function listenerIndexForScan(build) {
   return () => (index ??= build());
 }
 
-export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryEnabled, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryState, setSideStoryEnabled, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -295,7 +296,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.4.96";
+  const VERSION = "1.4.97";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -15354,8 +15355,7 @@ button.lt-btn.danger {
     if (!root || !paneVisible(panel, state.activeTab)) return;
     updateTabBadges();
     if (state.activeTab === "boost") {
-      const storyButton=root.querySelector(".lt-sidestory-open"),storyStatus=root.querySelector(".lt-sidestory-status"),storyOn=Boolean(sideStoryEnabled?.());
-      if(storyButton)storyButton.disabled=!storyOn;if(storyStatus)storyStatus.textContent=storyOn?"已开启":"请先勾选「小剧场单独阅读」";
+      syncSideStoryCard(root,sideStoryState?.());
       renderBudget.refresh();
       updateRegexLiteUi(root);
       updateAvatarCacheUi();
@@ -16279,6 +16279,7 @@ button.lt-btn.danger {
     const enabledNames = [];
     if (fakeStream?.snapshot()?.enabled) enabledNames.push("假流式显示");
     if (hiddenFloors?.enabled()) enabledNames.push("隐藏楼层按需展开");
+    if (sideStoryState?.()?.active) enabledNames.push("番外与小剧场按需渲染");
     if (regexLite.enabled()) enabledNames.push("局部正则列表轻量化");
     if (state.avatarCacheEnabled) enabledNames.push("人设头像缓存");
     if (state.wiCacheEnabled) enabledNames.push("世界书缓存");
@@ -16302,7 +16303,7 @@ button.lt-btn.danger {
     if (chatMediaGuard?.prefs?.reduceCardEffects) enabledNames.push("降级卡片毛玻璃与重阴影");
     const extra = renderBudget.summary();
     enabledNames.push(...extra.names);
-    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 4 : 0);
+    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 4 : 0) + (sideStoryState ? 1 : 0);
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
@@ -16743,12 +16744,6 @@ button.lt-btn.danger {
               所有优化均纯前端运行、零修改酒馆核心。开关前后对比请切到「🔍 测速检测」。
             </div>
             <div class="lt-info-tip lt-overlap-banner" style="display:none;"></div>
-            <div class="lt-box lt-boost-box">
-              <div class="lt-row"><strong>番外与小剧场按需渲染 · 正文 DOM / AI 上下文隔离</strong></div>
-              <div class="lt-sub-status">把完整番外转入独立阅读窗，减少历史楼层的 DOM 渲染及发给 AI 的历史输入。原始记录不变，可在扩展程序的加速侠折叠内容中开启或关闭。</div>
-              <div class="lt-row"><button type="button" class="lt-btn lt-sidestory-open" ${sideStoryEnabled?.()?"":"disabled"}>番外阅读器设置</button><span class="lt-sub-status lt-sidestory-status">${sideStoryEnabled?.()?"已开启":"请先勾选「小剧场单独阅读」"}</span></div>
-            </div>
-
             ${mobileBoostCoreMarkup}
 
             <div class="lt-box lt-boost-box">
@@ -16777,6 +16772,8 @@ button.lt-btn.danger {
             </div>
 
             ${renderBudget.markupFor(["smartPage"])}
+
+            ${sideStoryState ? sideStoryCardMarkup(sideStoryState()) : ""}
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
@@ -18405,7 +18402,7 @@ button.lt-btn.danger {
       }
     });
 
-    root.querySelector(".lt-sidestory-open")?.addEventListener("click", () => openSideStory?.());
+    bindSideStoryCard(root,{getState:sideStoryState,setEnabled:setSideStoryEnabled,open:openSideStory});
 
     root.querySelector(".lt-clear")?.addEventListener("click", () => {
       state.records.length = 0;
@@ -18748,6 +18745,10 @@ button.lt-btn.danger {
     bindProfile: mobileGuard.bindProfile,
     refreshProfile: mobileGuard.refreshProfile,
     refreshExperiments() { mobileGuard.render(); updateTabBadges(); },
+    refreshSideStoryControl(countChanged=false) {
+      syncSideStoryCard(DOC.getElementById(PANEL_ID)?.__tiRoot,sideStoryState?.());
+      if(countChanged){updateTabBadges();updateMinPill();}
+    },
     getSummaryState, getEnabledBoostSummary, virtualizerStatus, setVListAllowTtOverride,
     setRegexLiteEnabled: regexLite.setEnabled, restoreRegexLite: regexLite.boot, restoreRenderBudget: renderBudget.boot,
   };

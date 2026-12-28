@@ -333,3 +333,22 @@ test("black box keeps immediate chat heartbeat, coalesces paired events and defe
   assert.doesNotMatch(rep,/生效显示正则：全局 0 条/);
   api.uninstallBlackBoxHooks();tick(4000);assert.equal(scans,1);
 });
+
+test("side story counts exactly one optional optimization only when verified active",t=>{
+  const f=setup(t,{tt:true});
+  let snap={requested:false,active:false,busy:false,pending:false};
+  const args={frontendBoosts:f.frontendBoosts,editorPerf:f.editorPerf,libraryBoost:f.libraryBoost,fakeStream:f.fakeStream};
+  const baseline=createTurboSuite(args).getEnabledBoostSummary();
+  const suite=createTurboSuite({...args,sideStoryState:()=>snap});
+  assert.equal(suite.getEnabledBoostSummary().total,baseline.total+1);
+  assert.equal(suite.getEnabledBoostSummary().onCount,baseline.onCount);
+  snap={...snap,requested:true,busy:true};
+  assert.equal(suite.getEnabledBoostSummary().onCount,baseline.onCount,"not yet verified must not count");
+  snap={...snap,active:true,busy:false};
+  const enabled=suite.getEnabledBoostSummary();
+  assert.equal(enabled.onCount,baseline.onCount+1);
+  assert.equal(enabled.total,baseline.total+1);
+  assert.ok(enabled.enabledNames.includes("番外与小剧场按需渲染"));
+  snap={...snap,requested:false,active:false};
+  assert.equal(suite.getEnabledBoostSummary().onCount,baseline.onCount);
+});

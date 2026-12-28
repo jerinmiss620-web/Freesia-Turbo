@@ -141,7 +141,40 @@ export function storyChat(win,c){
   for(const list of [win.SillyTavern?.chat,win.chat])if(Array.isArray(list))return list;
   return null;
 }
-export function createSideStoryReader({win,context,isolation,settingsStore}){
+// The drawer and performance card share one controller. Only an explicit
+// switch enables the optimization; status is derived from verified rules.
+export function sideStoryCardMarkup(state={}){
+  return `<div class="lt-box lt-boost-box lt-sidestory-card">
+    <div class="lt-row"><label class="lt-switch-label" title="番外与小剧场按需渲染"><input type="checkbox" class="lt-sidestory-chk" ${state.requested?"checked":""}><span>📖 番外与小剧场按需渲染 · 正文 DOM / AI 上下文隔离</span></label><span class="lt-badge-pill lt-sidestory-badge"></span></div>
+    <div class="lt-sub-status">将番外转入独立阅读窗，减轻长聊天的渲染负担、卡顿及发热，同时减少发给 AI 的历史番外。原始聊天记录不变。</div>
+    <div class="lt-row"><button type="button" class="lt-btn lt-sidestory-open" ${state.requested?"":"disabled"}>番外阅读器设置</button><span class="lt-sub-status lt-sidestory-status"></span></div>
+  </div>`;
+}
+export function syncSideStoryCard(root,state={}){
+  const chk=root?.querySelector(".lt-sidestory-chk"),button=root?.querySelector(".lt-sidestory-open"),badge=root?.querySelector(".lt-sidestory-badge"),status=root?.querySelector(".lt-sidestory-status");
+  if(!chk)return;
+  const requested=Boolean(state.requested),locked=Boolean(state.busy||state.generating);
+  if(chk.checked!==requested)chk.checked=requested;
+  if(chk.disabled!==locked)chk.disabled=locked;
+  if(button.disabled!==(!requested||Boolean(state.busy)))button.disabled=!requested||Boolean(state.busy);
+  const text=state.busy?"应用中":state.pending?"待同步":state.active?"已开启":requested?"未生效":"未开启";
+  if(badge.textContent!==text)badge.textContent=text;
+  if(badge.classList.contains("on")!==Boolean(state.active))badge.classList.toggle("on",Boolean(state.active));
+  const hint=state.busy?"正在应用设置…":state.generating?"生成完成后可切换":state.pending?"请打开设置同步标签":requested&&!state.active?"打开设置查看原因":"";
+  if(status.textContent!==hint)status.textContent=hint;
+  if(status.hidden!==!hint)status.hidden=!hint;
+}
+export function bindSideStoryCard(root,{getState,setEnabled,open}){
+  const chk=root?.querySelector(".lt-sidestory-chk"),button=root?.querySelector(".lt-sidestory-open");
+  if(!chk||!button)return;
+  chk.addEventListener("change",async e=>{
+    const enabled=e.currentTarget.checked;
+    try{await setEnabled?.(enabled);}finally{syncSideStoryCard(root,getState?.());}
+  });
+  button.addEventListener("click",()=>{if(getState?.()?.requested&&!getState?.()?.busy)open?.();});
+  syncSideStoryCard(root,getState?.());
+}
+export function createSideStoryReader({win,context,isolation,settingsStore,onControlChange=()=>{}}){
   const doc=win.document, pref={get:(k,d)=>settingsStore?.get(k,d)??d,set:(k,v)=>settingsStore?.set(k,v)};
   let dialog=null,frame=null,drawer=null,disposed=false,index=null,indexTags="";
   let entries=[],selected=null,page=0,query="",building=false,malformed=0,buildEpoch=0,pending=null;
@@ -229,13 +262,17 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     if(!enginePending)enginePending=Promise.resolve(isolation.prepareReaderFormat?.()).catch(()=>false).then(()=>{engineReady=true;planDirty=true;latestCache=null;queueFloor();});
     return enginePending;
   }
+  let lastControl=null;
+  function getControlState(){const s=isolation.snapshot();return {requested:s.requested,active:s.active,pending:s.pending,busy:applying||s.busy,generating:s.generating};}
   function syncStatus(){
     const s=isolation.snapshot();
     reconcileRuntime();
     if(drawer){
       const checkbox=drawer.querySelector(".ft-sr-enabled"),button=drawer.querySelector(".ft-sr-open");
-      checkbox.checked=s.requested;checkbox.disabled=applying||s.busy||s.generating;
-      button.hidden=!s.requested;button.disabled=!s.requested;
+      if(checkbox.checked!==s.requested)checkbox.checked=s.requested;
+      if(checkbox.disabled!==(applying||s.busy||s.generating))checkbox.disabled=applying||s.busy||s.generating;
+      if(button.hidden!==!s.requested)button.hidden=!s.requested;
+      if(button.disabled!==(!s.requested||applying||s.busy))button.disabled=!s.requested||applying||s.busy;
       setText(drawer.querySelector(".ft-sr-drawer-status"),applying||s.busy?"正在应用设置…":s.pending?"设置待同步":s.active?"已开启":s.requested?"尚未生效，打开设置查看原因":"");
     }
     if(dialog){
@@ -249,6 +286,10 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
       $("retry").hidden=!s.requested||s.active&&!s.pending;
       $("retry").disabled=applying||s.busy;
       $("retry").textContent=s.pending?"同步隔离标签":"重新验证隔离";
+    }
+    const control=getControlState(),previous=lastControl;
+    if(!previous||Object.keys(control).some(k=>control[k]!==previous[k])){
+      lastControl=control;try{onControlChange(control,previous);}catch{}
     }
   }
   function closeDirectory(){directory=false;if(dialog){$("dir-pane").hidden=true;$("directory").setAttribute("aria-expanded","false");}}
@@ -598,5 +639,5 @@ export function createSideStoryReader({win,context,isolation,settingsStore}){
     const common=host.querySelector(".ft-d-cmg-audio")?.closest("label");if(common)common.before(drawer);else host.append(drawer);
     syncStatus();return true;
   }
-  return {open,close,mountDrawer,syncStatus,destroy(){disposed=true;reconcileRuntime();close();for(const off of eventCleanups.splice(0))off();observer?.disconnect();if(floorTimer!==null)win.clearTimeout(floorTimer);removeFloor();removeFab();win.removeEventListener("resize",placeFab);drawer?.remove();drawer=null;latestCache=null;index=null;}};
+  return {open,close,mountDrawer,syncStatus,getControlState,setEnabled:value=>apply(Boolean(value)),destroy(){disposed=true;reconcileRuntime();close();for(const off of eventCleanups.splice(0))off();observer?.disconnect();if(floorTimer!==null)win.clearTimeout(floorTimer);removeFloor();removeFab();win.removeEventListener("resize",placeFab);drawer?.remove();drawer=null;latestCache=null;index=null;}};
 }
