@@ -273,7 +273,7 @@ export function listenerIndexForScan(build) {
   return () => (index ??= build());
 }
 
-export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryState, setSideStoryEnabled, orbDockState, setOrbDockEnabled, openOrbDock, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, themeEffects, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryState, setSideStoryEnabled, orbDockState, setOrbDockEnabled, openOrbDock, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, themeEffects, thirdPartyPanelEffects, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -297,7 +297,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.6";
+  const VERSION = "1.5.7";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -14635,6 +14635,8 @@ button.lt-btn.danger {
     if (!root) return;
     const themeChk = root.querySelector(".lt-theme-effects-chk");
     if (themeChk && themeChk.checked !== Boolean(themeEffects?.enabled())) themeChk.checked = Boolean(themeEffects?.enabled());
+    const panelEffectsChk = root.querySelector(".lt-panel-effects-chk");
+    if (panelEffectsChk && panelEffectsChk.checked !== Boolean(thirdPartyPanelEffects?.enabled())) panelEffectsChk.checked = Boolean(thirdPartyPanelEffects?.enabled());
     if (!chatMediaGuard) return;
     const snap = chatMediaGuard.getUiSnapshot?.();
     if (!snap) return;
@@ -16307,9 +16309,10 @@ button.lt-btn.danger {
     if (chatMediaGuard?.prefs?.stabilizeCardLayout) enabledNames.push("阻止卡片无限撑高");
     if (chatMediaGuard?.prefs?.reduceCardEffects) enabledNames.push("降级角色卡毛玻璃与重阴影");
     if (themeEffects?.enabled()) enabledNames.push("降级 UI 主题高耗特效");
+    if (thirdPartyPanelEffects?.enabled()) enabledNames.push("降级第三方面板高耗特效");
     const extra = renderBudget.summary();
     enabledNames.push(...extra.names);
-    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 4 : 0) + (themeEffects ? 1 : 0) + (sideStoryState ? 1 : 0);
+    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 4 : 0) + (themeEffects ? 1 : 0) + (thirdPartyPanelEffects ? 1 : 0) + (sideStoryState ? 1 : 0);
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
@@ -16336,6 +16339,7 @@ button.lt-btn.danger {
       stabilizeCardLayout: Boolean(chatMediaGuard?.prefs?.stabilizeCardLayout),
       reduceCardEffects: Boolean(chatMediaGuard?.prefs?.reduceCardEffects),
       reduceUiThemeEffects: Boolean(themeEffects?.enabled()),
+      reduceThirdPartyPanelEffects: Boolean(thirdPartyPanelEffects?.enabled()),
       autoCleanDisabledExtensions: Boolean(extCleaner?.prefs?.autoCleanOnBoot),
       charPreflightAutoWarn: Boolean(charPreflight?.prefs?.autoWarnOnSwitch),
       records: state.records.length,
@@ -16981,6 +16985,14 @@ button.lt-btn.danger {
                 <label class="lt-switch-label"><input type="checkbox" class="lt-theme-effects-chk" ${themeEffects.enabled() ? "checked" : ""}><span>降级 UI 主题高耗特效</span></label>
               </div>
               <div class="lt-sub-status">默认关闭。开启后去除 UI 主题毛玻璃、CSS 动画与过渡（保留 .fa-spin / .fa-spinner），降级重盒阴影、重文字阴影与重滤镜，保留轻阴影和常规色彩滤镜。会改变 UI 主题视觉效果，关闭恢复；与角色卡降级独立，不逐楼扫描或写入样式。</div>
+            </div>` : ""}
+
+            ${thirdPartyPanelEffects ? `
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <label class="lt-switch-label"><input type="checkbox" class="lt-panel-effects-chk" ${thirdPartyPanelEffects.enabled() ? "checked" : ""}><span>降级第三方面板高耗特效</span></label>
+              </div>
+              <div class="lt-sub-status">默认关闭。针对可识别的扩展、酒馆助手脚本独立面板，去除毛玻璃，CSS 动画与过渡缩为近瞬时、循环限一轮（保留 .fa-spin / .fa-spinner），降级重盒阴影、重文字阴影和重滤镜，保留轻阴影及常规色彩滤镜。会改变第三方面板外观，关闭恢复；不扫描聊天正文，与 UI 主题和角色卡降级独立。</div>
             </div>` : ""}
 
             <div class="lt-box lt-boost-box">
@@ -18030,6 +18042,13 @@ button.lt-btn.danger {
 
     root.querySelector(".lt-theme-effects-chk")?.addEventListener("change", (e) => {
       themeEffects?.setEnabled(e.target.checked);
+      updateChatMediaGuardUi();
+      updateTabBadges();
+      updateMinPill();
+    });
+
+    root.querySelector(".lt-panel-effects-chk")?.addEventListener("change", (e) => {
+      thirdPartyPanelEffects?.setEnabled(e.target.checked);
       updateChatMediaGuardUi();
       updateTabBadges();
       updateMinPill();

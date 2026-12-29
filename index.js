@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.5.6) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.5.7) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -11,6 +11,7 @@ import { CHANNELS, createExtensionUpdater } from "./modules/extension-updater.js
 import { createTurboSuite } from "./modules/turbo-suite.js";
 import { createHiddenFloors } from "./modules/hidden-floors.js";
 import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
+import { createThirdPartyPanelEffects } from "./modules/thirdparty-panel-effects.js";
 import { createThemeEffects } from "./modules/theme-effects.js";
 import { createChatMediaGuard } from "./modules/chat-media-guard.js";
 import { createSideStoryIsolation, STORY_INTERCEPTOR } from "./modules/sidestory-isolation.js";
@@ -20,7 +21,7 @@ import { createOrbDock } from "./modules/orb-dock.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.5.6";
+const VERSION = "1.5.7";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -93,6 +94,7 @@ let fakeStream = null;
 let hiddenFloors = null;
 let chatMediaGuard = null;
 let themeEffects = null;
+let thirdPartyPanelEffects = null;
 let sideStory = null;
 let sideStoryReader = null;
 let orbDock = null;
@@ -154,6 +156,7 @@ function syncSettingsDrawer() {
   setChk(".ft-d-cmg-layout", st.stabilizeCardLayout);
   setChk(".ft-d-cmg-effects", st.reduceCardEffects);
   setChk(".ft-d-theme-effects", st.reduceUiThemeEffects);
+  setChk(".ft-d-panel-effects", st.reduceThirdPartyPanelEffects);
   setChk(".ft-d-tpl-hints", st.avatarTemplateHints);
   setChk(".ft-d-save-queue", st.saveQueue);
   setChk(".ft-d-bg-parallel", st.parallelBackgrounds);
@@ -396,9 +399,12 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="切聊稳定后分批降级正文内部卡片、同源 iframe 与已识别卡片浮层的高耗特效，不改动主题外壳及全局样式"><input type="checkbox" class="ft-d-cmg-effects"><span>🫥 降级角色卡毛玻璃与重阴影</span></label>
           <div class="ft-drawer-status">重卡降负提示：可按需独立开启禁音（含 TavernHelper.playAudio）、冻无限动画（CSS + WAAPI + rAF）、防 100vh 撑高与降级毛玻璃特效，全部支持随时关闭即时还原。</div>
 
-          <div class="ft-drawer-group-title">UI 主题视觉降级</div>
+          <div class="ft-drawer-group-title">界面视觉降级</div>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-theme-effects"><span>降级 UI 主题高耗特效</span></label>
           <div class="ft-drawer-status">默认关闭。开启后去除 UI 主题毛玻璃、CSS 动画与过渡（保留 .fa-spin / .fa-spinner），降级重盒阴影、重文字阴影与重滤镜，保留轻阴影及常规色彩滤镜。会改变 UI 主题视觉效果，关闭恢复；与角色卡降级独立。</div>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-panel-effects"><span>降级第三方面板高耗特效</span></label>
+          <div class="ft-drawer-status">默认关闭。针对可识别的扩展、酒馆助手脚本独立面板，去除毛玻璃，CSS 动画及过渡缩为近瞬时、循环限一轮（保留加载旋转图标），降级重盒/文字阴影及重滤镜。会改变第三方面板外观；保留原功能、轻阴影与常规色彩滤镜。与 UI 主题和角色卡降级独立，不处理聊天正文。</div>
+
           <div class="ft-drawer-group-title">🔧 进阶网络与协同</div>
           <label class="checkbox_label" title="头像模板预标记：克隆前即启用浏览器原生懒加载"><input type="checkbox" class="ft-d-tpl-hints"><span>🏷️ 角色头像懒加载优化</span></label>
           <label class="checkbox_label" title="设置保存串行队列：多扩展同时保存时防止互相覆盖丢配置"><input type="checkbox" class="ft-d-save-queue"><span>📦 设置保存防丢队列</span></label>
@@ -643,6 +649,7 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-cmg-layout")?.addEventListener("change", (e) => chatMediaGuard?.setPref("stabilizeCardLayout", e.currentTarget.checked));
   wrap.querySelector(".ft-d-cmg-effects")?.addEventListener("change", (e) => chatMediaGuard?.setPref("reduceCardEffects", e.currentTarget.checked));
   wrap.querySelector(".ft-d-theme-effects")?.addEventListener("change", (e) => themeEffects?.setEnabled(e.currentTarget.checked));
+  wrap.querySelector(".ft-d-panel-effects")?.addEventListener("change", (e) => thirdPartyPanelEffects?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-tpl-hints")?.addEventListener("change", (e) => frontendBoosts?.setPref("avatarTemplateHints", e.currentTarget.checked));
   wrap.querySelector(".ft-d-save-queue")?.addEventListener("change", (e) => frontendBoosts?.setPref("saveQueue", e.currentTarget.checked));
   wrap.querySelector(".ft-d-bg-parallel")?.addEventListener("change", (e) => frontendBoosts?.setPref("parallelBackgrounds", e.currentTarget.checked));
@@ -723,6 +730,7 @@ function destroyInstance() {
   cleanup(() => hiddenFloors?.destroy());
   cleanup(() => chatMediaGuard?.destroy());
   cleanup(() => themeEffects?.destroy());
+  cleanup(() => thirdPartyPanelEffects?.destroy());
   cleanup(() => fakeStream?.destroy());
   cleanup(() => charPreflight?.destroy());
   cleanup(() => extCleaner?.destroy());
@@ -767,6 +775,7 @@ async function main() {
   orbDock = createOrbDock({win:window,settingsStore,context:getSTContext,onChange:()=>suite?.refreshOrbDockControl()});
   storyInterceptor = (chat) => sideStory?.promptInterceptor(chat);
   window[STORY_INTERCEPTOR] = storyInterceptor;
+  thirdPartyPanelEffects = createThirdPartyPanelEffects({ win: window, settingsStore, onChange: syncSettingsDrawer });
   themeEffects = createThemeEffects({ win: window, settingsStore, onChange: syncSettingsDrawer });
   chatMediaGuard = createChatMediaGuard({ win: window, context: getSTContext, settingsStore });
   fakeStream = createFakeStreamDisplay({ getContext: getSTContext, settingsStore, onStatusChange: snapshot => {
@@ -800,6 +809,7 @@ async function main() {
     frontendBoosts,
     chatMediaGuard,
     themeEffects,
+    thirdPartyPanelEffects,
     extCleaner,
     charPreflight,
     settingsStore,
@@ -814,6 +824,7 @@ async function main() {
   libraryBoost.boot();
   chatMediaGuard.boot();
   themeEffects.boot();
+  thirdPartyPanelEffects.boot();
   suite.boot();
   fakeStream.boot();
   hiddenFloors.boot();
@@ -834,6 +845,7 @@ async function main() {
       void storyBoot.then(() => sideStory?.boot());
       chatMediaGuard?.boot();
       themeEffects?.boot();
+      thirdPartyPanelEffects?.boot();
       suite?.restoreRegexLite();
       suite?.restoreRenderBudget();
       uiBoost?.ensureDeferredHooks?.({ silentFallback: false });
@@ -869,6 +881,7 @@ async function main() {
     frontendBoosts,
     chatMediaGuard,
     themeEffects,
+    thirdPartyPanelEffects,
     extCleaner,
     charPreflight,
     suite,

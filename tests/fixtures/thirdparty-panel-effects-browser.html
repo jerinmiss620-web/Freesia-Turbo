@@ -1,0 +1,49 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style id="custom-style">#chat .mes_text{backdrop-filter:blur(5px);box-shadow:0 0 16px #678}</style>
+<style id="script-panel-styles">
+#demo-script-panel{backdrop-filter:blur(12px);box-shadow:0 0 25px black;}
+.shared-visual{filter:brightness(.8) blur(9px);text-shadow:0 0 15px black;animation:pulse 2s infinite;transition:opacity .4s;}
+#demo-script-panel .small{box-shadow:0 1px 2px black;}
+#demo-script-panel::before{content:"test";backdrop-filter:blur(4px)}
+@keyframes pulse{from{opacity:.8}to{opacity:1}}
+</style></head>
+<body><div id="sheld"><div id="chat"></div></div>
+<div id="demo-script-panel"><div id="inside" class="shared-visual">Panel</div><div id="spin" class="shared-visual fa-spin">Loading</div><div id="small" class="small">Light shadow</div></div>
+<div id="outside" class="shared-visual">Outside panel</div>
+<div id="result" data-ft-result="PENDING"></div>
+<script type="module">
+import {createThirdPartyPanelEffects} from "/modules/thirdparty-panel-effects.js";
+const result=document.getElementById("result"), lookup=id=>document.getElementById(id);
+const native=window.getComputedStyle.bind(window);let reads=0;
+window.getComputedStyle=(...args)=>{reads++;return native(...args);};
+const check=(truth,message)=>{if(!truth)throw Error(message);};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const controller=createThirdPartyPanelEffects({win:window});
+try {
+  controller.setEnabled(true);
+  await sleep(150);
+  const panel=lookup("demo-script-panel"), inside=lookup("inside"), outside=lookup("outside"), spin=lookup("spin");
+  check(native(panel).backdropFilter==="none","panel blur not reduced");
+  check(native(panel).boxShadow==="none","panel shadow not reduced");
+  check(native(panel,"::before").backdropFilter==="none","pseudo blur not reduced");
+  check(native(inside).filter==="brightness(0.8)","panel heavy filter not reduced");
+  check(native(inside).textShadow==="none","panel text shadow not reduced");
+  check(native(inside).animationDuration==="0.001s" && native(inside).animationIterationCount==="1","panel motion not reduced");
+  check(native(inside).transitionDuration==="0.001s" && native(inside).transitionProperty==="opacity","transition completion property lost");
+  check(native(spin).animationDuration==="2s" && native(spin).animationIterationCount==="infinite","spinner motion changed");
+  check(native(outside).filter.includes("blur(9px)") && native(outside).animationDuration==="2s","shared style changed outside panel");
+  check(native(lookup("small")).boxShadow!=="none","light shadow removed");
+  const chat=lookup("chat"),fragment=document.createDocumentFragment();
+  for(let i=0;i<1800;i++){const row=document.createElement("div");row.className="mes_text";fragment.append(row);}
+  chat.append(fragment);await sleep(150);
+  check(native(chat.lastElementChild).backdropFilter==="blur(5px)","chat theme changed");
+  check(reads===0,"controller forced computed-style reads");
+  controller.setEnabled(false);
+  check(native(panel).backdropFilter==="blur(12px)"&&native(inside).animationDuration==="2s","original effects not restored");
+  check(!panel.hasAttribute("data-ft-thirdparty-panel"),"panel marker not cleaned");
+  result.dataset.ftResult="PASS";result.textContent="PASS: real CSS gate, shared style isolation, spinner, pseudo, near-instant motion, chat unchanged, restore";
+} catch(error) {
+  result.dataset.ftResult="FAIL";result.textContent=error.message;
+} finally {controller.destroy();}
+</script></body></html>
