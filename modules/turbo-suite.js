@@ -273,7 +273,7 @@ export function listenerIndexForScan(build) {
   return () => (index ??= build());
 }
 
-export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryState, setSideStoryEnabled, orbDockState, setOrbDockEnabled, openOrbDock, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, themeEffects, thirdPartyPanelEffects, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryState, setSideStoryEnabled, orbDockState, setOrbDockEnabled, openOrbDock, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, nativeCssRelief, themeEffects, thirdPartyPanelEffects, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -297,7 +297,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.7";
+  const VERSION = "1.5.8";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -14633,6 +14633,8 @@ button.lt-btn.danger {
     if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
     if (!root) return;
+    const nativeChk = root.querySelector(".lt-native-css-chk");
+    if (nativeChk && nativeChk.checked !== Boolean(nativeCssRelief?.enabled())) nativeChk.checked = Boolean(nativeCssRelief?.enabled());
     const themeChk = root.querySelector(".lt-theme-effects-chk");
     if (themeChk && themeChk.checked !== Boolean(themeEffects?.enabled())) themeChk.checked = Boolean(themeEffects?.enabled());
     const panelEffectsChk = root.querySelector(".lt-panel-effects-chk");
@@ -16308,11 +16310,12 @@ button.lt-btn.danger {
     if (chatMediaGuard?.prefs?.freezeCardAnimations) enabledNames.push("冻结消息无限动画与帧循环");
     if (chatMediaGuard?.prefs?.stabilizeCardLayout) enabledNames.push("阻止卡片无限撑高");
     if (chatMediaGuard?.prefs?.reduceCardEffects) enabledNames.push("降级角色卡毛玻璃与重阴影");
+    if (nativeCssRelief?.enabled()) enabledNames.push("酒馆原生 CSS 减负");
     if (themeEffects?.enabled()) enabledNames.push("降级 UI 主题高耗特效");
     if (thirdPartyPanelEffects?.enabled()) enabledNames.push("降级第三方面板高耗特效");
     const extra = renderBudget.summary();
     enabledNames.push(...extra.names);
-    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 4 : 0) + (themeEffects ? 1 : 0) + (thirdPartyPanelEffects ? 1 : 0) + (sideStoryState ? 1 : 0);
+    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 4 : 0) + (nativeCssRelief ? 1 : 0) + (themeEffects ? 1 : 0) + (thirdPartyPanelEffects ? 1 : 0) + (sideStoryState ? 1 : 0);
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
@@ -16338,6 +16341,7 @@ button.lt-btn.danger {
       freezeCardAnimations: Boolean(chatMediaGuard?.prefs?.freezeCardAnimations),
       stabilizeCardLayout: Boolean(chatMediaGuard?.prefs?.stabilizeCardLayout),
       reduceCardEffects: Boolean(chatMediaGuard?.prefs?.reduceCardEffects),
+      nativeCssRelief: Boolean(nativeCssRelief?.enabled()),
       reduceUiThemeEffects: Boolean(themeEffects?.enabled()),
       reduceThirdPartyPanelEffects: Boolean(thirdPartyPanelEffects?.enabled()),
       autoCleanDisabledExtensions: Boolean(extCleaner?.prefs?.autoCleanOnBoot),
@@ -16977,6 +16981,14 @@ button.lt-btn.danger {
               </label>
               <div class="lt-sub-status">受限说明：切聊稳定后分批降级已挂载或可见的正文卡片、同源 iframe 与已识别卡片浮层中的毛玻璃、重阴影及 blur/drop-shadow。保留轻阴影、边框和正常亮度；不覆盖 .mes、.mes_block、.mes_text、头像容器与 UI 主题，关闭即恢复。来源不明的浮层不处理。</div>
               <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频、动效、自适应高度与毛玻璃特效全部正常加载运行）</div>
+            </div>` : ""}
+
+            ${nativeCssRelief ? `
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <label class="lt-switch-label"><input type="checkbox" class="lt-native-css-chk" ${nativeCssRelief.enabled() ? "checked" : ""}><span>酒馆原生 CSS 减负</span></label>
+              </div>
+              <div class="lt-sub-status">${nativeCssRelief.description}</div>
             </div>` : ""}
 
             ${themeEffects ? `
@@ -18040,6 +18052,10 @@ button.lt-btn.danger {
       });
     }
 
+    root.querySelector(".lt-native-css-chk")?.addEventListener("change", (e) => {
+      nativeCssRelief?.setEnabled(e.target.checked);
+    });
+
     root.querySelector(".lt-theme-effects-chk")?.addEventListener("change", (e) => {
       themeEffects?.setEnabled(e.target.checked);
       updateChatMediaGuardUi();
@@ -18788,6 +18804,11 @@ button.lt-btn.danger {
     bindProfile: mobileGuard.bindProfile,
     refreshProfile: mobileGuard.refreshProfile,
     refreshExperiments() { mobileGuard.render(); updateTabBadges(); },
+    refreshNativeCssControl() {
+      updateChatMediaGuardUi();
+      updateTabBadges();
+      updateMinPill();
+    },
     refreshOrbDockControl(){syncOrbDockCard(DOC.getElementById(PANEL_ID)?.__tiRoot,orbDockState?.());},
     refreshSideStoryControl(countChanged=false) {
       syncSideStoryCard(DOC.getElementById(PANEL_ID)?.__tiRoot,sideStoryState?.());

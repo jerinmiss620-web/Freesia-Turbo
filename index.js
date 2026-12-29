@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.5.7) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.5.8) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -12,6 +12,7 @@ import { createTurboSuite } from "./modules/turbo-suite.js";
 import { createHiddenFloors } from "./modules/hidden-floors.js";
 import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 import { createThirdPartyPanelEffects } from "./modules/thirdparty-panel-effects.js";
+import { createNativeCssRelief } from "./modules/native-css-relief.js";
 import { createThemeEffects } from "./modules/theme-effects.js";
 import { createChatMediaGuard } from "./modules/chat-media-guard.js";
 import { createSideStoryIsolation, STORY_INTERCEPTOR } from "./modules/sidestory-isolation.js";
@@ -21,7 +22,7 @@ import { createOrbDock } from "./modules/orb-dock.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.5.7";
+const VERSION = "1.5.8";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -93,6 +94,7 @@ let extUpdater = null;
 let fakeStream = null;
 let hiddenFloors = null;
 let chatMediaGuard = null;
+let nativeCssRelief = null;
 let themeEffects = null;
 let thirdPartyPanelEffects = null;
 let sideStory = null;
@@ -155,6 +157,7 @@ function syncSettingsDrawer() {
   setChk(".ft-d-cmg-anim", st.freezeCardAnimations);
   setChk(".ft-d-cmg-layout", st.stabilizeCardLayout);
   setChk(".ft-d-cmg-effects", st.reduceCardEffects);
+  setChk(".ft-d-native-css", st.nativeCssRelief);
   setChk(".ft-d-theme-effects", st.reduceUiThemeEffects);
   setChk(".ft-d-panel-effects", st.reduceThirdPartyPanelEffects);
   setChk(".ft-d-tpl-hints", st.avatarTemplateHints);
@@ -398,6 +401,10 @@ function mountExtensionsSettingsDrawer() {
           <label class="checkbox_label" title="固化同源内嵌卡片中的 100vh 高度并熔断无休止撑高循环，防止消息气泡无限延申与重排发烫"><input type="checkbox" class="ft-d-cmg-layout"><span>📐 阻止卡片无限撑高</span></label>
           <label class="checkbox_label" title="切聊稳定后分批降级正文内部卡片、同源 iframe 与已识别卡片浮层的高耗特效，不改动主题外壳及全局样式"><input type="checkbox" class="ft-d-cmg-effects"><span>🫥 降级角色卡毛玻璃与重阴影</span></label>
           <div class="ft-drawer-status">重卡降负提示：可按需独立开启禁音（含 TavernHelper.playAudio）、冻无限动画（CSS + WAAPI + rAF）、防 100vh 撑高与降级毛玻璃特效，全部支持随时关闭即时还原。</div>
+
+          <div class="ft-drawer-group-title">酒馆原生界面</div>
+          <label class="checkbox_label"><input type="checkbox" class="ft-d-native-css"><span>酒馆原生 CSS 减负</span></label>
+          <div class="ft-drawer-status">${nativeCssRelief.description}</div>
 
           <div class="ft-drawer-group-title">界面视觉降级</div>
           <label class="checkbox_label"><input type="checkbox" class="ft-d-theme-effects"><span>降级 UI 主题高耗特效</span></label>
@@ -648,6 +655,7 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-cmg-anim")?.addEventListener("change", (e) => chatMediaGuard?.setPref("freezeCardAnimations", e.currentTarget.checked));
   wrap.querySelector(".ft-d-cmg-layout")?.addEventListener("change", (e) => chatMediaGuard?.setPref("stabilizeCardLayout", e.currentTarget.checked));
   wrap.querySelector(".ft-d-cmg-effects")?.addEventListener("change", (e) => chatMediaGuard?.setPref("reduceCardEffects", e.currentTarget.checked));
+  wrap.querySelector(".ft-d-native-css")?.addEventListener("change", (e) => nativeCssRelief.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-theme-effects")?.addEventListener("change", (e) => themeEffects?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-panel-effects")?.addEventListener("change", (e) => thirdPartyPanelEffects?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-tpl-hints")?.addEventListener("change", (e) => frontendBoosts?.setPref("avatarTemplateHints", e.currentTarget.checked));
@@ -729,6 +737,7 @@ function destroyInstance() {
   cleanup(() => { if(window[STORY_INTERCEPTOR] === storyInterceptor) delete window[STORY_INTERCEPTOR]; });
   cleanup(() => hiddenFloors?.destroy());
   cleanup(() => chatMediaGuard?.destroy());
+  cleanup(() => nativeCssRelief?.destroy());
   cleanup(() => themeEffects?.destroy());
   cleanup(() => thirdPartyPanelEffects?.destroy());
   cleanup(() => fakeStream?.destroy());
@@ -776,6 +785,10 @@ async function main() {
   storyInterceptor = (chat) => sideStory?.promptInterceptor(chat);
   window[STORY_INTERCEPTOR] = storyInterceptor;
   thirdPartyPanelEffects = createThirdPartyPanelEffects({ win: window, settingsStore, onChange: syncSettingsDrawer });
+  nativeCssRelief = createNativeCssRelief({ win: window, settingsStore, onChange: () => {
+    suite?.refreshNativeCssControl();
+    syncSettingsDrawer();
+  } });
   themeEffects = createThemeEffects({ win: window, settingsStore, onChange: syncSettingsDrawer });
   chatMediaGuard = createChatMediaGuard({ win: window, context: getSTContext, settingsStore });
   fakeStream = createFakeStreamDisplay({ getContext: getSTContext, settingsStore, onStatusChange: snapshot => {
@@ -808,6 +821,7 @@ async function main() {
     libraryBoost,
     frontendBoosts,
     chatMediaGuard,
+    nativeCssRelief,
     themeEffects,
     thirdPartyPanelEffects,
     extCleaner,
@@ -823,6 +837,7 @@ async function main() {
   editorPerf.boot();
   libraryBoost.boot();
   chatMediaGuard.boot();
+  nativeCssRelief.boot();
   themeEffects.boot();
   thirdPartyPanelEffects.boot();
   suite.boot();
@@ -844,6 +859,7 @@ async function main() {
       orbDock?.boot();
       void storyBoot.then(() => sideStory?.boot());
       chatMediaGuard?.boot();
+      nativeCssRelief?.boot();
       themeEffects?.boot();
       thirdPartyPanelEffects?.boot();
       suite?.restoreRegexLite();
@@ -880,6 +896,7 @@ async function main() {
     libraryBoost,
     frontendBoosts,
     chatMediaGuard,
+    nativeCssRelief,
     themeEffects,
     thirdPartyPanelEffects,
     extCleaner,

@@ -198,7 +198,7 @@ export function createThemeEffects({ win = window, settingsStore, onChange = () 
     motionStyle.id = "ft-ui-theme-effects";
     // A guaranteed-invalid custom property on spinners activates the original
     // declaration fallback, preserving their animation and transition values.
-    motionStyle.textContent = `:root{${MOTION_VAR}:none!important}.fa-spin,.fa-spinner{${MOTION_VAR}:initial!important}`;
+    motionStyle.textContent = `:root{${MOTION_VAR}:none!important;--ft-ui-theme-blur-off:none!important}.fa-spin,.fa-spinner{${MOTION_VAR}:initial!important}`;
     doc.head.appendChild(motionStyle);
     for (const node of doc.head.children) add(node);
     for (const id of THEME_STYLE_IDS) add(doc.getElementById?.(id));
