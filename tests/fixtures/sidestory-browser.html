@@ -86,6 +86,12 @@ try{
   assert(openingCard.getBoundingClientRect().top<=6&&parseFloat(storyWin.getComputedStyle(openingCard).paddingTop)===8,"opening still has a blank slot or card padding was lost: "+openingCard.getBoundingClientRect().top);
   const headerTitle=document.querySelector('[data-sr="title"]'),mobileTitle=document.querySelector('[data-sr="mobile-title"]'),brand=document.querySelector(".ft-sr-mobile-brand"),stage=document.querySelector(".ft-sr-stage");
   const mobile=matchMedia("(max-width:600px)").matches;
+  const dialogStyle=getComputedStyle(readerDialog),rect=readerDialog.getBoundingClientRect();
+  assert(Math.abs(rect.width-(mobile?innerWidth-10:Math.min(720,innerWidth-24)))<2 && Math.abs(rect.height-Math.min((mobile ? .92 : .86)*innerHeight,850))<2,"reader external dimensions changed");
+  assert(dialogStyle.paddingTop==="0px"&&dialogStyle.boxShadow==="none"&&dialogStyle.backdropFilter==="none","reader must use full-width flat chrome, not old inset/glass UI");
+  const headStyle=getComputedStyle(document.querySelector(".ft-sr-head"));
+  assert(headStyle.backgroundColor!==dialogStyle.backgroundColor&&document.querySelector(".ft-sr-head-mark svg"),"Random Fun header surface or book mark missing");
+  assert(getComputedStyle(document.querySelector('[data-sr="close"]')).borderTopColor==="rgba(0, 0, 0, 0)","header controls are not ghost buttons");
   assert(mobileTitle.textContent===headerTitle.textContent,"mobile title content is stale");
   if(mobile){
     assert(getComputedStyle(headerTitle).display==="none"&&getComputedStyle(brand).display!=="none"&&mobileTitle.getClientRects().length>0&&getComputedStyle(mobileTitle).whiteSpace==="normal","mobile title did not move out of toolbar or wrap");
@@ -129,16 +135,24 @@ try{
   assert(parseFloat(css.fontSize)>15,"directory does not follow host font above 15px");
   document.documentElement.style.setProperty("--mainFontSize","15px");
   assert(css.whiteSpace==="nowrap"&&css.textOverflow==="ellipsis"&&css.wordBreak==="normal","directory title wraps or clips incorrectly");
-  assert(list.firstElementChild.getBoundingClientRect().width>=list.clientWidth-2&&rowButton.getBoundingClientRect().width>=list.clientWidth-40&&rowButton.getBoundingClientRect().height<=60,"native menu button width shrank directory to vertical text");
+  assert(list.firstElementChild.getBoundingClientRect().width>=list.clientWidth-18&&rowButton.getBoundingClientRect().width>=list.firstElementChild.getBoundingClientRect().width-40&&rowButton.getBoundingClientRect().height<=60,"native menu button width shrank directory to vertical text");
   assert(rowButton.title.includes(nameEl.textContent)&&nameEl.scrollWidth>nameEl.clientWidth,"long title did not preserve full tooltip/ellipsis");
   const search=document.querySelector('[data-sr="search"]');
-  const dirHead=document.querySelector(".ft-sr-directory-head"), allButton=document.querySelector('[data-sr="all-stories"]'), favButton=document.querySelector('[data-sr="favorites-only"]'), dirTitle=dirHead.querySelector("strong"), dirClose=document.querySelector('[data-sr="dir-close"]');
+  const dirHead=document.querySelector(".ft-sr-directory-head"), allButton=document.querySelector('[data-sr="all-stories"]'), favButton=document.querySelector('[data-sr="favorites-only"]'), dirClose=document.querySelector('[data-sr="dir-close"]');
   const center=n=>(n.getBoundingClientRect().top+n.getBoundingClientRect().bottom)/2;
-  assert(Math.abs(center(allButton)-center(dirTitle))<2&&Math.abs(center(favButton)-center(dirTitle))<2&&Math.abs(center(dirClose)-center(dirTitle))<2,"directory filters not on the heading row");
-  assert(allButton.getBoundingClientRect().left>=dirTitle.getBoundingClientRect().right-1&&favButton.getBoundingClientRect().right<=dirClose.getBoundingClientRect().left&&search.getBoundingClientRect().top>=dirHead.getBoundingClientRect().bottom,"directory heading filters overlap or consume an extra row");
+  assert(Math.abs(center(allButton)-center(favButton))<2&&Math.abs(center(dirClose)-center(favButton))<2,"directory filters not on the heading row");
+  assert(allButton.getBoundingClientRect().right<=favButton.getBoundingClientRect().left&&favButton.getBoundingClientRect().right<=dirClose.getBoundingClientRect().left&&search.getBoundingClientRect().top>=dirHead.getBoundingClientRect().bottom,"directory heading filters overlap or consume an extra row");
+  assert(allButton.textContent==="全部 5400"&&favButton.textContent==="已收藏 1","directory counts missing");
+  assert(!dirHead.querySelector("strong")&&document.querySelector(".ft-sr-search-icon svg"),"old redundant directory title or missing search icon");
+  assert(!document.querySelector('[data-sr="dir-backdrop"]').hidden&&getComputedStyle(document.querySelector('[data-sr="dir-pane"]')).borderRadius==="0px","directory is not the flush overlay style");
+  document.querySelector('[data-sr="dir-backdrop"]').click();
+  assert(document.querySelector('[data-sr="dir-pane"]').hidden&&document.querySelector('[data-sr="dir-backdrop"]').hidden&&document.querySelector('[data-sr="position"]').getAttribute("aria-expanded")==="false","directory overlay did not close");
+  assert(storyFrame===document.querySelector("#ft-sidestory-reader iframe"),"closing directory recreated the reading frame");
+  document.querySelector('[data-sr="position"]').click();
+  assert(document.querySelector('[data-sr="position"]').getAttribute("aria-expanded")==="true","index button did not open directory");
   assert(allButton.scrollWidth<=allButton.clientWidth+1&&favButton.scrollWidth<=favButton.clientWidth+1,"directory filter labels clipped");
 
-  assert(search.getBoundingClientRect().width>=list.clientWidth-2,"directory search shrank");
+  assert(search.getBoundingClientRect().width>=list.clientWidth-22,"directory search shrank");
   document.querySelector('[data-sr="page-next"]').click();
   assert(document.querySelector('[data-sr="list"]').children.length===40,"next page not bounded");
   document.querySelector('[data-sr="list"] button').click();
@@ -168,7 +182,11 @@ try{
   assert(tags.tagName==="TEXTAREA","one-per-line tag input missing");
   const root=document.documentElement;
   root.style.setProperty("--SmartThemeBlurTintColor","rgb(35,35,35)");root.style.setProperty("--SmartThemeBodyColor","rgb(240,240,240)");
-  assert(getComputedStyle(tags).backgroundColor==="rgb(35, 35, 35)","textarea does not inherit dark surface");
+  assert(getComputedStyle(tags).backgroundColor===getComputedStyle(document.querySelector("#ft-sidestory-reader")).backgroundColor,"textarea does not inherit the mixed dark surface");
+  root.style.setProperty("--SmartThemeBlurTintColor","rgba(35,35,35,.35)");
+  const opaque=getComputedStyle(document.querySelector("#ft-sidestory-reader")).backgroundColor;
+  root.style.setProperty("--SmartThemeBlurTintColor","rgb(35,35,35)");
+  assert(opaque===getComputedStyle(document.querySelector("#ft-sidestory-reader")).backgroundColor,"translucent theme tint was not made opaque");
   assert(getComputedStyle(tags).color==="rgb(240, 240, 240)","textarea does not inherit dark text");
   assert(getComputedStyle(document.querySelector("#ft-sidestory-reader")).borderRadius==="14px","reader radius regression");
   for(const n of document.querySelectorAll('#ft-sidestory-reader [data-sr="settings-pane"] :is(small,b,strong,button,textarea,select,span)')){
@@ -257,6 +275,6 @@ try{
   assert(text.querySelector(".test-cqw").textContent==="正文不变","host text changed");
   reader.destroy();
   assert(!document.querySelector("#ft-sidestory-entry")&&!document.querySelector("#ft-sidestory-floor-entry"),"entries leaked");
-  result.dataset.ftResult="PASS";result.textContent="PASS: compact opening, responsive single visible story title, directory filters on one row, two synchronized switches, 44px gradient book orb, explicit opt-in/off, exclusive entry modes, favorites & scrollbar, 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, details + comma/newline tags, immediate save/reopen, dark input & 12px typography, automatically installed real native display/prompt regex, no captured story DOM, active preset branches exclusion, disabled/re-enabled rule, manual parent exclusions, generation entry, close and host theme intact";
+  result.dataset.ftResult="PASS";result.textContent="PASS: compact opening, Random Fun UI shells, unchanged window dimensions, responsive single visible story title, directory filters on one row and click-away overlay, two synchronized switches, 44px gradient book orb, explicit opt-in/off, exclusive entry modes, favorites & scrollbar, 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, details + comma/newline tags, immediate save/reopen, dark input & 12px typography, automatically installed real native display/prompt regex, no captured story DOM, active preset branches exclusion, disabled/re-enabled rule, manual parent exclusions, generation entry, close and host theme intact";
 }catch(e){result.dataset.ftResult="FAIL";result.textContent=String(e.stack||e)}
 </script>

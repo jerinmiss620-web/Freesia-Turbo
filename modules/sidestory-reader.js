@@ -233,12 +233,12 @@ export function makeStoryDocument(doc,input,{rich=true,theme={},fontSize=15,scal
   // All styles and untrusted markup are contained inside ONE sandboxed
   // document. No executed JS, iframe nesting, forms, or external CSS/fonts.
   // Source styles can change the story, never the host theme.
-  const color=v=>/^#[\da-f]{3,8}$|^rgba?\([\d.,%\s]+\)$/i.test(v||"")?v:"";
+  const color=v=>/^#[\da-f]{3,8}$|^rgba?\([\d.,%/\s+\-]+\)$|^color\(srgb [\d.e+\-/%\s]+\)$/i.test(v||"")?v:"";
   const fg=color(theme.fg)||"#333333",bg=color(theme.bg)||"#f5f5f5";
   const accent=color(theme.accent)||fg;
   const typography=storyTypography(fontSize,scale);
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'; img-src https: data:; form-action \'none\'; base-uri \'none\'"><style>'+
-    ':root{--ft-story-base:'+typography.size+'px;--ft-story-px-scale:'+typography.pxScale+';--ft-story-family:system-ui,sans-serif;--mainFontSize:var(--ft-story-base);--mainFontFamily:var(--ft-story-family);color-scheme:light dark;color:'+fg+';background:'+bg+';font-size:var(--ft-story-base)!important;font-family:var(--ft-story-family)}body{font-size:inherit;font-family:var(--ft-story-family);line-height:1.78;margin:0;padding:2px 12px 16px;overflow-wrap:anywhere;white-space:pre-wrap}'+
+    ':root{--ft-story-base:'+typography.size+'px;--ft-story-px-scale:'+typography.pxScale+';--ft-story-family:system-ui,sans-serif;--mainFontSize:var(--ft-story-base);--mainFontFamily:var(--ft-story-family);color-scheme:light dark;color:'+fg+';background:'+bg+';font-size:var(--ft-story-base)!important;font-family:var(--ft-story-family)}body{font-size:inherit;font-family:var(--ft-story-family);line-height:1.68;margin:0;padding:2px 12px 16px;overflow-wrap:anywhere;white-space:pre-wrap}'+
     '@media(max-width:480px){body{padding:4px 4px 10px}}'+
     'small,sub,sup,code{font-size:max(12px,.88em)}p{margin:0 0 .95em}p:last-child{margin-bottom:0}h1,h2,h3,h4{line-height:1.38;margin:1.05em 0 .5em;color:'+accent+';font-weight:650}h1:first-child,h2:first-child,h3:first-child,h4:first-child{margin-top:0}h1{font-size:1.24em}h2{font-size:1.14em}h3{font-size:1.05em}h4{font-size:1em}hr{border:0;border-top:1px solid currentColor;opacity:.22;margin:1.1em 0}blockquote{margin:.75em 0;padding:.45em .75em;border-left:2px solid '+accent+';border-radius:0 8px 8px 0;background:rgba(128,128,128,.08)}ul,ol{margin:.6em 0 .9em;padding-left:1.4em}li{margin:.28em 0}code{padding:1px 4px;border-radius:5px;background:rgba(128,128,128,.12);font-family:Consolas,Menlo,monospace}pre{white-space:pre-wrap;overflow:auto;margin:.75em 0;padding:.6em .75em;border-radius:9px;border:1px solid #8884;background:#8881}pre code{padding:0;background:transparent}img{max-width:100%;height:auto;border-radius:8px}table{max-width:100%;border-collapse:collapse;display:block;overflow:auto;margin:.8em 0}td,th{padding:.3em .5em;border:1px solid #8888}details{margin:.5em 0}summary{cursor:pointer}'+
     '</style></head><body>'+result.innerHTML+'<style>'+storyScrollbar(fg)+'</style></body></html>';
@@ -335,9 +335,8 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     if(!dialog)return;
     const star=$("favorite"),on=isFavorite(selected);
     star.disabled=!selected;star.setAttribute("aria-pressed",String(on));star.title=on?"取消收藏":"收藏本篇番外";star.setAttribute("aria-label",star.title);
-    star.innerHTML='<i class="fa-'+(on?"solid":"regular")+' fa-star" aria-hidden="true"></i>';
     $("favorites-only").setAttribute("aria-pressed",String(favoriteOnly));
-    setText($("favorites-only"),"收藏 "+favoriteCount);$("all-stories").setAttribute("aria-pressed",String(!favoriteOnly));
+    setText($("favorites-only"),"已收藏 "+favoriteCount);setText($("all-stories"),"全部 "+entries.length);$("all-stories").setAttribute("aria-pressed",String(!favoriteOnly));
     setText($("favorite-stats"),"当前对话："+entries.length+" 篇 · 已收藏 "+favoriteCount+" 篇");
     $("export-fav").disabled=building||!favoriteCount;$("export-all").disabled=building||!entries.length;$("clear-fav").disabled=building||!favorites.size;
   }
@@ -360,7 +359,20 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
   const el=(tag,text,cls)=>{const n=doc.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const $=id=>dialog?.querySelector("[data-sr='"+id+"']");
   const icon=(name)=>'<i class="fa-solid fa-'+name+'" aria-hidden="true"></i>';
-  const btn=(id,name,label)=>'<button type="button" class="menu_button ft-sr-icon" data-sr="'+id+'" title="'+label+'" aria-label="'+label+'">'+icon(name)+'</button>';
+  const uiIconPaths={
+      "book-open":'<path d="M12 6.5C9 4.3 5.8 4.4 3 5.7v13c2.8-1.3 6-1.4 9 .8 3-2.2 6.2-2.1 9-.8v-13c-2.8-1.3-6-1.4-9 .8Zm0 0v13"/>',
+      star:'<path d="M12 3.4l2.65 5.38 5.93.86-4.29 4.18 1.01 5.9L12 16.93l-5.3 2.79 1.01-5.9-4.29-4.18 5.93-.86L12 3.4z"/>',
+      list:'<path d="M8.5 6.5h11M8.5 12h11M8.5 17.5h11"/><circle cx="4.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="4.5" cy="17.5" r="1.2" fill="currentColor" stroke="none"/>',
+      "text-height":'<path d="M3 6h10M8 6v13M5 19h6M18 5v14m-3-11 3-3 3 3m-6 8 3 3 3-3"/>',
+      gear:'<path d="m9 3-.6 2.4-2 .9L4 5.5 2.5 8l1.8 1.9v2.3L2.5 14 4 16.5l2.4-.8 2 .9L9 19h3l.6-2.4 2-.9 2.4.8 1.5-2.5-1.8-1.8V9.9L18.5 8 17 5.5l-2.4.8-2-.9L12 3Z" transform="translate(1 1)"/><circle cx="11.5" cy="12" r="3"/>',
+      xmark:'<path d="m6 6 12 12M18 6 6 18"/>',
+      "chevron-left":'<path d="m15 4-8 8 8 8"/>',
+      "chevron-right":'<path d="m9 4 8 8-8 8"/>',
+      sort:'<path d="M8 6v12m0 0-3-3m3 3 3-3M16 18V6m0 0-3 3m3-3 3 3"/>',
+      search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/>'
+  };
+  const uiIcon=name=>'<svg '+(name==="star"?'class="ft-sr-star-svg" ':'')+'viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'+uiIconPaths[name]+'</svg>';
+  const btn=(id,name,label)=>'<button type="button" class="ft-sr-icon" data-sr="'+id+'" title="'+label+'" aria-label="'+label+'">'+uiIcon(name)+'</button>';
   const setText=(node,value)=>{if(node&&node.textContent!==value)node.textContent=value;};
   let fontObserver=null,fontAttributes=null,frameKey=null,lastFontSignature="";
   const scrollMemory=new Map();
@@ -453,7 +465,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
       lastControl=control;try{onControlChange(control,previous);}catch{}
     }
   }
-  function closeDirectory(){directory=false;if(dialog){$("dir-pane").hidden=true;$("directory").setAttribute("aria-expanded","false");}}
+  function closeDirectory(){directory=false;if(dialog){$("dir-pane").hidden=true;$("dir-backdrop").hidden=true;$("directory").setAttribute("aria-expanded","false");$("position").setAttribute("aria-expanded","false");}}
   function paintDirectory(){
     if(!dialog)return;
     setText($("progress"),(building?"收录中 · ":"")+entries.length+" 篇"+(malformed?" · "+malformed+" 楼标签异常，原文保留":""));$("progress").classList.toggle("ft-sr-live-count",!building&&!malformed);
@@ -467,16 +479,16 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     const list=$("list");list.replaceChildren();
     for(const entry of matches.slice(page*PAGE,(page+1)*PAGE)){
       const row=el("div",undefined,"ft-sr-list-row"),fav=isFavorite(entry);
-      const b=el("button",undefined,"menu_button ft-sr-list-title");b.type="button";
+      const b=el("button",undefined,"ft-sr-list-title");b.type="button";
       const name=entry.title||"番外 "+entry.part,top=el("span",undefined,"ft-sr-list-top"),floor=el("span","#"+entry.floor+(entry.partTotal>1?"·"+entry.part:""),"ft-sr-list-floor"),nameEl=el("span",name,"ft-sr-list-name");
-      top.append(floor,nameEl);b.append(top);b.title="#"+entry.floor+" · "+name;b.dataset.selected=String(entry===selected);
+      top.append(floor,nameEl);b.append(top);b.title="#"+entry.floor+" · "+name;b.dataset.selected=String(entry===selected);row.dataset.selected=b.dataset.selected;
       const meta=[entry.sender,entry.partTotal>1?"第 "+entry.part+"/"+entry.partTotal+" 篇":"",entry.floor===entries[0]?.floor?"本轮":""].filter(Boolean).join(" · ");
       if(meta)b.append(el("small",meta,"ft-sr-list-meta"));
       b.onclick=()=>{closeDirectory();select(entry);};
-      const star=el("button",undefined,"ft-sr-list-star");star.type="button";star.title=fav?"取消收藏":"收藏";star.setAttribute("aria-label",star.title);star.setAttribute("aria-pressed",String(fav));star.innerHTML='<i class="fa-'+(fav?"solid":"regular")+' fa-star" aria-hidden="true"></i>';
+      const star=el("button",undefined,"ft-sr-list-star");star.type="button";star.title=fav?"取消收藏":"收藏";star.setAttribute("aria-label",star.title);star.setAttribute("aria-pressed",String(fav));star.innerHTML=uiIcon("star");
       star.onclick=()=>toggleFavorite(entry);row.append(b,star);list.append(row);
     }
-    if(!matches.length)list.append(el("small",building?"正在收录…":favoriteOnly&&!query?"还没有收藏的番外":"没有匹配的篇目"));
+    if(!matches.length)list.append(el("small",building?"正在收录…":favoriteOnly&&!query?"还没有收藏的番外":"没有匹配的篇目","ft-sr-list-empty"));
     setText($("page"),(page+1)+" / "+(max+1));
     $("page-prev").disabled=page===0;$("page-next").disabled=page>=max;
   }
@@ -496,13 +508,13 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     const sameFloor=entries.filter(e=>e.floor===entry.floor);
     const meta="第 #"+entry.floor+" 楼"+(sameFloor.length>1?" · 第 "+entry.part+"/"+sameFloor.length+" 篇":"")+(m.name?" · "+m.name:"");
     setText($("meta"),meta);$("meta").title=meta;
-    if(sameFloor.length>1){parts.hidden=false;for(const part of sameFloor){const b=el("button",String(part.part),"menu_button");b.type="button";b.title=part.title||"本楼番外 "+part.part;b.dataset.selected=String(part===entry);b.onclick=()=>select(part);parts.append(b);}}
+    if(sameFloor.length>1){parts.hidden=false;for(const part of sameFloor){const b=el("button",String(part.part));b.type="button";b.title=part.title||"本楼番外 "+part.part;b.dataset.selected=String(part===entry);b.onclick=()=>select(part);parts.append(b);}}
     if(openTab!=="read"){paintDirectory();return;}
     const live=chat()||[];let depth=0;for(let i=entry.floor+1;i<live.length;i++)if(!live[i]?.is_system)depth++;
     const rich=mode==="rich";
     const raw=selectStorySource(m,entry,r=>isolation.readerFormat(r,{name:m.name,depth}),isolation.snapshot().tags,rich);
-    const st=win.getComputedStyle(doc.body),root=win.getComputedStyle(doc.documentElement);
-    const theme={fg:root.getPropertyValue("--SmartThemeBodyColor").trim()||st.color,bg:root.getPropertyValue("--SmartThemeBlurTintColor").trim()||st.backgroundColor,accent:root.getPropertyValue("--SmartThemeQuoteColor").trim()||st.color};
+    const st=win.getComputedStyle(dialog),root=win.getComputedStyle(doc.documentElement);
+    const theme={fg:root.getPropertyValue("--SmartThemeBodyColor").trim()||st.color,bg:st.backgroundColor,accent:root.getPropertyValue("--SmartThemeQuoteColor").trim()||st.color};
     // Sandbox still forbids all script and navigation; same-origin alone gives
     // the parent read/write access for live typography and scroll restoration.
     frame=el("iframe");frame.title="番外正文";frame.setAttribute("sandbox","allow-same-origin");frame.setAttribute("referrerpolicy","no-referrer");
@@ -718,47 +730,47 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     doc.getElementById(READER_ID)?.remove();
     dialog=el("dialog");dialog.id=READER_ID;dialog.className="ft-sr-dialog";dialog.setAttribute("aria-label","番外阅读器");
     dialog.innerHTML=`
-      <div class="ft-sr-head"><strong class="ft-sr-head-title">${icon("book-open")} <span data-sr="title">番外阅读器</span><span class="ft-sr-mobile-brand">番外阅读器</span></strong><div class="ft-sr-actions">
+      <div class="ft-sr-head"><strong class="ft-sr-head-title"><span class="ft-sr-head-mark">${uiIcon("book-open")}</span><span data-sr="title">番外阅读器</span><span class="ft-sr-mobile-brand">番外阅读器</span></strong><div class="ft-sr-actions">
       ${btn("favorite","star","收藏本篇番外")}${btn("font","text-height","切换阅读字号")}${btn("directory","list","番外目录")}${btn("settings-tab","gear","设置")}${btn("read-tab","book-open","返回阅读")}${btn("close","xmark","关闭")}</div></div>
       <span class="ft-sr-font-probe" data-sr="font-probe" aria-hidden="true"></span>
       <div class="ft-sr-font-menu" data-sr="font-menu" hidden><label>阅读字号 <select data-sr="quick-size" aria-label="阅读字号">${READING_SCALE_OPTIONS}</select></label></div>
       <div class="ft-sr-pane" data-sr="read-pane">
-        <div class="ft-sr-nav"><div class="ft-sr-meta"><small data-sr="meta">当前对话</small><small class="ft-sr-live-count" data-sr="progress" role="status"></small></div><div class="ft-sr-actions">${btn("prev","chevron-left","上一篇")}<button type="button" class="menu_button" data-sr="position" title="打开目录">0 / 0</button>${btn("next","chevron-right","下一篇")}</div></div>
+        <div class="ft-sr-nav"><div class="ft-sr-meta"><small data-sr="meta">当前对话</small><small class="ft-sr-live-count" data-sr="progress" role="status"></small></div><div class="ft-sr-actions">${btn("prev","chevron-left","上一篇")}<button type="button" data-sr="position" title="打开目录" aria-expanded="false" aria-controls="ft-sr-directory">0 / 0</button>${btn("next","chevron-right","下一篇")}</div></div>
         <div class="ft-sr-parts" data-sr="parts" hidden></div>
         <strong class="ft-sr-mobile-title" data-sr="mobile-title" hidden></strong>
         <div class="ft-sr-stage"><div data-sr="content" class="ft-sr-content"><div data-sr="empty" class="ft-sr-empty"></div></div>
-          <aside data-sr="dir-pane" class="ft-sr-directory" hidden aria-label="番外目录"><div class="ft-sr-nav ft-sr-directory-head"><strong>番外目录</strong><div class="ft-sr-filters"><button type="button" data-sr="all-stories" aria-pressed="true">全部</button><button type="button" data-sr="favorites-only" aria-pressed="false">收藏 0</button></div><div class="ft-sr-actions">${btn("sort","sort","切换顺序")}${btn("dir-close","xmark","关闭目录")}</div></div>
-            <input type="search" data-sr="search" placeholder="搜索楼层、标题或标签"><div data-sr="list" class="ft-sr-list"></div>
-            <div class="ft-sr-nav">${btn("page-prev","chevron-left","上一页")}<span data-sr="page"></span>${btn("page-next","chevron-right","下一页")}</div>
+          <div data-sr="dir-backdrop" class="ft-sr-directory-backdrop" hidden></div><aside id="ft-sr-directory" data-sr="dir-pane" class="ft-sr-directory" hidden aria-label="番外目录"><div class="ft-sr-nav ft-sr-directory-head"><div class="ft-sr-filters"><button type="button" data-sr="all-stories" aria-pressed="true">全部</button><button type="button" data-sr="favorites-only" aria-pressed="false">已收藏 0</button></div><div class="ft-sr-actions">${btn("sort","sort","切换顺序")}${btn("dir-close","xmark","关闭目录")}</div></div>
+            <div class="ft-sr-search-wrap"><span class="ft-sr-search-icon">${uiIcon("search")}</span><input type="search" data-sr="search" aria-label="搜索楼层、标题或标签" placeholder="搜索楼层、标题或标签" autocomplete="off"></div><div data-sr="list" class="ft-sr-list"></div>
+            <div class="ft-sr-nav ft-sr-directory-footer">${btn("page-prev","chevron-left","上一页")}<span data-sr="page"></span>${btn("page-next","chevron-right","下一页")}</div>
           </aside></div>
       </div>
       <div data-sr="settings-pane" class="ft-sr-pane ft-sr-settings" hidden>
-        <section><strong class="standoutHeader">阅读窗与入口</strong>
+        <section><strong class="ft-sr-card-title">阅读窗与入口</strong>
           <label class="ft-sr-setting-row"><span><b>阅读入口位置</b><small>二选一，生成新番外后显示本轮篇数。</small></span><select data-sr="entry-mode"><option value="floor">最新楼层底部</option><option value="fab">全局悬浮球</option></select></label>
           <label class="ft-sr-setting-row"><span><b>阅读字号</b><small>默认跟随酒馆字体比例；可独立缩小或放大正文，最小 12px。顶栏也能直接调节。</small></span><select data-sr="size">${READING_SCALE_OPTIONS}</select></label>
           <label class="ft-sr-setting-row"><span><b>阅读模式</b><small>安全静态美化或轻量文字阅读。</small></span><select data-sr="mode"><option value="rich">原版美化</option><option value="light">轻量阅读</option></select></label>
         </section>
-        <section><strong class="standoutHeader">捕获标签与历史收录</strong><small>每行一个标签，也支持逗号分隔。填写 section &gt; details 可限定父子结构。功能开启时，应用标签同步正文与上下文消除正则。</small>
+        <section><strong class="ft-sr-card-title">捕获标签与历史收录</strong><small>每行一个标签，也支持逗号分隔。填写 section &gt; details 可限定父子结构。功能开启时，应用标签同步正文与上下文消除正则。</small>
           <textarea data-sr="tags" rows="3" aria-label="捕获标签" placeholder="sidestory&#10;section &gt; details&#10;小剧场" autocomplete="off" spellcheck="false"></textarea>
-          <div class="ft-sr-actions"><button type="button" class="menu_button ft-sr-primary" data-sr="apply">应用标签</button><button type="button" class="menu_button" data-sr="detect">识别近期标签</button><button type="button" class="menu_button" data-sr="rescan">重新收录历史</button></div>
+          <div class="ft-sr-actions"><button type="button" class="ft-sr-primary" data-sr="apply">应用标签</button><button type="button" data-sr="detect">识别近期标签</button><button type="button" data-sr="rescan">重新收录历史</button></div>
           <div class="ft-sr-saved" data-sr="saved-tags"></div>
           <div class="ft-sr-note" data-sr="auto-excluded" role="status"></div>
           <label><small>排除外层标签（可选）：其内部即使有捕获标签也不收录。如 branches；每行一个，或逗号分隔。</small><textarea data-sr="excluded-tags" rows="1" aria-label="排除外层标签" placeholder="branches" autocomplete="off" spellcheck="false"></textarea></label>
-          <div class="ft-sr-actions"><button type="button" class="menu_button" data-sr="apply-excluded">应用排除</button><small data-sr="saved-excluded"></small></div>
+          <div class="ft-sr-actions"><button type="button" data-sr="apply-excluded">应用排除</button><small data-sr="saved-excluded"></small></div>
           <small data-sr="generic-note" hidden>注意：details 等通用标签可能也包含状态栏或普通折叠内容；开启隔离会同时剔除匹配的全部完整标签，请仅填写确实用于番外的标签。</small>
           <div data-sr="suggest" class="ft-sr-note"></div><div data-sr="feedback" class="ft-sr-status" role="status"></div><div data-sr="summary" class="ft-sr-note" role="status"></div>
         </section>
-        <section><div class="ft-sr-nav"><strong class="standoutHeader">性能优化 · 番外隔离</strong><small data-sr="enabled"></small></div>
+        <section><div class="ft-sr-card-head"><strong class="ft-sr-card-title">性能优化 · 番外隔离</strong><small data-sr="enabled"></small></div>
           <small>开启后，小剧场不会在聊天正文中重复渲染，而是在阅读窗里按篇加载，减轻长聊天的卡顿、发热与内存压力。内置正则也会从发给 AI 的历史消息中剔除匹配的番外，减少输入 Token；AI 不会记住被排除的番外内容。原始聊天记录不删改，阅读窗关闭即卸载。可在加速侠折叠内容的复选框随时关闭并还原正文。</small>
           <div data-sr="status" class="ft-sr-status" role="status"></div>
-          <div class="ft-sr-actions"><button type="button" class="menu_button" data-sr="retry" hidden>重新验证隔离</button></div>
+          <div class="ft-sr-actions"><button type="button" data-sr="retry" hidden>重新验证隔离</button></div>
           <small>未验证通过会明确提示，不能算性能优化已生效。代码示例及异常未闭合最终文本不剔除。</small>
         </section>
-        <section><strong class="standoutHeader">番外导出与收藏</strong><small data-sr="favorite-stats"></small><div class="ft-sr-actions"><button type="button" class="menu_button" data-sr="export-fav">导出收藏 (.txt)</button><button type="button" class="menu_button" data-sr="export-all">导出全部 (.txt)</button><button type="button" class="menu_button" data-sr="clear-fav">清空本对话收藏</button></div></section></div>`;
+        <section><strong class="ft-sr-card-title">番外导出与收藏</strong><small data-sr="favorite-stats"></small><div class="ft-sr-actions"><button type="button" data-sr="export-fav">导出收藏 (.txt)</button><button type="button" data-sr="export-all">导出全部 (.txt)</button><button type="button" data-sr="clear-fav">清空本对话收藏</button></div></section></div>`;
     doc.body.append(dialog);dialog.addEventListener("close",close);dialog.addEventListener("cancel",e=>{e.preventDefault();close();});
     $("close").onclick=close;$("read-tab").onclick=()=>showTab("read");$("settings-tab").onclick=()=>showTab("settings");
-    const toggle=()=>{closeFontMenu();directory=!directory;$("dir-pane").hidden=!directory;$("directory").setAttribute("aria-expanded",String(directory));paintDirectory();};
-    $("directory").onclick=toggle;$("position").onclick=toggle;$("dir-close").onclick=closeDirectory;
+    const toggle=()=>{closeFontMenu();if(directory){closeDirectory();return;}directory=true;$("dir-pane").hidden=false;$("dir-backdrop").hidden=false;$("directory").setAttribute("aria-expanded","true");$("position").setAttribute("aria-expanded","true");paintDirectory();};
+    $("directory").onclick=toggle;$("position").onclick=toggle;$("dir-close").onclick=closeDirectory;$("dir-backdrop").onclick=closeDirectory;$("directory").setAttribute("aria-controls","ft-sr-directory");
     $("favorite").onclick=()=>toggleFavorite(selected);
     $("all-stories").onclick=()=>{favoriteOnly=false;page=0;paintDirectory();};
     $("favorites-only").onclick=()=>{favoriteOnly=true;page=0;paintDirectory();};
@@ -778,7 +790,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     $("detect").onclick=()=>{const found=detectStoryTags(chat()||[],getPlan(true));$("suggest").replaceChildren();
       if(!found.length){setText($("suggest"),"近期未发现明确标签，请手动填写。");return;}
       $("suggest").append(el("span","候选（点击加入，再应用）："));
-      for(const tag of found){const b=el("button",tag,"menu_button");b.type="button";b.onclick=()=>{$("tags").value=[...new Set([...normalizeStoryTags($("tags").value).tags,tag])].join("\n");dirty=true;draftTags=$("tags").value;feedback="标签尚未保存";updateFeedback();};$("suggest").append(b);}
+      for(const tag of found){const b=el("button",tag);b.type="button";b.onclick=()=>{$("tags").value=[...new Set([...normalizeStoryTags($("tags").value).tags,tag])].join("\n");dirty=true;draftTags=$("tags").value;feedback="标签尚未保存";updateFeedback();};$("suggest").append(b);}
     };
     $("apply").onclick=e=>{e.preventDefault();e.stopPropagation();void applyTags();};
     $("tags").addEventListener("keydown",e=>e.stopPropagation());
