@@ -273,7 +273,7 @@ export function listenerIndexForScan(build) {
   return () => (index ??= build());
 }
 
-export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryState, setSideStoryEnabled, orbDockState, setOrbDockEnabled, openOrbDock, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryState, setSideStoryEnabled, orbDockState, setOrbDockEnabled, openOrbDock, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, themeEffects, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -297,7 +297,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.5";
+  const VERSION = "1.5.6";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -14632,7 +14632,10 @@ button.lt-btn.danger {
     const panel = DOC.getElementById(PANEL_ID);
     if (!paneVisible(panel, "boost")) return;
     const root = panel?.__tiRoot;
-    if (!root || !chatMediaGuard) return;
+    if (!root) return;
+    const themeChk = root.querySelector(".lt-theme-effects-chk");
+    if (themeChk && themeChk.checked !== Boolean(themeEffects?.enabled())) themeChk.checked = Boolean(themeEffects?.enabled());
+    if (!chatMediaGuard) return;
     const snap = chatMediaGuard.getUiSnapshot?.();
     if (!snap) return;
     const audioChk = root.querySelector(".lt-cmg-audio-chk");
@@ -16302,10 +16305,11 @@ button.lt-btn.danger {
     if (chatMediaGuard?.prefs?.blockCardAudio) enabledNames.push("禁角色卡音乐");
     if (chatMediaGuard?.prefs?.freezeCardAnimations) enabledNames.push("冻结消息无限动画与帧循环");
     if (chatMediaGuard?.prefs?.stabilizeCardLayout) enabledNames.push("阻止卡片无限撑高");
-    if (chatMediaGuard?.prefs?.reduceCardEffects) enabledNames.push("降级卡片毛玻璃与重阴影");
+    if (chatMediaGuard?.prefs?.reduceCardEffects) enabledNames.push("降级角色卡毛玻璃与重阴影");
+    if (themeEffects?.enabled()) enabledNames.push("降级 UI 主题高耗特效");
     const extra = renderBudget.summary();
     enabledNames.push(...extra.names);
-    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 4 : 0) + (sideStoryState ? 1 : 0);
+    const total = 10 + extra.total + (hasLib ? 2 : 0) + (hasFb ? 1 : 0) + (hasCmg ? 4 : 0) + (themeEffects ? 1 : 0) + (sideStoryState ? 1 : 0);
     return { onCount: enabledNames.length, total, enabledNames };
   }
 
@@ -16331,6 +16335,7 @@ button.lt-btn.danger {
       freezeCardAnimations: Boolean(chatMediaGuard?.prefs?.freezeCardAnimations),
       stabilizeCardLayout: Boolean(chatMediaGuard?.prefs?.stabilizeCardLayout),
       reduceCardEffects: Boolean(chatMediaGuard?.prefs?.reduceCardEffects),
+      reduceUiThemeEffects: Boolean(themeEffects?.enabled()),
       autoCleanDisabledExtensions: Boolean(extCleaner?.prefs?.autoCleanOnBoot),
       charPreflightAutoWarn: Boolean(charPreflight?.prefs?.autoWarnOnSwitch),
       records: state.records.length,
@@ -16964,10 +16969,18 @@ button.lt-btn.danger {
               <div class="lt-sub-status">受限说明：开启后会将同源内嵌卡片里的 100vh 高度折算为固定像素并对连续暴走增高的消息 iframe 自动限高滚动，彻底止住无限延伸重排；正常卡片内容可内部滚动查看，关闭后立即恢复原样式。</div>
               <label class="lt-switch-label" title="切聊稳定后按已挂载/可见卡片分批检查高耗特效，只降级确认的卡片节点及同源隔离内容，不覆盖 UI 主题">
                 <input type="checkbox" class="lt-cmg-effects-chk">
-                <span>🫥 降级卡片毛玻璃与重阴影（大幅省 GPU 退烧）</span>
+                <span>🫥 降级角色卡毛玻璃与重阴影</span>
               </label>
               <div class="lt-sub-status">受限说明：切聊稳定后分批降级已挂载或可见的正文卡片、同源 iframe 与已识别卡片浮层中的毛玻璃、重阴影及 blur/drop-shadow。保留轻阴影、边框和正常亮度；不覆盖 .mes、.mes_block、.mes_text、头像容器与 UI 主题，关闭即恢复。来源不明的浮层不处理。</div>
               <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频、动效、自适应高度与毛玻璃特效全部正常加载运行）</div>
+            </div>` : ""}
+
+            ${themeEffects ? `
+            <div class="lt-box lt-boost-box">
+              <div class="lt-row">
+                <label class="lt-switch-label"><input type="checkbox" class="lt-theme-effects-chk" ${themeEffects.enabled() ? "checked" : ""}><span>降级 UI 主题高耗特效</span></label>
+              </div>
+              <div class="lt-sub-status">默认关闭。开启后去除 UI 主题毛玻璃、CSS 动画与过渡（保留 .fa-spin / .fa-spinner），降级重盒阴影、重文字阴影与重滤镜，保留轻阴影和常规色彩滤镜。会改变 UI 主题视觉效果，关闭恢复；与角色卡降级独立，不逐楼扫描或写入样式。</div>
             </div>` : ""}
 
             <div class="lt-box lt-boost-box">
@@ -17168,7 +17181,7 @@ button.lt-btn.danger {
           <!-- ═══ 标签页 3：整理显示（与直接 DOM/切聊提速无关的收纳、清理与轻量显示项） ═══ -->
           <div class="lt-tab-pane" data-pane="tools">
             <div class="lt-info-tip">
-              整理脚本和旧残留、按需收纳常用悬浮球、优化显示；实际提速视使用场景而定。
+              整理脚本和旧残留、按需收纳常用悬浮球，减少多余可见特效的渲染负担；不等同于直接切聊提速。
             </div>
 
             <div class="lt-box lt-butler-box">
@@ -18014,6 +18027,13 @@ button.lt-btn.danger {
         );
       });
     }
+
+    root.querySelector(".lt-theme-effects-chk")?.addEventListener("change", (e) => {
+      themeEffects?.setEnabled(e.target.checked);
+      updateChatMediaGuardUi();
+      updateTabBadges();
+      updateMinPill();
+    });
 
     if (chatMediaGuard) {
       root.querySelector(".lt-cmg-audio-chk")?.addEventListener("change", (e) => {

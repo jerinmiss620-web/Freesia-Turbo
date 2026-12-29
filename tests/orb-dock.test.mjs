@@ -8,6 +8,9 @@ test("display organization card is explicitly off by default",()=>{
   assert.match(off,/lt-orbdock-open" type="button" disabled/);
   assert.match(off,/悬浮寮 · 悬浮球收纳/);
   assert.match(off,/按需将常用悬浮球收纳到贴边栏/);
+  assert.match(off,/display:none/);
+  assert.match(off,/GPU 合成负担/);
+  assert.match(off,/不强停后台定时器/);
   assert.doesNotMatch(off,/闲置悬浮球/);
   assert.doesNotMatch(off,/lt-orbdock-chk" checked/);
   assert.match(on,/lt-orbdock-chk" checked/);
