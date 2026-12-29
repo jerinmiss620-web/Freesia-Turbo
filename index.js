@@ -789,7 +789,7 @@ async function main() {
     suite?.refreshNativeCssControl();
     syncSettingsDrawer();
   } });
-  themeEffects = createThemeEffects({ win: window, settingsStore, onChange: syncSettingsDrawer });
+  themeEffects = createThemeEffects({ win: window, settingsStore, nativeCssRelief, onChange: syncSettingsDrawer });
   chatMediaGuard = createChatMediaGuard({ win: window, context: getSTContext, settingsStore });
   fakeStream = createFakeStreamDisplay({ getContext: getSTContext, settingsStore, onStatusChange: snapshot => {
     if (snapshot.enabled && (snapshot.active || snapshot.lastResult)) {

@@ -91,7 +91,7 @@ function resolveWholeVariable(raw, read, depth = 0) {
   return next && next !== raw ? resolveWholeVariable(next, read, depth + 1) : raw;
 }
 
-export function createThemeEffects({ win = window, settingsStore, onChange = () => {} } = {}) {
+export function createThemeEffects({ win = window, settingsStore, nativeCssRelief, onChange = () => {} } = {}) {
   const doc = win.document;
   let enabled = false, touched = false, destroyed = false, observer = null, motionStyle = null;
   const sources = new Map();
@@ -194,11 +194,12 @@ export function createThemeEffects({ win = window, settingsStore, onChange = () 
   }
   function start() {
     if (!doc.head || motionStyle) return;
+    nativeCssRelief?.setThemeReduced(true);
     motionStyle = doc.createElement("style");
     motionStyle.id = "ft-ui-theme-effects";
     // A guaranteed-invalid custom property on spinners activates the original
     // declaration fallback, preserving their animation and transition values.
-    motionStyle.textContent = `:root{${MOTION_VAR}:none!important;--ft-ui-theme-blur-off:none!important}.fa-spin,.fa-spinner{${MOTION_VAR}:initial!important}`;
+    motionStyle.textContent = `:root{${MOTION_VAR}:none!important}.fa-spin,.fa-spinner{${MOTION_VAR}:initial!important}`;
     doc.head.appendChild(motionStyle);
     for (const node of doc.head.children) add(node);
     for (const id of THEME_STYLE_IDS) add(doc.getElementById?.(id));
@@ -220,6 +221,7 @@ export function createThemeEffects({ win = window, settingsStore, onChange = () 
     observer?.disconnect(); observer = null;
     for (const [node, record] of sources) remove(node, record);
     motionStyle?.remove(); motionStyle = null;
+    nativeCssRelief?.setThemeReduced(false);
   }
   function setEnabled(value) {
     if (destroyed) return false;

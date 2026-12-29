@@ -1,10 +1,105 @@
-// Static cascade only. ST appends #custom-style to <head> and updates its text in place.
-// The optional theme reducer can suppress 1x blur and motion without changing this setting.
 const KEY = "nativeCssRelief";
-const BLUR = `
-    backdrop-filter: var(--ft-ui-theme-blur-off, blur(var(--SmartThemeBlurStrength)));
-    -webkit-backdrop-filter: var(--ft-ui-theme-blur-off, blur(var(--SmartThemeBlurStrength)));
-`;
+
+// Only change verified native declarations in place. A new selector would introduce
+// blur on hosts without the rule or override a later, less specific opt-out.
+const BLUR_TARGETS = new Set([
+  "#character_popup", "#send_form", "#right-nav-panel", "#left-nav-panel",
+  "#floatingPrompt", "#cfgConfig", "#logprobsViewer", "#movingDivs>div",
+  "#world_popup", ".drawer-content",
+]);
+const DOUBLE_BLUR = /^blur\(\s*calc\(\s*(?:var\(\s*--SmartThemeBlurStrength\s*\)\s*\*\s*2|2\s*\*\s*var\(\s*--SmartThemeBlurStrength\s*\))\s*\)\s*\)$/;
+const SINGLE_BLUR = "blur(var(--SmartThemeBlurStrength))";
+
+function isNativeSheet(link, doc) {
+  if (link.tagName !== "LINK" || !link.relList?.contains("stylesheet")) return false;
+  try {
+    const url = new URL(link.href, doc.baseURI);
+    return ["style.css", "css/mobile-styles.css"].some(path => {
+      const expected = new URL(path, doc.baseURI);
+      return url.origin === expected.origin && url.pathname === expected.pathname;
+    });
+  } catch { return false; }
+}
+
+function collectBlurRules(rules, targets) {
+  for (const rule of rules) {
+    const selector = rule.selectorText;
+    if (!selector) {
+      if (rule.cssRules) collectBlurRules(rule.cssRules, targets);
+      continue;
+    }
+    if (!BLUR_TARGETS.has(selector)) {
+      if (!selector.includes(",") && !selector.includes(">")) continue;
+      if (!selector.split(",").every(s => BLUR_TARGETS.has(s.trim().replace(/\s*>\s*/g, ">")))) continue;
+    }
+    const style = rule.style;
+    for (const prop of ["backdrop-filter", "-webkit-backdrop-filter"]) {
+      const original = style.getPropertyValue(prop);
+      if (DOUBLE_BLUR.test(original)) {
+        targets.push({style, prop, original, applied: original, priority: style.getPropertyPriority(prop)});
+      }
+    }
+  }
+}
+
+// One owner for the overlapping 2x declarations. The theme reducer requests
+// "none" first, so it never snapshots 1x as the original value on shutdown.
+function createNativeBlur(doc) {
+  const sheets = new Map();
+  let mode = null;
+
+  function apply(targets, value) {
+    for (const entry of targets) {
+      const {style, prop, priority, original, applied} = entry;
+      try {
+        // A third party may have edited the declaration since our last write.
+        if (style.getPropertyValue(prop) !== applied || style.getPropertyPriority(prop) !== priority) continue;
+        if (applied !== (value ?? original)) {
+          style.setProperty(prop, value ?? original, priority);
+          entry.applied = style.getPropertyValue(prop);
+        }
+      } catch { /* Detached or read-only sheet. */ }
+    }
+  }
+
+  function load(link) {
+    const record = sheets.get(link);
+    if (!record || !mode || !isNativeSheet(link, doc)) return;
+    try {
+      const sheet = link.sheet;
+      if (!sheet || sheet === record.sheet) return;
+      const targets = [];
+      collectBlurRules(sheet.cssRules, targets);
+      record.sheet = sheet;
+      record.targets = targets;
+      apply(targets, mode);
+    } catch { /* Inaccessible CSSOM: leave the original cascade alone. */ }
+  }
+
+  return function syncBlur(value) {
+    mode = value;
+    for (const [link, record] of sheets) {
+      if (!mode || link.parentNode !== doc.head || !isNativeSheet(link, doc)) {
+        if (record.load) link.removeEventListener("load", record.load);
+        apply(record.targets, null);
+        sheets.delete(link);
+      } else {
+        apply(record.targets, mode);
+      }
+    }
+    if (!mode) return;
+    for (const link of doc.head?.children || []) {
+      if (!isNativeSheet(link, doc)) continue;
+      if (!sheets.has(link)) {
+        const record = { sheet: null, targets: [], load: link.sheet ? null : () => load(link) };
+        sheets.set(link, record);
+        if (record.load) link.addEventListener("load", record.load, { once: true });
+      }
+      load(link);
+    }
+  };
+}
+
 const CSS = `
 /* 1. Remove extra overlay and menu blur. */
 .bg_example .jg-menu,
@@ -33,28 +128,6 @@ body .ui-widget-content,
         backdrop-filter: none;
         -webkit-backdrop-filter: none;
     }
-}
-
-/* 2. Use the live theme strength once instead of doubling it. */
-#character_popup { ${BLUR} }
-
-@media screen and (max-width: 1000px) {
-    #character_popup,
-    #send_form,
-    #right-nav-panel,
-    #left-nav-panel,
-    #floatingPrompt,
-    #cfgConfig,
-    #logprobsViewer,
-    #movingDivs > div { ${BLUR} }
-}
-
-@supports (-webkit-touch-callout: none) {
-    #character_popup,
-    #world_popup,
-    #left-nav-panel,
-    #right-nav-panel,
-    .drawer-content { ${BLUR} }
 }
 
 /* 3. Keep ordinary selector specificity so hover and disabled states still win. */
@@ -121,9 +194,16 @@ input[type="range"],
 
 export function createNativeCssRelief({ win = window, settingsStore, onChange = () => {} } = {}) {
   const doc = win.document;
+  const syncBlur = createNativeBlur(doc);
+  let themeReduced = false;
   let style = null, enabled = false, touched = false, destroyed = false;
 
+  function updateBlur() {
+    syncBlur(themeReduced ? "none" : enabled ? SINGLE_BLUR : null);
+  }
+
   function sync() {
+    updateBlur();
     if (!enabled) {
       style?.remove();
       style = null;
@@ -163,9 +243,15 @@ export function createNativeCssRelief({ win = window, settingsStore, onChange = 
 
   return {
     boot, setEnabled, enabled: () => enabled,
-    description: "默认开启，常驻生效。去掉部分遮罩毛玻璃和按钮投影，把双倍模糊降回主题设定的强度，减少滚动和列表重绘。保留主题动画，可单独关闭。",
+    setThemeReduced(value) {
+      if (destroyed) return;
+      themeReduced = value;
+      updateBlur();
+    },
+    description: "默认开启，常驻生效。清理部分遮罩模糊和按钮投影，减少滚动和列表重绘。仅将酒馆原生双倍模糊降回主题强度，不会给无模糊的面板添加毛玻璃。可单独关闭。",
     destroy() {
       destroyed = true;
+      themeReduced = false;
       enabled = false;
       sync();
     },
