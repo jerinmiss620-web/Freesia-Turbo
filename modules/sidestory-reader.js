@@ -304,7 +304,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
   let mode=pref.get("sidestoryReadMode","rich"),fontScale=readingScale(pref.get("sidestoryReadingScale",1)),entryMode=pref.get("sidestoryEntryMode",pref.get("sidestoryFloorEntry",true)?"floor":"fab")==="fab"?"fab":"floor",directory=false,openTab="read",dirty=false,applying=false;
   let feedback="",feedbackError=false,scanSummary="",newestFirst=true,activeChatKey=null,draftTags=null;
   let capturePlan=null,planDirty=true,engineReady=false,enginePending=null,deferredAuto=false;
-  let source=null,eventCleanups=[],observer=null,chatHost=null,floorTimer=null,floorButton=null,fab=null,latestCache=null,generating=false,runtimeEnabled=false;
+  let source=null,eventCleanups=[],observer=null,chatHost=null,floorRow=null,floorBlock=null,floorTarget=null,floorTimer=null,floorButton=null,fab=null,latestCache=null,generating=false,runtimeEnabled=false;
   let favoriteOnly=false,favorites=new Set(),favoriteChat=null,favoriteKeys=new WeakMap(),favoriteCount=0,seenLatest=null,latestNotice=null;
   const enabled=()=>isolation.snapshot().requested===true;
   const favoriteStore=()=>{try{const data=JSON.parse(win.localStorage?.getItem(FAVORITES_KEY)||"null");if(data?.byChat&&typeof data.byChat==="object"&&!Array.isArray(data.byChat))return data.byChat;}catch{}return {};};
@@ -589,6 +589,14 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
   }
   function latestActor(c){for(let i=(c?.length||0)-1;i>=0;i--)if(isStoryMessage(c[i]))return i;return -1;}
   function removeFloor(){floorButton?.remove();floorButton=null;}
+  function observeFloorMount(row=null,block=null,target=null){
+    if(!observer||!chatHost||(floorRow===row&&floorBlock===block&&floorTarget===target))return;
+    floorRow=row;floorBlock=block;floorTarget=target;
+    observer.disconnect();
+    // Only direct child mutations on the existing chat root and latest floor.
+    // No whole-chat subtree observer, no polling, and no extra observer instance.
+    for(const node of new Set([chatHost,row,block,target]))if(node)observer.observe(node,{childList:true});
+  }
   function removeFab(){fab?.remove();fab=null;}
   function placeFab(){
     if(!fab)return;
@@ -628,14 +636,36 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
       return;
     }
     removeFab();
-    if(!host||i<0){removeFloor();return;}
-    const row=host.querySelector('.mes[mesid="'+i+'"]'),target=row?.querySelector(".mes_block")||row;
+    if(!host||i<0){observeFloorMount();removeFloor();return;}
+    const row=host.querySelector('.mes[mesid="'+i+'"]');
+    const block=row?.querySelector(".mes_block")||row;
+    // The entry belongs to the rendered message body, never to the swipe/control row.
+    const target=block?.querySelector(":scope > .mes_text")||block?.querySelector(".mes_text")||null;
+    observeFloorMount(row,block,target);
     if(!target){removeFloor();return;}
-    if(!floorButton){floorButton=el("button",undefined,"ft-sr-floor-entry");floorButton.id="ft-sidestory-floor-entry";floorButton.type="button";floorButton.innerHTML=icon("book-open")+'<span></span><small></small>'+icon("chevron-right");floorButton.onclick=e=>{e.preventDefault();e.stopPropagation();openLatest();};}
-    if(floorButton.parentElement!==target)target.append(floorButton);
-    setText(floorButton.querySelector("span"),gen?"番外阅读 · 生成中":count?"本轮番外":"番外阅读器");
-    setText(floorButton.querySelector("small"),gen?"完成后自动收录":count?count+" 篇"+(unread?" · 待读":""):"往期");
-    if(floorButton.dataset.ready!==String(count>0))floorButton.dataset.ready=String(count>0);if(floorButton.dataset.unread!==String(unread))floorButton.dataset.unread=String(unread);
+    if(!floorButton){
+      floorButton=el("button",undefined,"ft-sr-floor-entry");floorButton.id="ft-sidestory-floor-entry";floorButton.type="button";
+      floorButton.innerHTML='<span class="ft-sr-entry-left"><span class="ft-sr-entry-mark" aria-hidden="true">'+uiIcon("book-open")+'</span><span class="ft-sr-entry-title"></span></span><span class="ft-sr-entry-right"><span class="ft-sr-entry-badge" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5L10 17.5L19 7.5"/></svg><span>待读</span></span><small class="ft-sr-entry-count"></small><span class="ft-sr-entry-arrow">'+uiIcon("chevron-right")+'</span></span>';
+      floorButton.onclick=e=>{e.preventDefault();e.stopPropagation();openLatest();};
+    }
+    if(floorButton.parentElement!==target||target.lastChild!==floorButton){
+      // A host may clone the old rendered body. Discard its inert copy before moving our live entry.
+      const stale=target.querySelector(":scope > #ft-sidestory-floor-entry");
+      if(stale&&stale!==floorButton)stale.remove();
+      target.append(floorButton);
+    }
+    setText(floorButton.querySelector(".ft-sr-entry-title"),gen?"番外准备中…":count?"本轮番外":"往期番外");
+    const countEl=floorButton.querySelector(".ft-sr-entry-count");
+    setText(countEl,gen?"完成后自动收录":count?count+" 篇":"");
+    if(countEl.hidden!==(!gen&&!count))countEl.hidden=!gen&&!count;
+    const badge=floorButton.querySelector(".ft-sr-entry-badge"),state=gen?"generating":count?(unread?"ready":"idle"):"archive";
+    if(badge.hidden!==!unread)badge.hidden=!unread;
+    if(floorButton.dataset.state!==state)floorButton.dataset.state=state;
+    if(floorButton.dataset.ready!==String(count>0))floorButton.dataset.ready=String(count>0);
+    if(floorButton.dataset.unread!==String(unread))floorButton.dataset.unread=String(unread);
+    const label=gen?"番外生成中，点击浏览往期":count?"打开本轮番外 · "+count+" 篇"+(unread?" · 待读":""):"打开往期番外";
+    if(floorButton.getAttribute("aria-label")!==label)floorButton.setAttribute("aria-label",label);
+    if(floorButton.title!==label)floorButton.title=label;
   }
   function queueFloor(){
     if(disposed||!enabled()||floorTimer!==null)return;
@@ -644,10 +674,17 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
   function observeChat(){
     const host=doc.getElementById("chat");
     if(host===chatHost)return;
-    observer?.disconnect();observer=null;chatHost=host;
+    observer?.disconnect();observer=null;chatHost=host;floorRow=floorBlock=floorTarget=null;
     if(host&&win.MutationObserver&&enabled()&&entryMode==="floor"){
       observer=new win.MutationObserver(records=>{
-        if(records.some(r=>[...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&n.classList?.contains("mes"))))queueFloor();
+        if(records.some(r=>{
+          if(r.target===chatHost)return [...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&n.classList?.contains("mes"));
+          // Host generation already has a completion event; avoid re-inserting on every token.
+          if(generating)return false;
+          if(r.target===floorTarget)return !!floorButton&&(floorButton.parentElement!==floorTarget||floorTarget.lastChild!==floorButton);
+          if(r.target===floorRow||r.target===floorBlock)return !floorTarget||!floorRow?.contains(floorTarget);
+          return false;
+        }))queueFloor();
       });
       observer.observe(host,{childList:true});
     }
@@ -659,7 +696,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     if(on){bindEvents();observeChat();queueFloor();win.addEventListener("resize",placeFab);}
     else{
       close();deferredAuto=false;generating=false;seenLatest=null;latestNotice=null;
-      for(const off of eventCleanups.splice(0))off();source=null;observer?.disconnect();observer=null;chatHost=null;
+      for(const off of eventCleanups.splice(0))off();source=null;observer?.disconnect();observer=null;chatHost=null;floorRow=floorBlock=floorTarget=null;
       if(floorTimer!==null){win.clearTimeout(floorTimer);floorTimer=null;}
       win.removeEventListener("resize",placeFab);removeFloor();removeFab();latestCache=null;index=null;
     }
@@ -785,7 +822,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,onCon
     $("quick-size").onchange=e=>{setReadingScale(e.target.value);closeFontMenu();};
     $("font").onclick=()=>{const open=$("font-menu").hidden;$("font-menu").hidden=!open;$("font").setAttribute("aria-expanded",String(open));if(open)$("quick-size").focus();};
     dialog.addEventListener("pointerdown",e=>{if(!e.target.closest('[data-sr="font"],[data-sr="font-menu"]'))closeFontMenu();});
-    $("entry-mode").value=entryMode;$("entry-mode").onchange=e=>{entryMode=e.target.value==="fab"?"fab":"floor";pref.set("sidestoryEntryMode",entryMode);observer?.disconnect();observer=null;chatHost=null;observeChat();updateFloor();};
+    $("entry-mode").value=entryMode;$("entry-mode").onchange=e=>{entryMode=e.target.value==="fab"?"fab":"floor";pref.set("sidestoryEntryMode",entryMode);observer?.disconnect();observer=null;chatHost=null;floorRow=floorBlock=floorTarget=null;observeChat();updateFloor();};
     $("tags").oninput=()=>{dirty=true;draftTags=$("tags").value;feedback="标签尚未保存";feedbackError=false;updateFeedback();};
     $("detect").onclick=()=>{const found=detectStoryTags(chat()||[],getPlan(true));$("suggest").replaceChildren();
       if(!found.length){setText($("suggest"),"近期未发现明确标签，请手动填写。");return;}

@@ -509,11 +509,44 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
 #ft-sidestory-entry .ft-drawer-row{gap:6px;flex-wrap:wrap}
 #ft-sidestory-entry .ft-sr-drawer-status,#ft-sidestory-entry .ft-drawer-status,#ft-sidestory-entry button{font-size:max(12px,1em);line-height:1.45}
 #ft-sidestory-entry button{min-height:clamp(32px,2.2em,36px);border-radius:10px}
-#chat .ft-sr-floor-entry{display:flex;align-items:center;gap:7px;width:100%;box-sizing:border-box;padding:6px 10px;margin:5px 0 0;min-height:clamp(32px,2.2em,36px);flex:0 0 auto;text-align:start;font:inherit;font-size:max(12px,var(--mainFontSize,1em));line-height:1.4;color:inherit;background:transparent;border:1px solid var(--SmartThemeBorderColor);border-radius:12px;box-shadow:none;cursor:pointer}
-#chat .ft-sr-floor-entry span{flex:1;min-width:0;font-size:inherit}
-#chat .ft-sr-floor-entry small{opacity:.9;white-space:nowrap;font-size:max(12px,.92em)}
-#chat .ft-sr-floor-entry[data-ready="true"]{border-color:var(--SmartThemeQuoteColor)}
-
+/* 正文入口：随机乐 v1.5.5 的轻描边、主题浅色底、状态徽标与无阴影样式。 */
+#chat .mes_text > #ft-sidestory-floor-entry{
+  --ft-sr-entry-fg:var(--SmartThemeBodyColor,inherit);
+  --ft-sr-entry-muted:var(--SmartThemeEmColor,var(--SmartThemeBodyColor,inherit));
+  --ft-sr-entry-line:var(--SmartThemeBorderColor,rgba(128,128,128,.28));
+  --ft-sr-entry-accent:var(--SmartThemeQuoteColor,var(--SmartThemeBodyColor,currentColor));
+  appearance:none;-webkit-appearance:none;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  width:100%;max-width:100%;min-width:0;min-height:36px;box-sizing:border-box;padding:7px 11px;margin:10px 0 2px;
+  flex:0 0 auto;align-self:stretch;clear:both;text-align:start;font:inherit;font-family:var(--mainFontFamily,system-ui,"Microsoft YaHei",sans-serif);
+  font-size:max(12.5px,.88em);line-height:1.4;color:var(--ft-sr-entry-fg);
+  background:color-mix(in srgb,var(--ft-sr-entry-accent) 7%,transparent);
+  border:1px solid color-mix(in srgb,var(--ft-sr-entry-line) 42%,transparent);border-radius:10px;
+  box-shadow:none;text-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;filter:none;cursor:pointer;user-select:none;-webkit-user-select:none;
+}
+#chat .mes_text > #ft-sidestory-floor-entry[data-state="ready"]{
+  border-color:color-mix(in srgb,var(--ft-sr-entry-accent) 48%,var(--ft-sr-entry-line));
+  background:color-mix(in srgb,var(--ft-sr-entry-accent) 11%,transparent);
+}
+#chat .mes_text > #ft-sidestory-floor-entry:is([data-state="archive"],[data-state="generating"]){
+  background:transparent;border-color:color-mix(in srgb,var(--ft-sr-entry-line) 32%,transparent);
+}
+#chat .mes_text > #ft-sidestory-floor-entry[data-state="generating"]{opacity:.76}
+#chat .mes_text > #ft-sidestory-floor-entry:hover{background:color-mix(in srgb,var(--ft-sr-entry-accent) 13%,transparent);border-color:color-mix(in srgb,var(--ft-sr-entry-accent) 44%,var(--ft-sr-entry-line));box-shadow:none}
+#chat .mes_text > #ft-sidestory-floor-entry:active{opacity:.84}
+#chat .mes_text > #ft-sidestory-floor-entry:focus-visible{outline:1.5px solid color-mix(in srgb,var(--ft-sr-entry-accent) 72%,transparent);outline-offset:1px}
+#chat .mes_text > #ft-sidestory-floor-entry *{box-sizing:border-box}
+#chat .mes_text > #ft-sidestory-floor-entry [hidden]{display:none!important}
+#chat #ft-sidestory-floor-entry .ft-sr-entry-left{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
+#chat #ft-sidestory-floor-entry .ft-sr-entry-mark{width:15px;height:15px;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;color:var(--ft-sr-entry-accent)}
+#chat #ft-sidestory-floor-entry .ft-sr-entry-mark svg{width:15px;height:15px;display:block}
+#chat #ft-sidestory-floor-entry .ft-sr-entry-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:inherit;font-weight:560;letter-spacing:.01em;color:inherit}
+#chat #ft-sidestory-floor-entry:is([data-state="archive"],[data-state="generating"]) .ft-sr-entry-title{font-weight:500;color:var(--ft-sr-entry-muted)}
+#chat #ft-sidestory-floor-entry .ft-sr-entry-right{display:inline-flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;max-width:62%;color:var(--ft-sr-entry-muted);font-size:12px}
+#chat #ft-sidestory-floor-entry .ft-sr-entry-badge{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;flex:0 0 auto;border-radius:99px;border:1px solid color-mix(in srgb,var(--ft-sr-entry-accent) 36%,transparent);background:color-mix(in srgb,var(--ft-sr-entry-accent) 14%,transparent);color:var(--ft-sr-entry-fg);font-size:12px;font-weight:600;line-height:1.5;white-space:nowrap}
+#chat #ft-sidestory-floor-entry .ft-sr-entry-badge svg{width:9px;height:9px;flex:none;display:block;color:var(--ft-sr-entry-accent)}
+#chat #ft-sidestory-floor-entry .ft-sr-entry-count{font:inherit;font-size:12px;color:inherit;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.88}
+#chat #ft-sidestory-floor-entry .ft-sr-entry-arrow{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:10px;height:10px;opacity:.66}
+#chat #ft-sidestory-floor-entry .ft-sr-entry-arrow svg{width:8px;height:10px;display:block}
 
 #ft-sidestory-entry{min-width:0}
 #ft-sidestory-entry [hidden]{display:none!important}
@@ -538,6 +571,6 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
 @media(prefers-reduced-motion:reduce){#ft-sidestory-fab{transition:none}}
 #ft-sidestory-fab span{position:absolute;top:-4px;right:-4px;padding:1px 5px;min-width:20px;box-sizing:border-box;border:1px solid var(--SmartThemeBorderColor,currentColor);border-radius:10px;background:Canvas;color:CanvasText;text-align:center;line-height:18px;font-size:12px}
 #ft-sidestory-fab span[hidden]{display:none!important}
-#ft-sidestory-fab[data-unread="true"] span,#chat .ft-sr-floor-entry[data-unread="true"]{border-color:var(--SmartThemeQuoteColor,currentColor)}
+#ft-sidestory-fab[data-unread="true"] span{border-color:var(--SmartThemeQuoteColor,currentColor)}
 #ft-sidestory-fab[data-unread="true"]::after{content:"";position:absolute;bottom:3px;left:3px;width:8px;height:8px;border-radius:50%;background:var(--SmartThemeQuoteColor,currentColor)}
 

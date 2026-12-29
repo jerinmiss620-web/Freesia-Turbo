@@ -297,7 +297,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.4";
+  const VERSION = "1.5.5";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -17168,7 +17168,7 @@ button.lt-btn.danger {
           <!-- ═══ 标签页 3：整理显示（与直接 DOM/切聊提速无关的收纳、清理与轻量显示项） ═══ -->
           <div class="lt-tab-pane" data-pane="tools">
             <div class="lt-info-tip">
-              整理脚本和旧残留，按个人习惯收纳闲置悬浮球与轻量显示；实际提速视使用场景而定。
+              整理脚本和旧残留、按需收纳常用悬浮球、优化显示；实际提速视使用场景而定。
             </div>
 
             <div class="lt-box lt-butler-box">

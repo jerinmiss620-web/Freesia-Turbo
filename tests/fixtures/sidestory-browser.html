@@ -65,8 +65,19 @@ try{
   assert(cardToggle.checked&&!cardToggle.disabled&&!cardSettings.disabled&&cardBadge.textContent==="已开启","card did not reflect verified optimization");
   cardSettings.click();assert(document.querySelector('[data-sr="settings-pane"]')&&!document.querySelector('[data-sr="settings-pane"]').hidden,"card settings inaccessible");reader.close();
   assert(document.querySelector("#ft-sidestory-floor-entry small")?.textContent.startsWith("3 篇"),"latest floor entry missing");
-  const floorStyle=getComputedStyle(document.querySelector("#ft-sidestory-floor-entry"));
-  assert(parseFloat(floorStyle.minHeight)>=32&&floorStyle.borderRadius==="12px"&&parseFloat(floorStyle.fontSize)>=12,"floor entry comfort bounds failed");
+  const floorEntry=document.querySelector("#ft-sidestory-floor-entry"),floorStyle=getComputedStyle(floorEntry),latestText=document.querySelector('#chat .mes[mesid="1799"] .mes_text');
+  assert(floorEntry.parentElement===latestText&&latestText.lastElementChild===floorEntry,"floor entry must be INSIDE mes_text, never beside swipe controls");
+  assert(parseFloat(floorStyle.minHeight)>=36&&floorStyle.borderRadius==="10px"&&parseFloat(floorStyle.fontSize)>=12,"Random Fun entry comfort bounds failed");
+  assert(floorStyle.boxShadow==="none"&&floorStyle.backdropFilter==="none"&&floorStyle.backgroundColor!=="rgba(0, 0, 0, 0)"&&floorEntry.querySelector(".ft-sr-entry-mark svg")&&!floorEntry.querySelector(".ft-sr-entry-badge").hidden,"Random Fun ready entry style missing");
+  const entryBounds=floorEntry.getBoundingClientRect(),contentBounds=latestText.getBoundingClientRect();
+  assert(entryBounds.left>=contentBounds.left-1&&entryBounds.right<=contentBounds.right+1,"entry extends out of the message text");
+  floorEntry.remove();
+  for(let i=0;i<30&&floorEntry.parentElement!==latestText;i++)await wait();
+  assert(floorEntry.parentElement===latestText,"host text-only repaint lost entry without a chat event");
+  const appended=document.createElement("span");appended.textContent="正文追加";latestText.append(appended);
+  for(let i=0;i<30&&latestText.lastChild!==floorEntry;i++)await wait();
+  assert(latestText.lastChild===floorEntry,"entry did not return to the last position after native body updated");
+  appended.remove();
   assert(parseFloat(getComputedStyle(document.querySelector("#ft-sidestory-floor-entry small")).fontSize)>=12,"floor entry small text below 12px");
   document.querySelector("#ft-sidestory-floor-entry").click();
   const text=document.querySelector("#chat .mes_text"), before=getComputedStyle(text).backdropFilter;
@@ -248,6 +259,15 @@ try{
   for(let i=0;i<30;i++){if(row.querySelector("#ft-sidestory-floor-entry small")?.textContent.startsWith("1 篇"))break;await wait();}
   assert(row.querySelector("#ft-sidestory-floor-entry small")?.textContent.startsWith("1 篇"),"new generation floor entry not moved");
   assert(document.querySelectorAll("#ft-sidestory-floor-entry").length===1,"duplicate floor buttons");
+  const newBlock=row.querySelector(".mes_block"),newText=row.querySelector(".mes_text");
+  assert(row.querySelector("#ft-sidestory-floor-entry").parentElement===newText,"new generation entry mounted beside mes_text");
+  // A virtualized row may keep its controls while the body is temporarily absent.
+  newText.remove();
+  for(let i=0;i<8;i++)await wait();
+  assert(!row.querySelector("#ft-sidestory-floor-entry")&&!newBlock.querySelector("#ft-sidestory-floor-entry"),"missing message body must not fall back to mes_block");
+  const restoredText=document.createElement("div");restoredText.className="mes_text";restoredText.textContent="重新渲染的正文";newBlock.append(restoredText);
+  for(let i=0;i<30&&!restoredText.querySelector("#ft-sidestory-floor-entry");i++)await wait();
+  assert(restoredText.querySelector("#ft-sidestory-floor-entry")?.parentElement===restoredText&&document.querySelectorAll("#ft-sidestory-floor-entry").length===1,"restored message body did not get exactly one entry");
   row.querySelector("#ft-sidestory-floor-entry").click();
   for(let i=0;i<240;i++){if(document.querySelector('[data-sr="progress"]')?.textContent==="4 篇")break;await wait();}
   assert(document.querySelector('[data-sr="meta"]').textContent.includes("#1800"),"new generation not opened at latest");

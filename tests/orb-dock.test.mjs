@@ -6,6 +6,9 @@ import {createOrbDock,orbDockCardMarkup} from "../modules/orb-dock.js";
 test("display organization card is explicitly off by default",()=>{
   const off=orbDockCardMarkup(),on=orbDockCardMarkup({enabled:true});
   assert.match(off,/lt-orbdock-open" type="button" disabled/);
+  assert.match(off,/悬浮寮 · 悬浮球收纳/);
+  assert.match(off,/按需将常用悬浮球收纳到贴边栏/);
+  assert.doesNotMatch(off,/闲置悬浮球/);
   assert.doesNotMatch(off,/lt-orbdock-chk" checked/);
   assert.match(on,/lt-orbdock-chk" checked/);
   assert.doesNotMatch(on,/lt-orbdock-open" type="button" disabled/);
