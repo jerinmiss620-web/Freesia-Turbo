@@ -25,19 +25,24 @@ export function mountSelectionBars({win, handle, panel, config, viewport, closeP
       filter:none!important;-webkit-filter:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
     }
     #st-flat-dock-root .fd-handle[data-ft-pending] {
-      width:36px; padding-bottom:0; gap:5px; min-height:98px;
+      padding-bottom:0; min-height:98px;
     }
     #st-flat-dock-root .fd-handle .fd-selection-toggle {
       all:unset; box-sizing:border-box; display:flex; flex:none; justify-content:center;
       align-items:center; width:100%; height:46px; cursor:pointer; touch-action:none;
-      color:var(--fd-text); font-family:inherit;line-height:1.1; font-size:13px; font-weight:600;
-      border-top:1px solid var(--fd-border); user-select:none; -webkit-user-select:none;
+      border:0!important; padding:0!important; margin:0!important; min-width:0!important;
+      color:var(--fd-text); user-select:none; -webkit-user-select:none;
     }
-    #st-flat-dock-root .fd-handle .fd-selection-toggle[aria-expanded="true"] {color:var(--fd-accent)}
-    #st-flat-dock-root .fd-handle .fd-selection-toggle:focus-visible {outline:1px solid var(--fd-accent)}
-    #st-flat-dock-root .fd-handle[data-ft-pending] ~ .fd-panel {max-width:min(324px,calc(100vw - 56px))}
-    #st-flat-dock-root .fd-handle[data-ft-pending][data-side="right"] ~ .fd-panel {right:42px!important}
-    #st-flat-dock-root .fd-handle[data-ft-pending][data-side="left"] ~ .fd-panel {left:42px!important}
+    #st-flat-dock-root .fd-selection-toggle svg {
+      display:block; width:18px; height:18px; pointer-events:none;
+    }
+    #st-flat-dock-root .fd-selection-toggle[aria-expanded="true"] svg {color:var(--fd-accent)}
+    #st-flat-dock-root .fd-selection-toggle:focus-visible svg {outline:1px solid var(--fd-accent)}
+    #st-flat-dock-root .fd-handle[data-ft-pending] ~ .fd-panel {
+      max-width:min(324px,calc(100vw - var(--fd-handle-width) - 20px));
+    }
+    #st-flat-dock-root .fd-handle[data-ft-pending][data-side="right"] ~ .fd-panel {right:calc(var(--fd-handle-width) + 6px)!important}
+    #st-flat-dock-root .fd-handle[data-ft-pending][data-side="left"] ~ .fd-panel {left:calc(var(--fd-handle-width) + 6px)!important}
     #st-flat-dock-root .fd-panel[data-ft-reserved] {
       top:var(--ft-panel-y)!important;max-height:var(--ft-panel-h)!important;
     }
@@ -68,7 +73,11 @@ export function mountSelectionBars({win, handle, panel, config, viewport, closeP
   const trigger = doc.createElement('button');
   trigger.type = 'button';
   trigger.className = 'fd-selection-toggle';
-  trigger.textContent = '选字';
+  trigger.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <path d="M3.5 4v14M20.5 6v14M7.5 9V7.5h9V9M12 7.5v9m-2.5 0h5"
+          fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <g fill="currentColor"><circle cx="3.5" cy="4" r="2.2"/><circle cx="20.5" cy="20" r="2.2"/></g>
+  </svg>`;
   trigger.title = '展开或收起选字工具';
   trigger.setAttribute('aria-label','选字工具');
   trigger.addEventListener('click',e => {

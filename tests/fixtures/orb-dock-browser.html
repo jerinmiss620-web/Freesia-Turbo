@@ -186,13 +186,21 @@ try{
     for(const type of ['pointerdown','pointerup'])el.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerId:8,pointerType:'touch',button:0}));
     await wait(90);
   };
+  const checkGrip=()=>{
+    assert(box(h).width===26&&box(h).right===innerWidth,'selection widened or displaced the grip');
+    assert(box(lower).height===46&&box(lower).width<=26&&getComputedStyle(lower).borderTopWidth==='0px','hit area or divider regression');
+    assert(!lower.textContent.trim()&&lower.querySelector('svg[aria-hidden="true"]')&&lower.getAttribute('aria-label')==='选字工具','missing icon or accessible name');
+  };
+  checkGrip();
   const renders=dock.performance().panelRenders;
   await tap(lower);
+  checkGrip();
   assert(!dock.snapshot().open&&lower.getAttribute('aria-expanded')==='true'&&dock.performance().panelRenders===renders,'lower opened the orb launcher');
   assert(box(rd).bottom<box(be).top&&Math.abs(box(be).left+box(be).width/2-innerWidth/2)<2,'not stacked and centered');
   await tap(lower);
   assert(!dock.snapshot().open&&be.dataset.ftSelection==='parked','second tap failed to fold');
   await tap(h);
+  checkGrip();
   const rail=find('.fd-panel');
   assert(dock.snapshot().open&&be.dataset.ftSelection==='parked'&&box(rail).right<=box(h).left,'upper opened both drawers or blocked lower');
   assert(getComputedStyle(find('.fd-dock-row')).flexDirection==='column'&&rail.scrollHeight>rail.clientHeight,'vertical overflow not scrollable');

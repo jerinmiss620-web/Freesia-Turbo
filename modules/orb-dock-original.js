@@ -459,6 +459,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
         visibility: hidden !important; pointer-events: none !important; overflow: hidden !important;
       }
       #${ROOT_ID} {
+        --fd-handle-width: 26px;
         --fd-bg: #1C1C1E;
         --fd-surface: #2C2C2E;
         --fd-pill: #3A3A3C;
@@ -513,7 +514,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       #${ROOT_ID} .fd-handle {
         position: fixed !important;
         z-index: 2147483000;
-        width: 26px;
+        width: var(--fd-handle-width);
         min-height: 58px;
         padding: 7px 0;
         background: var(--fd-bg);
@@ -3143,7 +3144,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
               ${[['off','关闭'],['auto','自动排列'],['dock','收纳至悬浮寮']].map(([value,label]) =>
                 `<button type="button" class="fd-pill-btn ${config.selectionMode===value?'is-active':''}" data-selection-mode="${value}" aria-pressed="${config.selectionMode===value}">${label}</button>`).join('')}
             </div>
-            <div class="fd-sub-label">仅支持书摘和晋江段评。选「收纳至悬浮寮」后，把手上半打开悬浮球，下半「选字」只打开选字工具。两种模式都会去掉工具栏的毛玻璃、阴影、动画和滤镜。</div>
+            <div class="fd-sub-label">仅支持书摘和晋江段评。选「收纳至悬浮寮」后，把手上半打开悬浮球，下半的文字选择图标只打开选字工具。两种模式都会去掉工具栏的毛玻璃、阴影、动画和滤镜。</div>
           </div>
           <div class="fd-group-row">
             <span class="fd-label">选字工具位置</span>
