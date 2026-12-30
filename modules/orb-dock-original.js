@@ -1,6 +1,8 @@
 // 用户原版《酒馆助手脚本-悬浮寮.json》完整实现（原始内容 SHA-256:
 // a47696a7266d85607fa13ae28d106ee99d90505ac141aa916e21af721ec84758）。
 // 接入层只负责原生扩展的显式启停、迁移及清理；原版交互、样式与代理保留。
+import { mountSelectionBars, selectionBars } from './orb-dock-selection.js';
+
 export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=>{},legacyItems=[],legacyPosition}={}) {
   const doc=win.document;
   const MutationObserver=win.MutationObserver, ShadowRoot=win.ShadowRoot;
@@ -29,6 +31,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   ];
 
   const NATIVE_BLOCK_SELECTORS = [
+    selectionBars,
     `#${ROOT_ID}`,
     `#${PROBE_ID}`,
     '#tle-chat-tools-toggle', '#tle-chat-tools-panel',
@@ -81,6 +84,8 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     const defaults = {
       schema: 7,
       side: 'right',
+      direction: 'horizontal',
+      selectionMode: 'off',
       topRatio: 0.42,
       theme: 'st',         // 'st' | 'light' | 'dark'
       renderMode: 'skin',  // 'skin' | 'letter'
@@ -115,6 +120,8 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       const merged = {
         ...defaults,
         ...parsed,
+        direction: parsed.direction === 'vertical' ? 'vertical' : 'horizontal',
+        selectionMode: ['auto','dock'].includes(parsed.selectionMode) ? parsed.selectionMode : 'off',
         defaultSize: clampSize(parsed.defaultSize, DEFAULT_BALL_SIZE),
         items: parsed.items && typeof parsed.items === 'object' ? parsed.items : {},
         whitelist: Array.isArray(parsed.whitelist) ? parsed.whitelist : [],
@@ -573,6 +580,12 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
         gap: 5px;
         flex-shrink: 0;
       }
+      #${ROOT_ID} .fd-panel.fd-vertical { width:max-content; max-height:min(76vh,640px); }
+      #${ROOT_ID} .fd-vertical .fd-dock-row, #${ROOT_ID} .fd-vertical .fd-tools {
+        flex-direction:column; flex-wrap:nowrap;
+      }
+      #${ROOT_ID} .fd-vertical .fd-sep { width:20px; height:1px; margin:1px 0; }
+      #${ROOT_ID} .fd-selection-choice { flex-wrap:wrap; border-radius:8px; }
       #${ROOT_ID} .fd-sep {
         width: 1px;
         height: 18px;
@@ -2791,6 +2804,14 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   (doc.documentElement || doc.body).appendChild(root);
   syncThemeColors(root, probe);
 
+  let selection = null;
+  function syncSelectionMode() {
+    selection?.destroy();
+    selection = config.selectionMode === 'off' ? null : mountSelectionBars({
+      win, handle, panel, config, viewport:getViewportBox, closePanel
+    });
+  }
+
   function getViewportBox() {
     const vv = win.visualViewport;
     return {
@@ -2813,11 +2834,14 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     const hRect = handle.getBoundingClientRect();
     if (config.side === 'right') { panel.style.right = '12px'; panel.style.left = 'auto'; }
     else { panel.style.left = '12px'; panel.style.right = 'auto'; }
-    const panelH = Math.min(panel.offsetHeight || 52, vp.height * 0.68);
+    if (config.direction === 'vertical') panel.style.maxHeight = Math.round(Math.min(640,vp.height * 0.76)) + 'px';
+    else panel.style.removeProperty('max-height');
+    const panelH = panel.offsetHeight || 52;
     let top = hRect.top - 4;
     if (top + panelH > vp.top + vp.height - 16) top = vp.top + vp.height - panelH - 16;
     if (top < vp.top + 16) top = vp.top + 16;
     panel.style.top = `${Math.round(top)}px`;
+    selection?.schedule();
   }
 
   function positionModal() {
@@ -2969,6 +2993,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
     updateHandleBadge();
 
     panel.classList.toggle('is-release-mode', isReleaseMode);
+    panel.classList.toggle('fd-vertical',config.direction === 'vertical');
     panel.innerHTML = '';
 
     const row = doc.createElement('div');
@@ -3047,6 +3072,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       });
     }
     panel.appendChild(row);
+    selection?.schedule();
   }
 
   // ===== iOS 分组设置小弹窗 =====
@@ -3102,6 +3128,21 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       const defSize = clampSize(config.defaultSize, DEFAULT_BALL_SIZE);
       body.innerHTML = `
         <div class="fd-group">
+          <div class="fd-group-row">
+            <span class="fd-label">悬浮球排列方向</span>
+            <div class="fd-seg">
+              ${[['horizontal','横向'],['vertical','纵向']].map(([value,label]) =>
+                `<button type="button" class="fd-pill-btn ${config.direction===value?'is-active':''}" data-direction="${value}" aria-pressed="${config.direction===value}">${label}</button>`).join('')}
+            </div>
+          </div>
+          <div class="fd-group-row">
+            <span class="fd-label">选字工具栏收纳</span>
+            <div class="fd-seg fd-selection-choice">
+              ${[['off','关闭'],['auto','自动排列'],['dock','收纳至悬浮寮']].map(([value,label]) =>
+                `<button type="button" class="fd-pill-btn ${config.selectionMode===value?'is-active':''}" data-selection-mode="${value}" aria-pressed="${config.selectionMode===value}">${label}</button>`).join('')}
+            </div>
+            <div class="fd-sub-label">仅支持书摘和晋江段评。选中文字后，自动上下排列，或轻点侧边「选字」同时展开。开启后去掉这两条工具栏的毛玻璃、阴影、动画和滤镜。取消选字后自动收起。</div>
+          </div>
           <div class="fd-group-row">
             <span class="fd-label">面板配色</span>
             <div class="fd-seg">
@@ -3164,6 +3205,20 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
         const stepBtn = e.target.closest('[data-gsize-step]');
         if (stepBtn && body.contains(stepBtn)) {
           applyDefaultSize(config.defaultSize + parseInt(stepBtn.getAttribute('data-gsize-step'), 10));
+          return;
+        }
+        const choice = e.target.closest('[data-direction],[data-selection-mode]');
+        if (choice && body.contains(choice)) {
+          if (choice.dataset.direction) config.direction = choice.dataset.direction;
+          else {
+            config.selectionMode = choice.dataset.selectionMode;
+            syncSelectionMode();
+          }
+          saveConfig();
+          for (const button of choice.parentElement.children) {
+            button.classList.toggle('is-active',button===choice);
+            button.setAttribute('aria-pressed',String(button===choice));
+          }
           return;
         }
         const tBtn = e.target.closest('[data-set-theme]');
@@ -3429,6 +3484,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
 
   function closePanel() {
     isOpen = false;
+    selection?.closed();
     isReleaseMode = false;
     syncOutsideListener();
     panel.classList.remove('is-open', 'is-release-mode');
@@ -3553,7 +3609,10 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       config.topRatio = Math.min(0.88, Math.max(0.08, relTop / Math.max(1, vp.height)));
       saveConfig();
       positionHandle();
+      selection?.schedule();
     } else {
+      if (e.type === 'pointercancel') return;
+      selection?.toggle();
       if (isOpen) closePanel();
       else openPanel();
     }
@@ -3562,7 +3621,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   handle.addEventListener('pointercancel', finishDrag);
 
   function onDocPointerDown(e) {
-    if (isOpen && !root.contains(e.target)) closePanel();
+    if (isOpen && !root.contains(e.target) && !selection?.contains(e.target)) closePanel();
     if (!root.contains(e.target)) {
       for (const item of outsideRecall) {
         if (!item.tempReleased || !item.autoRecallOnOutside || !item.el) continue;
@@ -3582,6 +3641,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   }
 
   function onViewportChange() {
+    selection?.schedule();
     if(viewportFrame!==null)return;viewportFrame=win.requestAnimationFrame(()=>{viewportFrame=null;if(destroyed)return;positionHandle();if(isOpen)positionPanel();if(isSettingsOpen)positionModal();});
   }
   win.addEventListener('resize', onViewportChange);
@@ -3594,11 +3654,12 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   try {
     const ctx = win.SillyTavern?.getContext?.();
     if (ctx?.eventSource && ctx.event_types?.CHAT_CHANGED) {
-      chatChangedHandler = () => { syncThemeColors(root, probe); if(config.autoCapture||config.manualSelectors.length||config.manualShadowSelectors.length||registry.size)scheduleScan(800, config.autoCapture, false); };
+      chatChangedHandler = () => { selection?.clear(); syncThemeColors(root, probe); if(config.autoCapture||config.manualSelectors.length||config.manualShadowSelectors.length||registry.size)scheduleScan(800, config.autoCapture, false); };
       ctx.eventSource.on(ctx.event_types.CHAT_CHANGED, chatChangedHandler);
     }
   } catch (_) {}
 
+  syncSelectionMode();
   positionHandle();
   if(config.autoCapture||config.manualSelectors.length||config.manualShadowSelectors.length){
     scanAll(config.autoCapture,false);
@@ -3608,6 +3669,8 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
 
   function destroy() {
     if(destroyed)return;destroyed=true;
+    selection?.destroy();
+    selection = null;
     exitPickerMode();
     if (pickerTailTimer) {
       clearTimeout(pickerTailTimer);

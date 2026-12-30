@@ -153,7 +153,57 @@ try{
   assert(orbs[0].style.getPropertyValue("display")==="inline-flex"&&orbs[0].style.getPropertyPriority("display")==="important","disable did not restore exact inline style");
   card.querySelector(".lt-orbdock-chk").click();dock.open();
   assert(parked(msg)&&parked(orbs[0])&&cfg().items["top:id:test-orb-0"].size===40,"original configuration failed across enable cycle");
+  // Selection tools are temporary and never become proxy/registry entries.
+  const savedCount=dock.snapshot().registered;
+  const setMode=mode=>{
+    dock.open();find('.fd-panel [data-act="settings"]').click();
+    find('[data-tab="general"]').click();
+    find('[data-direction="vertical"]').click();
+    find('[data-selection-mode="'+mode+'"]').click();
+    find('.fd-modal-head [data-act="close"]').click();
+  };
+  assert(cfg().direction==='horizontal'&&cfg().selectionMode==='off','new controls must be opt-in');
+  const choose=async()=>{
+    const n=chat.firstChild.firstChild;
+    getSelection().setBaseAndExtent(n,0,n,2);await wait(80);
+  };
+  const makeBar=(id,cls,html)=>{
+    const el=document.createElement('div');el.id=id;el.className=cls;el.innerHTML=html;
+    el.style.cssText='position:fixed;top:10px;left:10px;width:212px;height:42px;box-shadow:0 0 22px black;filter:blur(1px);backdrop-filter:blur(3px);animation:float-test 2s infinite';
+    document.body.append(el);return el;
+  };
+  const rd=makeBar('comments-test','rdpc-pick-bar','<button data-rdpc-pick="manual">写评论</button>');
+  rd.setAttribute('data-rdpc-ui','');rd.hidden=true;
+  const unrelated=makeBar('third-party','rdpc-pick-bar','<button>other</button>');
+  setMode('dock');await choose();
+  const be=makeBar('be-float-bar','show','<button class="be-fbtn" data-act="excerpt">书摘</button>');
+  rd.hidden=false;await wait(120);
+  assert(!dock.capture(rd)&&!dock.capture(be)&&dock.snapshot().registered===savedCount,'captured transient tools');
+  assert(!unrelated.hasAttribute('data-ft-selection')&&getComputedStyle(unrelated).filter!=='none','unrelated bar modified');
+  assert([be,rd].every(el=>getComputedStyle(el).visibility==='hidden')&&find('.fd-handle[data-ft-pending]'),'folded tools visible or missing hint');
+  const h=find('.fd-handle');
+  for(const type of ['pointerdown','pointerup'])h.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerId:8,pointerType:'touch',button:0}));
+  await wait(100);
+  assert(getSelection().toString()==='聊天'&&dock.snapshot().open,'handle lost selection');
+  const rail=find('.fd-panel'),box=el=>el.getBoundingClientRect();
+  const separate=(a,b)=>a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top;
+  assert(getComputedStyle(find('.fd-dock-row')).flexDirection==='column'&&rail.scrollHeight>rail.clientHeight,'vertical overflow not scrollable');
+  assert(box(rd).bottom<box(be).top&&[rd,be].every(el=>separate(box(el),box(rail))),'tools overlap');
+  for(const el of [rd,be]){
+    const css=getComputedStyle(el);
+    assert(css.visibility==='visible'&&[css.boxShadow,css.filter,css.backdropFilter,css.animationName].every(s=>s==='none'),'effects remain');
+  }
+  let nativeClicks=0;
+  rd.firstChild.onclick=()=>nativeClicks++;pick(rd.firstChild);
+  assert(nativeClicks===1&&dock.snapshot().open,'original action intercepted');
+  getSelection().removeAllRanges();rd.hidden=true;be.classList.remove('show');await wait(260);
+  assert(!dock.snapshot().open&&!be.hasAttribute('data-ft-selection'),'selection end not cleaned up');
+  rd.remove();setMode('auto');be.classList.add('show');await choose();
+  assert(!dock.snapshot().open&&be.dataset.ftSelection==='shown'&&box(be).top>50,'single book auto mode failed');
+  setMode('off');
+  assert(!be.hasAttribute('data-ft-selection')&&getComputedStyle(be).boxShadow!=='none'&&box(be).top===10,'original appearance not restored');
+  be.remove();unrelated.remove();getSelection().removeAllRanges();
   dock.destroy();assert(active.size===0&&!root()&&chat.children.length===1801&&!chatOrb.hasAttribute("data-st-flat-jailed"),"destroy leaked/modified chat");
-  result.dataset.ftResult="PASS";result.textContent="PASS: original flush-edge handle, full original skin and 24–40px settings, continuous three-way pick including Messenger ShadowRoot, direct proxy click, desk-pet menu open/close, script-hidden orb removal and reappearance, 24 heavy animated orbs parked with 3 shared observers, notification-off removes subtree observer, three badge changes batched with no icon rebuild, no scans during unrelated churn, automatic re-park on minimize/recreation/self-collapse without opening dock, incremental auto-discovery, original settings and shadow selectors persisted, complete opt-out teardown, no chat DOM touched";
+  result.dataset.ftResult="PASS";result.textContent="PASS: selection stacking, opt-in vertical dock, native actions, original flush-edge handle, full original skin and 24–40px settings, continuous three-way pick including Messenger ShadowRoot, direct proxy click, desk-pet menu open/close, script-hidden orb removal and reappearance, 24 heavy animated orbs parked with 3 shared observers, notification-off removes subtree observer, three badge changes batched with no icon rebuild, no scans during unrelated churn, automatic re-park on minimize/recreation/self-collapse without opening dock, incremental auto-discovery, original settings and shadow selectors persisted, complete opt-out teardown, no chat DOM touched";
 }catch(e){result.dataset.ftResult="FAIL";result.textContent=e.stack||String(e);}
 </script>
