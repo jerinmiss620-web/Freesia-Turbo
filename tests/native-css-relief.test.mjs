@@ -49,7 +49,8 @@ test("resident CSS is inserted once before the user's theme without touching exi
   assert.deepEqual(nodes.map(n => n.id), ["native", "ft-native-css-relief", "custom-style"]);
   assert.equal(prefs.size, 0);
   const css = nodes[1].textContent;
-  assert.doesNotMatch(css, /!important|#chat|\.mes\s*\{/);
+  assert.doesNotMatch(css, /#chat|\.mes\s*\{/);
+  assert.doesNotMatch(css.replace(/@layer ft-native-backgrounds \{[\s\S]*?\n\}/, ""), /!important/);
   assert.match(css, /\.popup\[open\]::backdrop/);
   assert.doesNotMatch(css, /blur\(/);
   assert.match(css, /@media screen and \(max-width: 1000px\)/);
@@ -178,4 +179,24 @@ test("unreadable sheets are skipped and a late native link is handled once", () 
   f.control.destroy();
   events.dispatchEvent(new Event("load"));
   assert.equal(popup.style.value, double);
+});
+
+test("only the inner background library forces blur and shadows off, even on glass themes", () => {
+  const { nodes, control } = fixture();
+  control.boot();
+  const css = nodes[1].textContent.match(/@layer ft-native-backgrounds \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(css);
+  assert.match(css, /#bg_tabs\.ui-widget-content\s*\{\s*background-color: transparent !important/);
+  assert.match(css, /#bg_tabs \.bg_tab_panel\s*\{\s*border: 0 !important/);
+  const rule = css.split("}").find(s => s.includes("backdrop-filter:"));
+  for (const name of ["#bg_tabs", ".bg_tab_panel", "#bg_menu_content", "#bg_custom_content", "#bg_folder_grid",
+    ".bg_example", ".bg_folder_tile", ".jg-menu", ".bg_folder_tile_menu", ".mobile-only-menu-toggle"]) {
+    assert.ok(rule.includes(name), name);
+  }
+  for (const prop of ["backdrop-filter", "-webkit-backdrop-filter", "box-shadow", "text-shadow"]) {
+    assert.ok(rule.includes(prop + ": none !important"), prop);
+  }
+  assert.doesNotMatch(css, /\.drawer-content|outline:|background-image:|pointer-events:|display:/);
+  control.setEnabled(false);
+  assert.deepEqual(nodes.map(node => node.id), ["native", "custom-style"]);
 });

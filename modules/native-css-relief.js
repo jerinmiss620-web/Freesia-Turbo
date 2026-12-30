@@ -130,6 +130,41 @@ body .ui-widget-content,
     }
 }
 
+/* Only the inner background library overrides theme effects. Layered important
+   declarations take precedence over unlayered theme overrides, including hover. */
+@layer ft-native-backgrounds {
+    #bg_tabs.ui-widget-content {
+        background-color: transparent !important;
+    }
+
+    #bg_tabs .bg_tab_panel {
+        border: 0 !important;
+    }
+
+    #bg_tabs,
+    #bg_tabs :is(.bg_tabs_list, .bg_tab_button, .bg_tab_panel, .bg_list),
+    #bg_menu_content,
+    #bg_custom_content,
+    #bg_folder_grid,
+    :is(#backgrounds-button, #Backgrounds, #bg_tabs, #bg_menu_content, #bg_custom_content, #bg_folder_grid)
+        :is(.bg_example, .bg_example_img, .thumbnail-clipper, .BGSampleTitle,
+            .bg_folder_tile, .bg_folder_tile_cover, .bg_folder_tile_overlay,
+            .jg-menu, .bg_folder_tile_menu, .mobile-only-menu-toggle, .jg-button),
+    #bg_tabs .bg_example::before,
+    #bg_tabs .bg_example::after {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        box-shadow: none !important;
+        text-shadow: none !important;
+    }
+
+    #bg_tabs .bg_example.locked-background::after,
+    #bg_tabs .bg_example.selected-background::before,
+    #bg_tabs .bg_example.folder-group-selected::before {
+        filter: none !important;
+    }
+}
+
 /* 3. Keep ordinary selector specificity so hover and disabled states still win. */
 .drag-grabber,
 .dragClose,
@@ -248,7 +283,7 @@ export function createNativeCssRelief({ win = window, settingsStore, onChange = 
       themeReduced = value;
       updateBlur();
     },
-    description: "默认开启，常驻生效。清理部分遮罩模糊和按钮投影，减少滚动和列表重绘。仅将酒馆原生双倍模糊降回主题强度，不会给无模糊的面板添加毛玻璃。可单独关闭。",
+    description: "默认开启，常驻生效。背景库内层、缩略图和菜单在任何主题下都去掉毛玻璃与阴影，保留外层抽屉的主题效果。其他指定面板仅将原生双倍模糊降回主题强度，不新增模糊。可单独关闭。",
     destroy() {
       destroyed = true;
       themeReduced = false;
