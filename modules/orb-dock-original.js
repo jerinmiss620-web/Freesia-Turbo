@@ -86,6 +86,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       side: 'right',
       direction: 'horizontal',
       selectionMode: 'off',
+      selectionAlign: 'center',
       topRatio: 0.42,
       theme: 'st',         // 'st' | 'light' | 'dark'
       renderMode: 'skin',  // 'skin' | 'letter'
@@ -121,6 +122,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
         ...defaults,
         ...parsed,
         direction: parsed.direction === 'vertical' ? 'vertical' : 'horizontal',
+        selectionAlign: parsed.selectionAlign === 'right' ? 'right' : 'center',
         selectionMode: ['auto','dock'].includes(parsed.selectionMode) ? parsed.selectionMode : 'off',
         defaultSize: clampSize(parsed.defaultSize, DEFAULT_BALL_SIZE),
         items: parsed.items && typeof parsed.items === 'object' ? parsed.items : {},
@@ -3141,7 +3143,15 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
               ${[['off','关闭'],['auto','自动排列'],['dock','收纳至悬浮寮']].map(([value,label]) =>
                 `<button type="button" class="fd-pill-btn ${config.selectionMode===value?'is-active':''}" data-selection-mode="${value}" aria-pressed="${config.selectionMode===value}">${label}</button>`).join('')}
             </div>
-            <div class="fd-sub-label">仅支持书摘和晋江段评。选中文字后，自动上下排列，或轻点侧边「选字」同时展开。开启后去掉这两条工具栏的毛玻璃、阴影、动画和滤镜。取消选字后自动收起。</div>
+            <div class="fd-sub-label">仅支持书摘和晋江段评。选「收纳至悬浮寮」后，把手上半打开悬浮球，下半「选字」只打开选字工具。两种模式都会去掉工具栏的毛玻璃、阴影、动画和滤镜。</div>
+          </div>
+          <div class="fd-group-row">
+            <span class="fd-label">选字工具位置</span>
+            <div class="fd-seg">
+              ${[['center','中下居中'],['right','靠右对齐']].map(([value,label]) =>
+                `<button type="button" class="fd-pill-btn ${config.selectionAlign===value?'is-active':''}" data-selection-align="${value}" aria-pressed="${config.selectionAlign===value}">${label}</button>`).join('')}
+            </div>
+            <div class="fd-sub-label">优先显示在屏幕中下方。选区靠下时，尽量移到上方，给系统选字菜单留出空间。</div>
           </div>
           <div class="fd-group-row">
             <span class="fd-label">面板配色</span>
@@ -3207,9 +3217,13 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
           applyDefaultSize(config.defaultSize + parseInt(stepBtn.getAttribute('data-gsize-step'), 10));
           return;
         }
-        const choice = e.target.closest('[data-direction],[data-selection-mode]');
+        const choice = e.target.closest('[data-direction],[data-selection-mode],[data-selection-align]');
         if (choice && body.contains(choice)) {
           if (choice.dataset.direction) config.direction = choice.dataset.direction;
+          else if (choice.dataset.selectionAlign) {
+            config.selectionAlign = choice.dataset.selectionAlign;
+            selection?.schedule();
+          }
           else {
             config.selectionMode = choice.dataset.selectionMode;
             syncSelectionMode();
@@ -3471,6 +3485,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
 
   function openPanel() {
     if(destroyed)return;
+    selection?.fold();
     exitPickerMode();
     closeSettingsModal();
     scanAll(false);
@@ -3484,7 +3499,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
 
   function closePanel() {
     isOpen = false;
-    selection?.closed();
+    selection?.schedule();
     isReleaseMode = false;
     syncOutsideListener();
     panel.classList.remove('is-open', 'is-release-mode');
@@ -3579,7 +3594,7 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   let dragState = null;
   handle.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    dragState = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, origTop: handle.getBoundingClientRect().top, moved: false };
+    dragState = { selectionTap: !!e.target.closest?.('.fd-selection-toggle'), pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, origTop: handle.getBoundingClientRect().top, moved: false };
     try { handle.setPointerCapture(e.pointerId); } catch (_) {}
   });
 
@@ -3612,7 +3627,9 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
       selection?.schedule();
     } else {
       if (e.type === 'pointercancel') return;
-      selection?.toggle();
+      // Pointer capture retargets pointerup to the parent, so remember the
+      // pressed half on pointerdown. A drag must never open either drawer.
+      if (st.selectionTap) { selection?.toggle(); return; }
       if (isOpen) closePanel();
       else openPanel();
     }

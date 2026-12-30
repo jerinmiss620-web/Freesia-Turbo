@@ -181,29 +181,51 @@ try{
   assert(!dock.capture(rd)&&!dock.capture(be)&&dock.snapshot().registered===savedCount,'captured transient tools');
   assert(!unrelated.hasAttribute('data-ft-selection')&&getComputedStyle(unrelated).filter!=='none','unrelated bar modified');
   assert([be,rd].every(el=>getComputedStyle(el).visibility==='hidden')&&find('.fd-handle[data-ft-pending]'),'folded tools visible or missing hint');
-  const h=find('.fd-handle');
-  for(const type of ['pointerdown','pointerup'])h.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerId:8,pointerType:'touch',button:0}));
-  await wait(100);
-  assert(getSelection().toString()==='聊天'&&dock.snapshot().open,'handle lost selection');
-  const rail=find('.fd-panel'),box=el=>el.getBoundingClientRect();
-  const separate=(a,b)=>a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top;
+  const h=find('.fd-handle'),lower=find('.fd-selection-toggle'),box=el=>el.getBoundingClientRect();
+  const tap=async el=>{
+    for(const type of ['pointerdown','pointerup'])el.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerId:8,pointerType:'touch',button:0}));
+    await wait(90);
+  };
+  const renders=dock.performance().panelRenders;
+  await tap(lower);
+  assert(!dock.snapshot().open&&lower.getAttribute('aria-expanded')==='true'&&dock.performance().panelRenders===renders,'lower opened the orb launcher');
+  assert(box(rd).bottom<box(be).top&&Math.abs(box(be).left+box(be).width/2-innerWidth/2)<2,'not stacked and centered');
+  await tap(lower);
+  assert(!dock.snapshot().open&&be.dataset.ftSelection==='parked','second tap failed to fold');
+  await tap(h);
+  const rail=find('.fd-panel');
+  assert(dock.snapshot().open&&be.dataset.ftSelection==='parked'&&box(rail).right<=box(h).left,'upper opened both drawers or blocked lower');
   assert(getComputedStyle(find('.fd-dock-row')).flexDirection==='column'&&rail.scrollHeight>rail.clientHeight,'vertical overflow not scrollable');
-  assert(box(rd).bottom<box(be).top&&[rd,be].every(el=>separate(box(el),box(rail))),'tools overlap');
+  await tap(lower);
+  assert(getSelection().toString()==='聊天'&&!dock.snapshot().open,'drawer switch lost selection');
+  await tap(h);
+  assert(dock.snapshot().open&&be.dataset.ftSelection==='parked','upper failed to fold tools');
+  await tap(lower);
   for(const el of [rd,be]){
     const css=getComputedStyle(el);
     assert(css.visibility==='visible'&&[css.boxShadow,css.filter,css.backdropFilter,css.animationName].every(s=>s==='none'),'effects remain');
   }
   let nativeClicks=0;
   rd.firstChild.onclick=()=>nativeClicks++;pick(rd.firstChild);
-  assert(nativeClicks===1&&dock.snapshot().open,'original action intercepted');
+  assert(nativeClicks===1&&!dock.snapshot().open,'original action intercepted');
   getSelection().removeAllRanges();rd.hidden=true;be.classList.remove('show');await wait(260);
-  assert(!dock.snapshot().open&&!be.hasAttribute('data-ft-selection'),'selection end not cleaned up');
+  assert(!dock.snapshot().open&&!be.hasAttribute('data-ft-selection')&&!lower.isConnected,'selection end not cleaned up');
+  dock.open();find('.fd-panel [data-act="settings"]').click();
+  find('[data-selection-align="right"]').click();
+  assert(cfg().selectionAlign==='right','right alignment not saved');
+  find('.fd-modal-head [data-act="close"]').click();
   rd.remove();setMode('auto');be.classList.add('show');await choose();
-  assert(!dock.snapshot().open&&be.dataset.ftSelection==='shown'&&box(be).top>50,'single book auto mode failed');
+  assert(!dock.snapshot().open&&be.dataset.ftSelection==='shown'&&box(be).top>50&&Math.abs(box(be).right-innerWidth+8)<2&&!find('.fd-selection-toggle'),'single book auto mode failed');
+  const bottomLine=chat.firstChild;
+  bottomLine.style.cssText='position:fixed;left:10px;bottom:24px;';
+  window.dispatchEvent(new Event('resize'));await wait(100);
+  const region=getSelection().getRangeAt(0).getBoundingClientRect();
+  assert(region.top-box(be).bottom>=(navigator.maxTouchPoints?87:47),'native menu clearance lost near viewport bottom');
+  bottomLine.removeAttribute('style');
   setMode('off');
   assert(!be.hasAttribute('data-ft-selection')&&getComputedStyle(be).boxShadow!=='none'&&box(be).top===10,'original appearance not restored');
   be.remove();unrelated.remove();getSelection().removeAllRanges();
   dock.destroy();assert(active.size===0&&!root()&&chat.children.length===1801&&!chatOrb.hasAttribute("data-st-flat-jailed"),"destroy leaked/modified chat");
-  result.dataset.ftResult="PASS";result.textContent="PASS: selection stacking, opt-in vertical dock, native actions, original flush-edge handle, full original skin and 24–40px settings, continuous three-way pick including Messenger ShadowRoot, direct proxy click, desk-pet menu open/close, script-hidden orb removal and reappearance, 24 heavy animated orbs parked with 3 shared observers, notification-off removes subtree observer, three badge changes batched with no icon rebuild, no scans during unrelated churn, automatic re-park on minimize/recreation/self-collapse without opening dock, incremental auto-discovery, original settings and shadow selectors persisted, complete opt-out teardown, no chat DOM touched";
+  result.dataset.ftResult="PASS";result.textContent="PASS: independent selection drawer and alignment, selection stacking, opt-in vertical dock, native actions, original flush-edge handle, full original skin and 24–40px settings, continuous three-way pick including Messenger ShadowRoot, direct proxy click, desk-pet menu open/close, script-hidden orb removal and reappearance, 24 heavy animated orbs parked with 3 shared observers, notification-off removes subtree observer, three badge changes batched with no icon rebuild, no scans during unrelated churn, automatic re-park on minimize/recreation/self-collapse without opening dock, incremental auto-discovery, original settings and shadow selectors persisted, complete opt-out teardown, no chat DOM touched";
 }catch(e){result.dataset.ftResult="FAIL";result.textContent=e.stack||String(e);}
 </script>

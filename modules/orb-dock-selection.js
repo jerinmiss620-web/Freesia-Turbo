@@ -24,9 +24,20 @@ export function mountSelectionBars({win, handle, panel, config, viewport, closeP
       animation:none!important;transition:none!important;box-shadow:none!important;text-shadow:none!important;
       filter:none!important;-webkit-filter:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
     }
-    #st-flat-dock-root .fd-handle[data-ft-pending]::after {
-      content:"选字";color:var(--fd-accent);font-size:12px;line-height:1.2;writing-mode:vertical-rl;
+    #st-flat-dock-root .fd-handle[data-ft-pending] {
+      width:36px; padding-bottom:0; gap:5px; min-height:98px;
     }
+    #st-flat-dock-root .fd-handle .fd-selection-toggle {
+      all:unset; box-sizing:border-box; display:flex; flex:none; justify-content:center;
+      align-items:center; width:100%; height:46px; cursor:pointer; touch-action:none;
+      color:var(--fd-text); font-family:inherit;line-height:1.1; font-size:13px; font-weight:600;
+      border-top:1px solid var(--fd-border); user-select:none; -webkit-user-select:none;
+    }
+    #st-flat-dock-root .fd-handle .fd-selection-toggle[aria-expanded="true"] {color:var(--fd-accent)}
+    #st-flat-dock-root .fd-handle .fd-selection-toggle:focus-visible {outline:1px solid var(--fd-accent)}
+    #st-flat-dock-root .fd-handle[data-ft-pending] ~ .fd-panel {max-width:min(324px,calc(100vw - 56px))}
+    #st-flat-dock-root .fd-handle[data-ft-pending][data-side="right"] ~ .fd-panel {right:42px!important}
+    #st-flat-dock-root .fd-handle[data-ft-pending][data-side="left"] ~ .fd-panel {left:42px!important}
     #st-flat-dock-root .fd-panel[data-ft-reserved] {
       top:var(--ft-panel-y)!important;max-height:var(--ft-panel-h)!important;
     }
@@ -34,7 +45,7 @@ export function mountSelectionBars({win, handle, panel, config, viewport, closeP
   doc.head.append(style);
 
   const bars = new Set();
-  let active = false, openedForSelection = false, frame = 0, cleanup = 0;
+  let active = false, expanded = false, frame = 0, cleanup = 0;
   const open = () => panel.classList.contains('is-open');
   const shown = el => el.id === 'be-float-bar' ? el.classList.contains('show') : !el.hidden;
   const setPx = (el, key, n) => {
@@ -52,11 +63,44 @@ export function mountSelectionBars({win, handle, panel, config, viewport, closeP
       panel.style.removeProperty('--ft-panel-h');
     }
   }
+  // Keep the lower hit target mounted while expanded so a second tap folds
+  // just the selection tools. Only the upper half calls the orb launcher.
+  const trigger = doc.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'fd-selection-toggle';
+  trigger.textContent = '选字';
+  trigger.title = '展开或收起选字工具';
+  trigger.setAttribute('aria-label','选字工具');
+  trigger.addEventListener('click',e => {
+    // Pointer taps are handled by the shared drag controller on pointerup.
+    if (e.detail === 0) toggle();
+  });
+  function updateTrigger(available) {
+    if (!available) expanded = false;
+    handle.toggleAttribute('data-ft-pending',available);
+    if (!available) { trigger.remove(); return; }
+    if (!trigger.isConnected) handle.append(trigger);
+    const value = String(expanded);
+    if (trigger.getAttribute('aria-expanded') !== value) trigger.setAttribute('aria-expanded',value);
+  }
+  function fold() {
+    if (!expanded) return;
+    expanded = false;
+    for (const el of bars) el.dataset.ftSelection = 'parked';
+    schedule();
+  }
+  function toggle() {
+    if (!active || !folded || !trigger.isConnected) return;
+    if (expanded) { fold(); return; }
+    if (open()) closePanel();
+    expanded = true;
+    schedule();
+  }
   function layout() {
     frame = 0;
     const visible = [...bars].filter(el => el.isConnected && shown(el));
-    handle.toggleAttribute('data-ft-pending', folded && visible.length > 0 && !open());
-    const reveal = visible.length && (!folded || open());
+    updateTrigger(folded && visible.length > 0);
+    const reveal = visible.length && (!folded || expanded);
     for (const el of bars) {
       const state = reveal && shown(el) ? 'shown' : 'parked';
       if (el.dataset.ftSelection !== state) el.dataset.ftSelection = state;
@@ -75,18 +119,35 @@ export function mountSelectionBars({win, handle, panel, config, viewport, closeP
       ? form.top - gap : end - Math.min(60, Math.max(0,end-top-height));
     const sel = win.getSelection();
     const rect = sel?.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null;
-    const bottomY = Math.max(top, lower-height);
-    const atTop = rect && rect.bottom + gap > bottomY && rect.top - top > lower - rect.bottom;
-    let y = atTop ? top : bottomY;
-    const right = config.side === 'right';
-    // If the two columns won't fit (e.g. horizontal dock), give the dock
-    // the remaining vertical space and let its own scroll container handle overflow.
-    const room = open() && panel.offsetWidth + width + 30 > vp.width;
-    reservePanel(room ? (atTop
-      ? {y:y+height+gap,h:Math.max(44,end-y-height-gap)}
-      : {y:top,h:Math.max(44,y-top-gap)}) : null);
+    // Native selection menus are outside the DOM. Reserve space for the
+    // menu and handles on both sides of the range, including after a flip.
+    const safe = win.navigator.maxTouchPoints ? 88 : 48;
+    const last = Math.max(top,lower-height);
+    const preferred = Math.min(last, Math.max(top, vp.top + vp.height * .73 - height / 2));
+    let y = preferred;
+    if (rect && rect.height && rect.bottom > vp.top && rect.top < vp.top + vp.height) {
+      const below = rect.bottom + safe, above = rect.top - safe - height;
+      if (below <= last) y = Math.max(preferred, below);
+      else if (above >= top) y = Math.min(preferred, above);
+      else y = rect.top - top > lower - rect.bottom ? top : last;
+    }
+    // Only automatic mode may share the viewport with the orb panel.
+    // Keep the grip tappable even if it was dragged next to the selected text.
+    const grip = handle.getBoundingClientRect();
+    const inset = grip.bottom > y && grip.top < y + height ? grip.width + gap : gap;
+    const left = vp.left + (config.side === 'left' ? inset : gap);
+    const right = vp.left + vp.width - (config.side === 'right' ? inset : gap);
+    const rail = open() ? panel.getBoundingClientRect() : null;
+    const xFor = w => Math.max(vp.left+gap, Math.min(right-w, Math.max(left,
+      config.selectionAlign === 'right' ? right-w : vp.left + (vp.width-w)/2)));
+    const x = xFor(width);
+    if (rail && x < rail.right+gap && x+width > rail.left-gap) {
+      const above = y-top-gap, below = end-y-height-gap;
+      reservePanel(above >= below ? {y:top,h:Math.max(44,above)}
+        : {y:y+height+gap,h:Math.max(44,below)});
+    } else reservePanel(null);
     for (const {el,w,h} of sizes) {
-      setPx(el,'--ft-select-x',vp.left + (right ? gap : Math.max(gap,vp.width-gap-w)));
+      setPx(el,'--ft-select-x',xFor(w));
       setPx(el,'--ft-select-y',y);
       y += h + gap;
     }
@@ -146,10 +207,10 @@ export function mountSelectionBars({win, handle, panel, config, viewport, closeP
       for (const el of bars) el.dataset.ftSelection = 'parked';
       cleanup = win.setTimeout(releaseAll,220);
     } else releaseAll();
-    handle.removeAttribute('data-ft-pending');
+    updateTrigger(false);
+    doc.removeEventListener('scroll',schedule,true);
     reservePanel(null);
-    if (openedForSelection && open()) closePanel();
-    openedForSelection = false;
+
   }
   function changed() {
     const sel = win.getSelection();
@@ -162,6 +223,7 @@ export function mountSelectionBars({win, handle, panel, config, viewport, closeP
     if (!active) {
       if (cleanup) releaseAll();
       active = true;
+      doc.addEventListener('scroll',schedule,{capture:true,passive:true});
       mounts.observe(doc.body,{childList:true});
       discover();
     } else schedule();
@@ -181,10 +243,8 @@ export function mountSelectionBars({win, handle, panel, config, viewport, closeP
     schedule, clear,
     // A long press starts outside the dock. Defer ordinary chat dismissal to click.
     contains: node => bars.has(node?.closest?.(selectionBars)) || !!node?.closest?.('.mes,.mes_block,.mes_text'),
-    toggle() { openedForSelection = active && folded && !open(); },
-    closed() { openedForSelection = false; schedule(); },
+    toggle, fold,
     destroy() {
-      openedForSelection = false;
       clear();
       doc.removeEventListener('selectionchange',changed);
       doc.removeEventListener('click',onChatClick,true);
