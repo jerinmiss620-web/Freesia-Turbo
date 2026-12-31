@@ -5,7 +5,8 @@ import { orbDockCardMarkup, syncOrbDockCard, bindOrbDockCard } from "./orb-dock.
 // 原生扩展主引擎：五大性能优化（头像/世界书微任务缓存 + DOM虚拟化 + 大预设Sortable合批 + 正则加速盾整合 + 流式崩溃监测）+ 测速诊断 + 静置热负载探针 + TLE 识别
 
 import { createChatReloadTrace, reloadSummary, reloadReport } from "./chat-reload.js";
-import { createMobileGuard, mobileMarkup, mobileBoostMarkup, mobileBoostCoreMarkup, mobileFoldMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
+import { createMobileGuard, mobileMarkup, mobileBoostMarkup, mobileBoostCoreMarkup, managedChat, helperStreaming, frameOptions, frameStats, frameTracker } from "./mobile-guard.js";
+import { historyMarkup } from "./hidden-floors.js";
 import { createRenderBudget } from "./render-budget.js";
 import { bindRollButler, rollMarkup } from "./swipe-manager.js";
 import { createRegexPanelLite } from "./regex-panel-lite.js";
@@ -298,7 +299,7 @@ export function createTurboSuite({ loadJumpHost, fakeStream, hiddenFloors, openS
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.19";
+  const VERSION = "1.5.20";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -8201,12 +8202,15 @@ button.lt-btn {
   color: inherit;
   font: inherit;
   font-size: 12.5px;
+  box-sizing: border-box;
 }
 
 select,
 input.lt-input {
   background: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
+  border-color: color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 18%, transparent);
   outline: none;
+  transition: border-color .15s, box-shadow .15s;
 }
 
 select {
@@ -8222,8 +8226,59 @@ select option {
   .lt-card, select, select option, input.lt-input {background:var(--SmartThemeBlurTintColor,#25252b)}
 }
 
+select:focus,
 input.lt-input:focus {
   border-color: var(--SmartThemeQuoteColor, #4a76a8);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--SmartThemeQuoteColor, #4a76a8) 22%, transparent);
+}
+
+input.lt-input[type="number"] {
+  font-variant-numeric: tabular-nums;
+}
+
+.ft-history-field:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ft-history-field[hidden] {
+  display: none !important;
+}
+
+.ft-history-field select {
+  flex: 1 1 9em;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+
+.ft-history-field input[data-m="foldLimit"] {
+  width: 5.2em;
+  flex: 0 0 5.2em;
+  margin: 0;
+  padding: 4px 8px;
+  text-align: center;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.ft-history-field input[data-m="foldLimit"]::-webkit-outer-spin-button,
+.ft-history-field input[data-m="foldLimit"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.lt-sub-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 9px;
+  margin-top: 3px;
+  border-top: 1px dashed color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 22%, transparent);
 }
 
 button.lt-btn {
@@ -16838,31 +16893,42 @@ button.lt-btn.danger {
 
             <div class="lt-box lt-boost-box">
               <div class="lt-row">
-                <label class="lt-switch-label" title="参考 TauriTavern 有界投影：展开大量历史楼层时仅挂载视口附近楼层与末楼，离屏楼层休眠在内存中">
-                  <input type="checkbox" class="lt-vlist-chk" ${state.vListEnabled ? "checked" : ""}>
-                  <span>🧬 长聊天滑动提速 · DOM 虚拟化</span>
-                </label>
-                <span class="lt-badge-pill lt-vlist-badge ${state.vListEnabled ? "on" : ""}">${state.vListEnabled ? "运行中" : "未开启"}</span>
+                <span class="lt-section-label">📚 历史楼层优化</span>
+                <span class="lt-badge-pill">可逆 · 零改记录</span>
               </div>
-              <div class="lt-row">
-                <select class="lt-vlist-overscan" style="flex:1" title="设置视口上下额外预留挂载的缓冲楼层数">
-                  <option value="3">缓冲窗口：紧凑（上下各 3 楼）</option>
-                  <option value="6">缓冲窗口：均衡（上下各 6 楼 · 推荐）</option>
-                  <option value="10">缓冲窗口：宽松（上下各 10 楼）</option>
-                </select>
-                <button type="button" class="lt-btn lt-vlist-refresh" title="刷新当前虚拟化节点统计">刷新统计</button>
-              </div>
-              <div class="lt-row lt-vlist-tt-row" style="display:none;margin-top:2px;">
-                <label class="lt-switch-label" style="font-size:12px;" title="仅在 TT 设置中关闭 TT 原生虚拟化后才可生效；若 TT 原生虚拟化仍在开启，加速侠会强制避让防冲突">
-                  <input type="checkbox" class="lt-vlist-tt-override-chk" ${state.vListAllowTtOverride ? "checked" : ""}>
-                  <span>TT 关原生时允许加速侠接管虚拟化（对比实验）</span>
-                </label>
-              </div>
-              <div class="lt-sub-status lt-vlist-status">关闭状态</div>
-            </div>
+              <div class="lt-sub-status">均纯前端运行、不删改聊天记录，按分工互补搭配（清理未选中的重 Roll 分支请前往「整理显示」页的「重 Roll 执事」）。</div>
 
-            ${mobileFoldMarkup}
-            ${renderBudget.markupFor(["smartPage"])}
+              <div class="lt-sub-section">
+                <div class="lt-row">
+                  <label class="lt-switch-label" title="参考 TauriTavern 有界投影：展开大量历史楼层时仅挂载视口附近楼层与末楼，离屏楼层休眠在内存中">
+                    <input type="checkbox" class="lt-vlist-chk" ${state.vListEnabled ? "checked" : ""}>
+                    <span>🧬 长聊天滑动提速 · DOM 虚拟化</span>
+                  </label>
+                  <span class="lt-badge-pill lt-vlist-badge ${state.vListEnabled ? "on" : ""}">${state.vListEnabled ? "运行中" : "未开启"}</span>
+                </div>
+                <div class="lt-row">
+                  <select class="lt-vlist-overscan" style="flex:1" title="设置视口上下额外预留挂载的缓冲楼层数">
+                    <option value="3">缓冲窗口：紧凑（上下各 3 楼）</option>
+                    <option value="6">缓冲窗口：均衡（上下各 6 楼 · 推荐）</option>
+                    <option value="10">缓冲窗口：宽松（上下各 10 楼）</option>
+                  </select>
+                  <button type="button" class="lt-btn lt-vlist-refresh" title="刷新当前虚拟化节点统计">刷新统计</button>
+                </div>
+                <div class="lt-row lt-vlist-tt-row" style="display:none;margin-top:2px;">
+                  <label class="lt-switch-label" style="font-size:12px;" title="仅在 TT 设置中关闭 TT 原生虚拟化后才可生效；若 TT 原生虚拟化仍在开启，加速侠会强制避让防冲突">
+                    <input type="checkbox" class="lt-vlist-tt-override-chk" ${state.vListAllowTtOverride ? "checked" : ""}>
+                    <span>TT 关原生时允许加速侠接管虚拟化（对比实验）</span>
+                  </label>
+                </div>
+                <div class="lt-sub-status lt-vlist-status">关闭状态</div>
+              </div>
+
+              <div class="lt-sub-section">
+                ${historyMarkup}
+              </div>
+
+              ${renderBudget.inlineMarkupFor(["smartPage", "sleepHistory"])}
+            </div>
 
             ${sideStoryState ? sideStoryCardMarkup(sideStoryState()) : ""}
 
@@ -17330,7 +17396,7 @@ button.lt-btn.danger {
 
             <span class="lt-section-label">💬 轻量显示整理（按习惯自选）</span>
             ${orbDockState ? orbDockCardMarkup(orbDockState()) : ""}
-            ${renderBudget.markupFor(["quietWrites", "sleepHistory"])}
+            ${renderBudget.markupFor(["quietWrites"])}
           </div>
 
           <!-- ═══ 标签页 4：TLE（个人专用，紧凑标签把横向空间留给主流标签页） ═══ -->

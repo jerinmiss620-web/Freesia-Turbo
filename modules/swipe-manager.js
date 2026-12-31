@@ -177,15 +177,17 @@ export async function commit(plan, { context, host, doc, authorized }) {
 export const rollMarkup = `
             <div class="lt-box lt-butler-box lt-roll-box">
               <div class="lt-row">
-                <span class="lt-section-label">重 Roll 执事</span>
+                <span class="lt-section-label">重 Roll 执事（清理多余回复分支）</span>
                 <button type="button" class="lt-btn primary" data-preview>预览清理范围</button>
               </div>
+              <div class="lt-sub-status">用途：清理指定楼层或已隐藏楼层里没选中的重 Roll 候选回复（swipe 分支）及其旧变量，只保留当前正在使用的那一版。</div>
+              <div class="lt-sub-status">作用：每次重 Roll 都会把旧分支和对应变量留在聊天文件里。清理不再需要的旧分支可减小聊天文件体积，减轻打开、切换与保存聊天时的读写、解析和内存负担，减少冗余堆积。</div>
               <div class="lt-row">
                 <label class="lt-switch-label"><input type="radio" name="ft-scope" value="manual" checked>指定楼层</label>
                 <input class="lt-input" data-ids aria-label="指定楼层" autocomplete="off" size="15" placeholder="例如 #3, 8-12">
                 <label class="lt-switch-label"><input type="radio" name="ft-scope" value="hidden">已隐藏的角色回复</label>
               </div>
-              <div class="lt-sub-status">仅保留当前版本及对应的酒馆助手变量。楼层从 #0 开始，隐藏指不发给 AI，折叠不算。</div>
+              <div class="lt-sub-status">范围说明：楼层从 #0 开始；「已隐藏的角色回复」指已对 AI 隐藏（不发给 AI）的楼层，仅折叠的不算。会保留当前版本对应的酒馆助手变量，并自动跳过单版本、非角色回复、含工具调用或数据不完整的楼层。</div>
               <div class="lt-sub-status" role="status" data-status hidden></div>
               <div class="lt-sub-status" data-list hidden></div>
               <div data-confirm hidden>

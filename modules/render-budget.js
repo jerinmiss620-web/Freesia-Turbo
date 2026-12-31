@@ -276,11 +276,11 @@ export function createRenderBudget({win,settingsStore,context,managed,blocked,ch
     }
     refresh(); changed();
   }
-  const renderMarkupList = (items) =>
+  const renderMarkupList = (items, inline = false) =>
     items
       .map(
         ([id, label, hint]) =>
-          '<div class="lt-box lt-boost-box"><label class="lt-switch-label"><input type="checkbox" data-budget="' +
+          '<div class="' + (inline ? "lt-sub-section" : "lt-box lt-boost-box") + '"><label class="lt-switch-label"><input type="checkbox" data-budget="' +
           id +
           '"><span>' +
           label +
@@ -299,6 +299,10 @@ export function createRenderBudget({win,settingsStore,context,managed,blocked,ch
     markupFor: (ids) => {
       const wanted = new Set(Array.isArray(ids) ? ids : []);
       return renderMarkupList(list().filter(([id]) => wanted.has(id)));
+    },
+    inlineMarkupFor: (ids) => {
+      const wanted = new Set(Array.isArray(ids) ? ids : []);
+      return renderMarkupList(list().filter(([id]) => wanted.has(id)), true);
     },
     bind(node) {
       root = node;

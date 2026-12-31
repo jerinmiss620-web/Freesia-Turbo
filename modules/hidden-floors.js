@@ -27,20 +27,22 @@ export function hiddenHistory(ctx, id) {
 }
 
 export const historyMarkup = `
-  <label class="ft-history-field">历史楼层轻量化
+  <label class="ft-history-field"><span>历史楼层轻量化</span>
     <select data-m="fold" aria-label="历史楼层轻量化">
       <option value="off">关闭</option><option value="fold">仅折叠</option>
       <option value="auto">自动轻量化</option><option value="light">始终轻量化</option>
     </select>
   </label>
-  <label class="ft-history-field" data-m="foldRange" hidden>聊天达到
-    <input class="text_pole" data-m="foldLimit" type="number" min="1" max="99999" step="1" inputmode="numeric" value="100" aria-label="自动轻量化起始楼数"> 楼时启用
+  <label class="ft-history-field" data-m="foldRange" hidden><span>聊天达到</span>
+    <input class="lt-input text_pole" data-m="foldLimit" type="number" min="1" max="99999" step="1" inputmode="numeric" value="100" aria-label="自动轻量化起始楼数"><span>楼时启用</span>
   </label>
+  <div class="lt-sub-status">作用：将已对 AI 隐藏的历史消息收起为紧凑双行卡片（楼层号 / 时长 / token、名字 / 时间），跳过隐藏正文与头像排版，并去掉动画、毛玻璃、阴影等高耗特效，降低长聊滑动时的布局和绘制压力。</div>
+  <div class="lt-sub-status">说明：不删除原生 DOM 节点、不改聊天记录，也不拦截首次格式化、正则执行或 iframe 内部内存；长聊天建议搭配「长聊天滑动提速（DOM 虚拟化）」一起使用。</div>
   <div class="lt-sub-status" data-m="foldStatus"></div>`;
 
 export function syncHistoryFields(root, controller, busy = false) {
   const el = key => root?.querySelector('[data-m="' + key + '"]');
-  const {mode, threshold} = controller?.preferences?.() ?? {mode:"off", threshold:100};
+  const {mode, threshold} = controller?.preferences?.() ?? {mode:"auto", threshold:100};
   const select = el("fold"), number = el("foldLimit"), range = el("foldRange"), status = el("foldStatus");
   if (!select || !number || !range || !status) return;
   if (select.value !== mode) select.value = mode;
@@ -48,11 +50,11 @@ export function syncHistoryFields(root, controller, busy = false) {
   if (range.hidden !== (mode !== "auto")) range.hidden = mode !== "auto";
   for (const field of [select, number]) if (field.disabled !== busy) field.disabled = busy;
   const total = controller?.chatLength?.() ?? 0;
-  const note = mode === "off" ? "已关闭。长聊天可选自动轻量化，减少隐藏楼层的排版和特效开销。" :
-    mode === "fold" ? "仅折叠已对 AI 隐藏的历史消息，保留原主题。" :
-    !total ? "打开聊天后，按设置精简已对 AI 隐藏的历史消息。" :
+  const note = mode === "off" ? "当前状态：已关闭。" :
+    mode === "fold" ? "当前状态：仅折叠已对 AI 隐藏的历史消息，保留原主题外观。" :
+    !total ? "当前状态：打开聊天后，按设置精简已对 AI 隐藏的历史消息。" :
     mode === "auto" && total < threshold ? `当前 ${total} 楼，达到 ${threshold} 楼后自动轻量化。` :
-    `当前 ${total} 楼，轻量化已启用。仅精简已对 AI 隐藏的历史消息。点右下角箭头查看正文和操作按钮，长正文可滚动。`;
+    `当前 ${total} 楼，轻量化已启用。点右上角箭头查看正文和操作按钮，长正文可滚动。`;
   if (status.textContent !== note) status.textContent = note;
 }
 export function bindHistoryFields(root, controller, refresh) {
@@ -68,7 +70,7 @@ export function bindHistoryFields(root, controller, refresh) {
 
 export function createHiddenFloors({win,context,settingsStore}) {
   const doc = win.document;
-  let mode = "off", threshold = 100, active = "", disposed = false;
+  let mode = "auto", threshold = 100, active = "", disposed = false;
   let chat, observer, source, previousLast, streamingId;
   let opened = new WeakSet();
   // Reuse buttons on virtual remount. No detached node is held by a strong key.
@@ -309,7 +311,11 @@ export function createHiddenFloors({win,context,settingsStore}) {
   function boot() {
     if (disposed) return;
     const config = settingsStore.get(CONFIG);
-    mode = modes.has(config?.mode) ? config.mode : settingsStore.get(PREF,false) === true ? "fold" : "off";
+    const legacy = settingsStore.get(PREF);
+    mode = modes.has(config?.mode) ? config.mode :
+      legacy === true ? "fold" :
+      legacy === false ? "off" :
+      "auto";
     threshold = limit(config?.threshold);
     if (mode === "off") { stop(); return; }
     const c = ctx();

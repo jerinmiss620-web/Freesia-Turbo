@@ -52,10 +52,17 @@ test("only hidden history from the user or character is folded, never the active
   assert.equal(hiddenHistory(data,1),false);
 });
 
-test("off by default, reversible click, same message node and chat bytes, unhide and chat switch",()=>{
+test("defaults to auto at 100 floors, explicit off stays detached, reversible click and unhide work",()=>{
   const f=fixture(),r=f.rows[0],original=r.text;
   const before=JSON.stringify(f.data.chat);
-  f.ctl.boot();f.clean();
+  f.ctl.boot();
+  assert.deepEqual(f.ctl.preferences(),{mode:"auto",threshold:100});
+  assert.equal(f.ctl.currentMode(),"off");
+  assert.ok(!f.rows.some(x=>x.btn));
+  f.ctl.configure("off");f.clean();
+  const fLegacyOff=fixture(false);
+  fLegacyOff.ctl.boot();fLegacyOff.clean();
+  assert.deepEqual(fLegacyOff.ctl.preferences(),{mode:"off",threshold:100});
   f.ctl.setEnabled(true);
   assert.deepEqual(f.ctl.snapshot(),{enabled:true,mounted:6,folded:2,opened:0});
   assert.equal(r.btn.textContent,"（已折叠，点击查看）");
