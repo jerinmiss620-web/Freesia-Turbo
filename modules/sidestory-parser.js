@@ -272,7 +272,8 @@ export function splitStoryParts(text,range,excluded=[]){
   if(details.malformed||details.ranges.length<=1)return [{start:range.bodyStart,end:range.bodyEnd}];
   // Prefix attaches to the first part; gaps attach to the preceding part;
   // suffix to the last. Concatenation is byte-for-byte the original body.
-  return details.ranges.map((r,i)=>({start:range.bodyStart+(i===0?0:r.start),end:range.bodyStart+(details.ranges[i+1]?.start??body.length)}));
+  // Reading includes the interludes, but deleting one play must leave them alone.
+  return details.ranges.map((r,i)=>({detailStart:range.bodyStart+r.start,detailEnd:range.bodyStart+r.end,start:range.bodyStart+(i===0?0:r.start),end:range.bodyStart+(details.ranges[i+1]?.start??body.length)}));
 }
 function titleFor(raw){
   const m=/<summary\b[^>]*>([\s\S]{0,500}?)<\/summary\s*>|<h[1-6]\b[^>]*>([\s\S]{0,500}?)<\/h[1-6]\s*>|^\s*#{1,6}\s+([^\r\n]{1,160})/im.exec(raw.slice(0,3000));
