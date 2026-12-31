@@ -228,24 +228,30 @@ ${profileMarkup()}
   <div class="lt-row"><b>聊天显示 · ST / TT</b><span class="lt-badge-pill" data-m="fps"></span></div>
   <div class="lt-sub-status" data-m="config" style="white-space:pre-line"></div>
   <div class="lt-sub-status">重卡起点 · 模型流式开，助手深度 2、忽略隐藏开、折叠仅前端、Blob 关、跳过前端高亮开、允许流式关。普通分页加载 10 条。</div>
-  <label class="lt-switch-label"><input type="checkbox" data-m="fake">🌊 假流式显示 · 减少流式期间反复重绘</label>
-  <div class="lt-sub-status" data-m="fakeStatus"></div>
-  <div class="lt-sub-status">开启时联动加载 10 条、10 FPS、助手深度 2，保留更低值。忽略隐藏、仅折叠前端、跳过高亮，关闭助手流式与 Blob。关掉假流式可保留设置做对照。</div>
-  <div class="lt-row"><button type="button" class="lt-btn" data-m="tune">补齐联动设置</button>
-    <button type="button" class="lt-btn" data-m="undoTune">恢复联动前设置</button></div>
-  <div class="lt-sub-status" role="status" data-m="tuneStatus"></div>
-  <div class="lt-row">
-    <select data-m="target" aria-label="流式传输帧速率">
-      <option value="auto">根据上次测试建议</option>
-      <option value="15">轻度 · 15 FPS</option><option value="10" selected>稳定 · 10 FPS</option><option value="5">保守 · 5 FPS</option>
-    </select>
-    <button type="button" class="lt-btn" data-m="apply">应用并保存</button>
-    <button type="button" class="lt-btn" data-m="restore">恢复原值</button>
+  <div class="lt-sub-section">
+    <label class="lt-switch-label"><input type="checkbox" data-m="fake">🌊 假流式显示 · 减少流式期间反复重绘</label>
+    <div class="lt-sub-status" data-m="fakeStatus"></div>
+    <div class="lt-sub-status">开启时联动加载 10 条、10 FPS、助手深度 2，保留更低值。忽略隐藏、仅折叠前端、跳过高亮，关闭助手流式与 Blob。关掉假流式可保留设置做对照。</div>
+    <div class="lt-row"><button type="button" class="lt-btn" data-m="tune">补齐联动设置</button>
+      <button type="button" class="lt-btn" data-m="undoTune">恢复联动前设置</button></div>
+    <div class="lt-sub-status" role="status" data-m="tuneStatus"></div>
   </div>
-  <div class="lt-sub-status">会更改酒馆原生流式帧率，测试后请恢复。不会提高已有的低帧率。其他限帧扩展请先关闭。</div>
-  <label class="lt-switch-label"><input type="checkbox" data-m="visual">滑动和流式期间减少动效（保留主题毛玻璃）</label>
-  <label class="lt-switch-label"><input type="checkbox" data-m="extend">回复结束后再减效 2 秒（仅聊天外层）</label>
-  <div class="lt-sub-status" data-m="applyMessage"></div>
+  <div class="lt-sub-section">
+    <div class="lt-row">
+      <select data-m="target" aria-label="流式传输帧速率">
+        <option value="auto">根据上次测试建议</option>
+        <option value="15">轻度 · 15 FPS</option><option value="10" selected>稳定 · 10 FPS</option><option value="5">保守 · 5 FPS</option>
+      </select>
+      <button type="button" class="lt-btn" data-m="apply">应用并保存</button>
+      <button type="button" class="lt-btn" data-m="restore">恢复原值</button>
+    </div>
+    <div class="lt-sub-status">会更改酒馆原生流式帧率，测试后请恢复。不会提高已有的低帧率。其他限帧扩展请先关闭。</div>
+  </div>
+  <div class="lt-sub-section">
+    <label class="lt-switch-label"><input type="checkbox" data-m="visual">滑动和流式期间减少动效（保留主题毛玻璃）</label>
+    <label class="lt-switch-label"><input type="checkbox" data-m="extend">回复结束后再减效 2 秒（仅聊天外层）</label>
+    <div class="lt-sub-status" data-m="applyMessage"></div>
+  </div>
 </div>`;
 
 export const mobileBoostMarkup = `${mobileBoostCoreMarkup}\n${mobileFoldMarkup}`;

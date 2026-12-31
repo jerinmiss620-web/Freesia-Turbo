@@ -299,7 +299,7 @@ export function createTurboSuite({ loadJumpHost, fakeStream, hiddenFloors, openS
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.25";
+  const VERSION = "1.5.26";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -16978,19 +16978,21 @@ button.lt-btn.danger {
                 </label>
                 <span class="lt-badge-pill lt-uiboost-badge">未开启</span>
               </div>
-              <div class="lt-row" style="gap:8px;">
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-persona"><span>人设头像懒加载</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-recent"><span>最近聊天缓存</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-bg"><span>背景墙渲染隔离</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-bgdefer"><span>背景切换延迟</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-stylededup"><span>楼层重复样式去重</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-regexdefer"><span>正则抽屉延迟</span></label>
+              <div class="lt-sub-section">
+                <div class="lt-row" style="gap:8px;">
+                  <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-persona"><span>人设头像懒加载</span></label>
+                  <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-recent"><span>最近聊天缓存</span></label>
+                  <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-bg"><span>背景墙渲染隔离</span></label>
+                  <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-bgdefer"><span>背景切换延迟</span></label>
+                  <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-stylededup"><span>楼层重复样式去重</span></label>
+                  <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-ub-opt-regexdefer"><span>正则抽屉延迟</span></label>
+                </div>
+                <div class="lt-row">
+                  <button type="button" class="lt-btn lt-ub-clear-recent" style="flex:1;">清空最近聊天缓存</button>
+                  <button type="button" class="lt-btn lt-ub-restore-imgs">恢复人设图</button>
+                </div>
+                <div class="lt-sub-status lt-uiboost-status">关闭状态</div>
               </div>
-              <div class="lt-row">
-                <button type="button" class="lt-btn lt-ub-clear-recent" style="flex:1;">清空最近聊天缓存</button>
-                <button type="button" class="lt-btn lt-ub-restore-imgs">恢复人设图</button>
-              </div>
-              <div class="lt-sub-status lt-uiboost-status">关闭状态</div>
             </div>
 
             <div class="lt-box lt-boost-box">
@@ -17028,19 +17030,21 @@ button.lt-btn.danger {
                 </label>
                 <span class="lt-badge-pill lt-regex-badge">未开启</span>
               </div>
-              <div class="lt-row" style="gap:8px;">
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-rx-opt-prefilter"><span>字面量快筛</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-rx-opt-cache"><span>跨度缓存</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-rx-opt-redos"><span>回溯熔断</span></label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-rx-opt-batch"><span>开关合并</span></label>
+              <div class="lt-sub-section">
+                <div class="lt-row" style="gap:8px;">
+                  <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-rx-opt-prefilter"><span>字面量快筛</span></label>
+                  <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-rx-opt-cache"><span>跨度缓存</span></label>
+                  <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-rx-opt-redos"><span>回溯熔断</span></label>
+                  <label class="lt-switch-label" style="font-weight:500;font-size:12px;"><input type="checkbox" class="lt-rx-opt-batch"><span>开关合并</span></label>
+                </div>
+                <div class="lt-row">
+                  <button type="button" class="lt-btn primary lt-rx-scan-btn" style="flex:1;">🧪 全库排毒体检</button>
+                  <button type="button" class="lt-btn lt-rx-scan-stop" style="display:none;">停止</button>
+                  <button type="button" class="lt-btn lt-rx-clear-btn">清缓存</button>
+                  <button type="button" class="lt-btn lt-rx-untrip-all">解熔断</button>
+                </div>
+                <div class="lt-sub-status lt-regex-status">关闭状态</div>
               </div>
-              <div class="lt-row">
-                <button type="button" class="lt-btn primary lt-rx-scan-btn" style="flex:1;">🧪 全库排毒体检</button>
-                <button type="button" class="lt-btn lt-rx-scan-stop" style="display:none;">停止</button>
-                <button type="button" class="lt-btn lt-rx-clear-btn">清缓存</button>
-                <button type="button" class="lt-btn lt-rx-untrip-all">解熔断</button>
-              </div>
-              <div class="lt-sub-status lt-regex-status">关闭状态</div>
               <details class="lt-details lt-rx-detox-details">
                 <summary>🧪 展开排毒结果 / 已熔断毒正则 / 🦀 Rust WASM 底座</summary>
                 <div class="lt-diag-block">
@@ -17083,17 +17087,21 @@ button.lt-btn.danger {
                 <span class="lt-section-label">🗂️ 大型资源库面板加速（默认关闭 · 零改酒馆核心）</span>
                 <span class="lt-badge-pill lt-lib-badge">未开启</span>
               </div>
-              <div class="lt-row" style="gap:10px;">
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="覆盖 #rm_print_characters_block：新增头像增量懒加载与异步解码 + 自适应行高 content-visibility 渲染隔离（保护拖拽/多选/焦点）">
+              <div class="lt-sub-section">
+                <label class="lt-switch-label" style="font-weight:600;font-size:12.5px;" title="覆盖 #rm_print_characters_block：新增头像增量懒加载与异步解码 + 自适应行高 content-visibility 渲染隔离（保护拖拽/多选/焦点）">
                   <input type="checkbox" class="lt-lib-char-chk">
                   <span>角色卡列表加速 · 懒加载与渲染隔离</span>
                 </label>
-                <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="覆盖 #WorldInfo / #world_popup_entries_list：折叠条目渲染隔离（展开/Select2 全豁免）+ 复用世界书缓存">
+              </div>
+              <div class="lt-sub-section">
+                <label class="lt-switch-label" style="font-weight:600;font-size:12.5px;" title="覆盖 #WorldInfo / #world_popup_entries_list：折叠条目渲染隔离（展开/Select2 全豁免）+ 复用世界书缓存">
                   <input type="checkbox" class="lt-lib-wi-chk">
                   <span>世界书列表加速 · 折叠条目隔离</span>
                 </label>
               </div>
-              <div class="lt-sub-status lt-lib-status">关闭状态（不改动原生分页、搜索、排序与编辑行为）</div>
+              <div class="lt-sub-section">
+                <div class="lt-sub-status lt-lib-status">关闭状态（不改动原生分页、搜索、排序与编辑行为）</div>
+              </div>
             </div>
 
             ${chatMediaGuard ? `
@@ -17102,27 +17110,37 @@ button.lt-btn.danger {
                 <span class="lt-section-label">🎭 重卡音画降负（可选 · 默认关闭）</span>
                 <span class="lt-badge-pill lt-cmg-badge">未开启</span>
               </div>
-              <label class="lt-switch-label" title="彻底拦截聊天正文、同源内嵌卡片以及卡片逃逸到主页面的 BGM、音效、内置播放器加载与播放，不影响酒馆原生提示音，不改动卡数据">
-                <input type="checkbox" class="lt-cmg-audio-chk">
-                <span>🔇 禁止角色卡音乐加载与发声（含宿主页逃逸播放器）</span>
-              </label>
-              <div class="lt-sub-status">受限说明：开启后将彻底阻止角色卡正文、同源内嵌卡片以及逃逸到外层主页面的卡内播放器加载与出声（点播放也无声；酒馆自带消息提示音不受影响，纯跨域外链网页弹窗受浏览器隔离限制）。若需要听卡内音乐或音效，请勿开启此项。</div>
-              <label class="lt-switch-label" title="暂停当前屏幕及历史消息（含同源内嵌卡片与逃逸浮层）里正在无限循环的 CSS 与 WAAPI(.animate) 动画，冻结持续空转的 requestAnimationFrame 帧循环，并让静置卡片内状态栏等 setInterval 轮询定时刷新进入省电休眠（点击卡片或收到新回复立即唤醒），不影响一次性淡入和点击交互">
-                <input type="checkbox" class="lt-cmg-anim-chk">
-                <span>🧊 冻结消息内无限循环动画与帧循环（含 CSS / WAAPI / rAF / 静置定时刷新）</span>
-              </label>
-              <div class="lt-sub-status">受限说明：开启后当前楼、历史楼与逃逸浮层中的飘雪、转圈、WAAPI .animate() 无限循环及 JS requestAnimationFrame 都会在首屏过渡后冻结省电；卡片内状态栏等后台 setInterval 定时轮询在静置超过 2.5 秒后也会自动休眠（点击卡片交互或收到 AI 新回复立即唤醒同步）；一次性淡入动效不受影响。</div>
-              <label class="lt-switch-label" title="固化同源内嵌卡片中的 100vh 高度并熔断无休止撑高循环，防止手机端开场白卡片无限拉长与持续重排发烫">
-                <input type="checkbox" class="lt-cmg-layout-chk">
-                <span>📐 阻止卡片无限撑高（防 100vh 死循环）</span>
-              </label>
-              <div class="lt-sub-status">受限说明：开启后会将同源内嵌卡片里的 100vh 高度折算为固定像素并对连续暴走增高的消息 iframe 自动限高滚动，彻底止住无限延伸重排；正常卡片内容可内部滚动查看，关闭后立即恢复原样式。</div>
-              <label class="lt-switch-label" title="切聊稳定后按已挂载/可见卡片分批检查高耗特效，只降级确认的卡片节点及同源隔离内容，不覆盖 UI 主题">
-                <input type="checkbox" class="lt-cmg-effects-chk">
-                <span>🫥 降级角色卡毛玻璃与重阴影</span>
-              </label>
-              <div class="lt-sub-status">受限说明：切聊稳定后分批降级已挂载或可见的正文卡片、同源 iframe 与已识别卡片浮层中的毛玻璃、重阴影及 blur/drop-shadow。保留轻阴影、边框和正常亮度；不覆盖 .mes、.mes_block、.mes_text、头像容器与 UI 主题，关闭即恢复。来源不明的浮层不处理。</div>
-              <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频、动效、自适应高度与毛玻璃特效全部正常加载运行）</div>
+              <div class="lt-sub-section">
+                <label class="lt-switch-label" title="彻底拦截聊天正文、同源内嵌卡片以及卡片逃逸到主页面的 BGM、音效、内置播放器加载与播放，不影响酒馆原生提示音，不改动卡数据">
+                  <input type="checkbox" class="lt-cmg-audio-chk">
+                  <span>🔇 禁止角色卡音乐加载与发声（含宿主页逃逸播放器）</span>
+                </label>
+                <div class="lt-sub-status">受限说明：开启后将彻底阻止角色卡正文、同源内嵌卡片以及逃逸到外层主页面的卡内播放器加载与出声（点播放也无声；酒馆自带消息提示音不受影响，纯跨域外链网页弹窗受浏览器隔离限制）。若需要听卡内音乐或音效，请勿开启此项。</div>
+              </div>
+              <div class="lt-sub-section">
+                <label class="lt-switch-label" title="暂停当前屏幕及历史消息（含同源内嵌卡片与逃逸浮层）里正在无限循环的 CSS 与 WAAPI(.animate) 动画，冻结持续空转的 requestAnimationFrame 帧循环，并让静置卡片内状态栏等 setInterval 轮询定时刷新进入省电休眠（点击卡片或收到新回复立即唤醒），不影响一次性淡入和点击交互">
+                  <input type="checkbox" class="lt-cmg-anim-chk">
+                  <span>🧊 冻结消息内无限循环动画与帧循环（含 CSS / WAAPI / rAF / 静置定时刷新）</span>
+                </label>
+                <div class="lt-sub-status">受限说明：开启后当前楼、历史楼与逃逸浮层中的飘雪、转圈、WAAPI .animate() 无限循环及 JS requestAnimationFrame 都会在首屏过渡后冻结省电；卡片内状态栏等后台 setInterval 定时轮询在静置超过 2.5 秒后也会自动休眠（点击卡片交互或收到 AI 新回复立即唤醒同步）；一次性淡入动效不受影响。</div>
+              </div>
+              <div class="lt-sub-section">
+                <label class="lt-switch-label" title="固化同源内嵌卡片中的 100vh 高度并熔断无休止撑高循环，防止手机端开场白卡片无限拉长与持续重排发烫">
+                  <input type="checkbox" class="lt-cmg-layout-chk">
+                  <span>📐 阻止卡片无限撑高（防 100vh 死循环）</span>
+                </label>
+                <div class="lt-sub-status">受限说明：开启后会将同源内嵌卡片里的 100vh 高度折算为固定像素并对连续暴走增高的消息 iframe 自动限高滚动，彻底止住无限延伸重排；正常卡片内容可内部滚动查看，关闭后立即恢复原样式。</div>
+              </div>
+              <div class="lt-sub-section">
+                <label class="lt-switch-label" title="切聊稳定后按已挂载/可见卡片分批检查高耗特效，只降级确认的卡片节点及同源隔离内容，不覆盖 UI 主题">
+                  <input type="checkbox" class="lt-cmg-effects-chk">
+                  <span>🫥 降级角色卡毛玻璃与重阴影</span>
+                </label>
+                <div class="lt-sub-status">受限说明：切聊稳定后分批降级已挂载或可见的正文卡片、同源 iframe 与已识别卡片浮层中的毛玻璃、重阴影及 blur/drop-shadow。保留轻阴影、边框和正常亮度；不覆盖 .mes、.mes_block、.mes_text、头像容器与 UI 主题，关闭即恢复。来源不明的浮层不处理。</div>
+              </div>
+              <div class="lt-sub-section">
+                <div class="lt-sub-status lt-cmg-status">关闭状态（原卡音频、动效、自适应高度与毛玻璃特效全部正常加载运行）</div>
+              </div>
             </div>` : ""}
 
             ${nativeCssRelief ? `
@@ -17154,33 +17172,43 @@ button.lt-btn.danger {
                 <span class="lt-section-label">✨ 进阶：前端网络与模板协同加速</span>
                 <span class="lt-badge-pill lt-fb-badge">未开启</span>
               </div>
-              <div class="lt-row" style="gap:8px;">
+              <div class="lt-sub-section">
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="启动时直接给 #character_template / #user_avatar_template / #inline_avatar_template 里的 img 打上 loading=lazy 与 decoding=async，克隆天生带懒加载、零观察器开销">
                   <input type="checkbox" class="lt-fb-tpl-chk">
                   <span>🏷️ 头像懒加载优化 · 模板预标记</span>
                 </label>
+              </div>
+              <div class="lt-sub-section">
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="将并发的 POST /api/settings/save 严格按顺序串行排队，防止多扩展同时写盘互相覆盖">
                   <input type="checkbox" class="lt-fb-saveq-chk">
                   <span>📦 设置保存防丢队列 · 串行排队写盘</span>
                 </label>
+              </div>
+              <div class="lt-sub-section">
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="请求背景列表时同步并发预取背景文件夹列表，缩短首次打开背景面板的等待时间">
                   <input type="checkbox" class="lt-fb-bgpar-chk">
                   <span>🚀 背景图库预加载 · 并发预取</span>
                 </label>
+              </div>
+              <div class="lt-sub-section">
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="仅从已启用助手脚本中提取官方白名单 MVU 框架 URL，在酒馆空闲时预热进浏览器 HTTP 缓存（绝不执行代码、绝不修改角色卡）">
                   <input type="checkbox" class="lt-fb-mvu-chk">
                   <span>🔥 MVU 框架提前预热 · 空闲只读缓存</span>
                 </label>
+              </div>
+              <div class="lt-sub-section">
                 <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="仅在同时使用柏宝箱(ST-BaiBai-Tools)管理大预设时按需开启：自动回收切预设后脱离 DOM 的旧 Sortable 实例，不影响正在进行的拖拽">
                   <input type="checkbox" class="lt-fb-sortable-chk">
                   <span>🧹 柏宝箱防内存泄漏 · 离屏 Sortable 回收</span>
                 </label>
               </div>
-              <div class="lt-row">
-                <button type="button" class="lt-btn lt-fb-mvu-now" style="padding:2px 8px;font-size:12px;" title="立即执行一次 MVU 白名单只读预热（仅在勾选 MVU 外链空闲预热时生效）">立即预热 MVU</button>
-                <button type="button" class="lt-btn lt-fb-refresh-overlap" style="padding:2px 8px;font-size:12px;" title="重新检测页面中同时启用的同类优化扩展">刷新同类扩展检测</button>
+              <div class="lt-sub-section">
+                <div class="lt-row">
+                  <button type="button" class="lt-btn lt-fb-mvu-now" style="padding:2px 8px;font-size:12px;" title="立即执行一次 MVU 白名单只读预热（仅在勾选 MVU 外链空闲预热时生效）">立即预热 MVU</button>
+                  <button type="button" class="lt-btn lt-fb-refresh-overlap" style="padding:2px 8px;font-size:12px;" title="重新检测页面中同时启用的同类优化扩展">刷新同类扩展检测</button>
+                </div>
+                <div class="lt-sub-status lt-fb-status">关闭状态</div>
               </div>
-              <div class="lt-sub-status lt-fb-status">关闭状态</div>
             </div>
           </div>
 
