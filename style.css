@@ -575,6 +575,81 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
         cursor:pointer!important;
       }
     }
+    /* Keep reasoning details ultra-minimal, single-line, and left-aligned across themes. */
+    & > .mes_block > .mes_reasoning_details {
+      display:block!important;grid-column:1/-1!important;grid-row:auto!important;
+      justify-self:stretch!important;width:100%!important;min-width:0!important;max-width:none!important;
+      margin:2px 0 4px!important;padding:0!important;border:0!important;border-radius:0!important;
+      outline:0!important;background:none!important;box-shadow:none!important;text-shadow:none!important;
+      filter:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+      animation:none!important;transition:none!important;position:static!important;transform:none!important;
+      text-align:start!important;
+      & > .mes_reasoning_summary {
+        display:flex!important;flex-flow:row wrap!important;align-items:center!important;
+        justify-content:flex-start!important;gap:6px!important;width:100%!important;min-width:0!important;
+        margin:0!important;padding:0!important;border:0!important;border-radius:0!important;outline:0!important;
+        background:none!important;box-shadow:none!important;text-shadow:none!important;filter:none!important;
+        -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+        animation:none!important;transition:none!important;position:static!important;transform:none!important;
+        list-style:none!important;
+        &::-webkit-details-marker {display:none!important}
+        &::before,&::after {content:none!important;display:none!important}
+        & > .mes_reasoning_header_block {
+          display:inline-flex!important;align-items:center!important;justify-content:flex-start!important;
+          flex:0 1 auto!important;width:auto!important;min-width:0!important;max-width:100%!important;
+          margin:0!important;padding:0!important;border:0!important;outline:0!important;background:none!important;
+          box-shadow:none!important;text-shadow:none!important;filter:none!important;
+          -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+          animation:none!important;transition:none!important;position:static!important;transform:none!important;
+          &::before,&::after {content:none!important;display:none!important}
+          & > .mes_reasoning_header {
+            display:inline-flex!important;flex-flow:row nowrap!important;align-items:center!important;
+            justify-content:flex-start!important;gap:5px!important;width:auto!important;min-width:0!important;
+            max-width:100%!important;margin:0!important;padding:3px 9px!important;border-radius:999px!important;
+            border:1px solid color-mix(in srgb,var(--ft-history-ink) 20%,transparent)!important;
+            background:color-mix(in srgb,var(--ft-history-ink) 6%,var(--ft-history-paper))!important;
+            color:var(--ft-history-ink)!important;font-size:var(--ft-history-small)!important;
+            font-weight:400!important;line-height:1.4!important;outline:0!important;
+            box-shadow:none!important;text-shadow:none!important;filter:none!important;
+            -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+            animation:none!important;transition:none!important;position:static!important;transform:none!important;
+            cursor:pointer!important;white-space:nowrap!important;
+            &::before,&::after {content:none!important;display:none!important}
+            & > .mes_reasoning_header_title {
+              display:block!important;flex:0 1 auto!important;min-width:0!important;max-width:100%!important;
+              margin:0!important;padding:0!important;white-space:nowrap!important;
+              overflow:hidden!important;text-overflow:ellipsis!important;line-height:1.4!important;
+              color:inherit!important;font-size:inherit!important;font-weight:inherit!important;
+              border:0!important;background:none!important;box-shadow:none!important;text-shadow:none!important;
+              &::before,&::after {content:none!important;display:none!important}
+            }
+            & > .mes_reasoning_arrow {
+              flex:0 0 auto!important;margin:0!important;padding:0!important;
+              font-size:.85em!important;line-height:1!important;color:inherit!important;
+              opacity:.8!important;transform:none!important;translate:none!important;position:static!important;
+            }
+          }
+        }
+        & > .mes_reasoning_actions {
+          display:inline-flex!important;align-items:center!important;justify-content:flex-start!important;
+          gap:4px!important;flex:0 0 auto!important;margin:0!important;padding:0!important;
+          border:0!important;outline:0!important;background:none!important;box-shadow:none!important;
+          filter:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+          animation:none!important;transition:none!important;position:static!important;transform:none!important;
+        }
+      }
+      & > .mes_reasoning {
+        display:block!important;width:100%!important;min-width:0!important;box-sizing:border-box!important;
+        margin:4px 0 0!important;padding:6px 10px!important;border-radius:8px!important;
+        border:1px solid color-mix(in srgb,var(--ft-history-ink) 14%,transparent)!important;
+        background:color-mix(in srgb,var(--ft-history-ink) 4%,var(--ft-history-paper))!important;
+        color:color-mix(in srgb,var(--ft-history-ink) 86%,var(--ft-history-paper))!important;
+        font-size:var(--ft-history-small)!important;line-height:1.5!important;text-align:start!important;
+        overflow-wrap:anywhere!important;outline:0!important;box-shadow:none!important;text-shadow:none!important;
+        filter:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+        animation:none!important;transition:none!important;position:static!important;transform:none!important;
+      }
+    }
     & > .mes_block > .ft-hidden-raw {
       grid-column:1/-1!important;grid-row:auto!important;justify-self:start!important;align-self:center!important;
       margin:2px 0!important;padding:3px 10px!important;border-radius:999px!important;

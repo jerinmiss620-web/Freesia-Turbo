@@ -2,6 +2,11 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.5.28 (2027-01-01)
+
+- 修复展开历史轻量卡片时部分主题将思维链标题（`.mes_reasoning_header`）挤压成竖排换行且居中漂移的问题。
+- 统一将历史轻量展开态下的思维链（`.mes_reasoning_details`）渲染为极简样式：标题胶囊强制左对齐、单行不换行（`white-space: nowrap`），剥离所有主题背景渐变、毛玻璃、阴影、滤镜、动画与轮廓，展开内容框采用轻边框简洁排版并保留原有滚动限高。
+
 ## v1.5.27 (2027-01-01)
 
 - 「酒馆原生 CSS 减负」新增自动补全弹窗布局隔离：对 `.autoComplete`、`.autoComplete-details` 添加 `contain: layout style`，对 `.autoComplete > li`、`.autoComplete_list > li` 添加 `content-visibility: auto`，减少 1800 楼输入/删除 `/chat-jump 10` 等参数时弹窗变动引发的整页 `#document` 全量重排（实测基线 Trace 中关闭加速侠与 TLE 仍存在 2.8s～9.1s 的 `AutoComplete.js:updatePosition` 全量 Layout）。
