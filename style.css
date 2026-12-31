@@ -487,12 +487,29 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
     & > .mes_block > .ch_name > .flex1 > .flex-container > :not(.name_text,.timestamp) {
       grid-column:1/-1!important;grid-row:auto!important;min-width:0!important;
     }
+    /* Keep injected header items (e.g. model icon SVG) anchored cleanly instead
+       of escaping via absolute positioning or floating centered in the card. */
+    & > .mes_block > .ch_name > :not(.flex1,.name_text,.timestamp,.mes_buttons),
+    & > .mes_block > .ch_name > .flex1 > :not(.flex-container,.name_text,.timestamp,.mes_buttons),
+    & > .mes_block > .ch_name > .flex1 > .flex-container > :not(.name_text,.timestamp,.mes_buttons) {
+      position:relative!important;inset:auto!important;translate:none!important;transform:none!important;
+      justify-self:start!important;align-self:center!important;margin-inline:0!important;max-width:100%!important;
+    }
     & > .mes_block > .ch_name > .mes_buttons {
       display:flex!important;align-items:center!important;justify-content:flex-end!important;
-      flex-flow:row wrap!important;gap:4px!important;overflow:visible!important;
-      position:relative!important;padding-block:2px!important;
+      flex-flow:row wrap!important;gap:6px!important;overflow:visible!important;
+      position:relative!important;padding-block:4px 2px!important;margin-top:2px!important;
+      /* Keep each button as a containing block so theme ::before/::after icons
+         with position:absolute stay centered inside their own button instead of
+         escaping and stacking at the center of .mes_buttons. */
+      & > :not(.extraMesButtons),
+      & > .extraMesButtons > .mes_button {
+        position:relative!important;inset:auto!important;translate:none!important;transform:none!important;
+        margin:0!important;float:none!important;flex:0 0 auto!important;
+        align-items:center!important;justify-content:center!important;
+      }
       & > .extraMesButtons {
-        flex-wrap:wrap!important;max-width:100%!important;min-width:0!important;
+        flex-wrap:wrap!important;max-width:100%!important;min-width:0!important;gap:6px!important;
         overflow:visible!important;align-items:center!important;justify-content:flex-end!important;
       }
       & > .mes_button, & > .extraMesButtons > .mes_button {
@@ -500,8 +517,7 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
         box-shadow:none!important;text-shadow:none!important;
       }
       & > .mes_edit, & > .extraMesButtonsHint {
-        position:static!important;inset:auto!important;translate:none!important;transform:none!important;
-        margin:0!important;cursor:pointer!important;
+        cursor:pointer!important;
       }
     }
     & > .mes_block > .mes_text {
