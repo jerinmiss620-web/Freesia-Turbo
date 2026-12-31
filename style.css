@@ -384,14 +384,13 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
   /* Only the closed card masks action containers. Do not override native
      or extension display choices on individual commands in an open row. */
   & > :is(.avatar,.swipe_left,.swipeRightBlock),
-  & > .mesAvatarWrapper > :not(.mes_timer,.mesIDDisplay,.tokenCounterDisplay),
-  & > .mes_block > .ch_name > .flex1 > .flex-container > .mes_ghost {display:none!important}
+  & > .mesAvatarWrapper > :not(.mes_timer,.mesIDDisplay,.tokenCounterDisplay) {display:none!important}
   &[data-ft-hidden-floor="folded"] {
     & > :not(.mesAvatarWrapper,.mes_block,.del_checkbox),
     & > .mes_block > :not(.ch_name,.ft-hidden-toggle),
-    & > .mes_block > .ch_name > :not(.flex1,.name_text,.timestamp),
-    & > .mes_block > .ch_name > .flex1 > :not(.flex-container,.name_text,.timestamp),
-    & > .mes_block > .ch_name > .flex1 > .flex-container > :not(.name_text,.timestamp) {display:none!important}
+    & > .mes_block > .ch_name > :not(.flex1,.name_text,.mes_ghost,.timestamp,.timestamp-icon,.icon-svg),
+    & > .mes_block > .ch_name > .flex1 > :not(.flex-container,.name_text,.mes_ghost,.timestamp,.timestamp-icon,.icon-svg),
+    & > .mes_block > .ch_name > .flex1 > .flex-container > :not(.name_text,.mes_ghost,.timestamp,.timestamp-icon,.icon-svg) {display:none!important}
   }
 
   &, & > :where(.mesAvatarWrapper,.mes_block),
@@ -399,7 +398,7 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
   & > :where(.mes_block) > :where(.ft-hidden-toggle,.ch_name,.mes_text),
   & > :where(.mes_block) > :where(.ch_name) > :where(.mes_buttons,.flex1),
   & > :where(.mes_block) > :where(.ch_name) > :where(.flex1) > :where(.flex-container),
-  & > :where(.mes_block) > :where(.ch_name) :where(.name_text,.timestamp) {
+  & > :where(.mes_block) > :where(.ch_name) :where(.name_text,.mes_ghost,.timestamp,.timestamp-icon,.icon-svg) {
     transition:none!important;animation:none!important;
     filter:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;
     text-shadow:none!important;box-shadow:none!important;background:none!important;
@@ -413,7 +412,7 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
     color:var(--ft-history-ink)!important;pointer-events:auto!important;
     &::before,&::after {animation:none!important;transition:none!important;filter:none!important;
       box-shadow:none!important;text-shadow:none!important;background:none!important;backdrop-filter:none!important}
-    &:not(.ft-hidden-toggle)::before,&::after {content:none!important;display:none!important}
+    &:not(.ft-hidden-toggle,.mes_ghost)::before,&::after {content:none!important;display:none!important}
   }
   & {
     display:grid!important;grid-template-areas:none!important;
@@ -428,18 +427,43 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
   &[data-ft-hidden-floor="folded"] {cursor:pointer!important}
   & > .del_checkbox {position:absolute!important;inset-inline-start:0!important;z-index:2!important}
   & > .mes_block, & > .mes_block > .ch_name,
-  & > .mes_block > .ch_name > .flex1, & > .mes_block > .ch_name > .flex1 > .flex-container {
+  & > .mes_block > .ch_name > .flex1 {
     display:contents!important;
+  }
+  /* Row 2 keeps name + ghost on the left and timestamp + model icon on the right
+     using ST's own flex container, preserving original DOM order and zero overlap. */
+  & > .mes_block > .ch_name > .flex1 > .flex-container {
+    display:flex!important;grid-area:2/1/3/4!important;
+    flex-flow:row nowrap!important;align-items:center!important;justify-content:flex-start!important;
+    gap:5px!important;min-width:0!important;width:100%!important;overflow:hidden!important;
+    align-self:center!important;padding-block:1px!important;
+  }
+  &[data-ft-full-name] > .mes_block > .ch_name > .flex1 > .flex-container {
+    flex-wrap:wrap!important;overflow:visible!important;
   }
 
   /* The two header tracks stay in place when the user opens the body. */
   & > .mes_block > .ch_name .name_text {
-    display:block!important;grid-area:2/1/3/2!important;align-self:center!important;text-align:start!important;
+    display:block!important;order:1!important;flex:0 1 auto!important;min-width:0!important;
+    align-self:center!important;text-align:start!important;
     white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;
     font-size:inherit!important;font-weight:600!important;line-height:1.4!important;cursor:pointer!important;
   }
   &[data-ft-full-name] > .mes_block > .ch_name .name_text {
-    white-space:normal!important;overflow-wrap:anywhere!important;cursor:text!important;
+    flex:1 1 auto!important;white-space:normal!important;overflow-wrap:anywhere!important;cursor:text!important;
+  }
+  & > .mes_block > .ch_name .mes_ghost {
+    display:inline-flex!important;order:2!important;flex:0 0 auto!important;
+    align-items:center!important;justify-content:center!important;align-self:center!important;
+    font-size:var(--ft-history-small)!important;line-height:1!important;
+    color:color-mix(in srgb,var(--ft-history-ink) 68%,var(--ft-history-paper))!important;
+    font-family:var(--fa-style-family-classic,"Font Awesome 6 Free"),"Font Awesome 7 Free","Font Awesome 5 Free"!important;
+    font-weight:900!important;font-style:normal!important;
+    &::before {
+      display:block!important;position:static!important;transform:none!important;
+      translate:none!important;font-family:inherit!important;font-weight:inherit!important;
+      font-size:inherit!important;line-height:1!important;color:inherit!important;
+    }
   }
   & > .mesAvatarWrapper {
     display:flex!important;grid-area:1/1/2/3!important;align-self:center!important;
@@ -461,8 +485,16 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
   & > .mesAvatarWrapper > .mesIDDisplay {order:1!important;font-weight:600!important;color:var(--ft-history-ink)!important}
   & > .mesAvatarWrapper > .mes_timer {order:2!important}
   & > .mesAvatarWrapper > .tokenCounterDisplay {order:3!important}
-  & > .mes_block > .ch_name .timestamp {grid-area:2/2/3/4!important;text-align:end!important}
+  & > .mes_block > .ch_name .timestamp {
+    order:3!important;flex:0 0 auto!important;margin-inline-start:auto!important;
+    text-align:end!important;white-space:nowrap!important;
+  }
   & > .mes_block > .ch_name .timestamp > * {display:none!important}
+  & > .mes_block > .ch_name :is(.timestamp-icon,.icon-svg) {
+    display:block!important;order:4!important;flex:0 0 auto!important;align-self:center!important;
+    height:1em!important;width:auto!important;max-width:1.25em!important;
+    font-size:var(--ft-history-small)!important;opacity:.78!important;
+  }
   & > .mes_block > .ft-hidden-toggle {
     grid-area:1/3/2/4!important;appearance:none!important;display:grid!important;
     place-items:center!important;place-self:center end!important;
@@ -482,16 +514,15 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
        Preserve the host hierarchy, including direct-child selectors and iframe state. */
     & > :not(.mesAvatarWrapper,.mes_block,.del_checkbox),
     & > .mes_block > :not(.ch_name,.ft-hidden-toggle),
-    & > .mes_block > .ch_name > :not(.flex1,.name_text,.timestamp),
-    & > .mes_block > .ch_name > .flex1 > :not(.flex-container,.name_text,.timestamp),
-    & > .mes_block > .ch_name > .flex1 > .flex-container > :not(.name_text,.timestamp) {
+    & > .mes_block > .ch_name > :not(.flex1,.name_text,.mes_ghost,.timestamp,.timestamp-icon,.icon-svg),
+    & > .mes_block > .ch_name > .flex1 > :not(.flex-container,.name_text,.mes_ghost,.timestamp,.timestamp-icon,.icon-svg),
+    & > .mes_block > .ch_name > .flex1 > .flex-container > :not(.name_text,.mes_ghost,.timestamp,.timestamp-icon,.icon-svg) {
       grid-column:1/-1!important;grid-row:auto!important;min-width:0!important;
     }
-    /* Keep injected header items (e.g. model icon SVG) anchored cleanly instead
-       of escaping via absolute positioning or floating centered in the card. */
-    & > .mes_block > .ch_name > :not(.flex1,.name_text,.timestamp,.mes_buttons),
-    & > .mes_block > .ch_name > .flex1 > :not(.flex-container,.name_text,.timestamp,.mes_buttons),
-    & > .mes_block > .ch_name > .flex1 > .flex-container > :not(.name_text,.timestamp,.mes_buttons) {
+    /* Keep injected header items anchored cleanly instead of escaping or floating centered. */
+    & > .mes_block > .ch_name > :not(.flex1,.name_text,.mes_ghost,.timestamp,.timestamp-icon,.icon-svg,.mes_buttons),
+    & > .mes_block > .ch_name > .flex1 > :not(.flex-container,.name_text,.mes_ghost,.timestamp,.timestamp-icon,.icon-svg,.mes_buttons),
+    & > .mes_block > .ch_name > .flex1 > .flex-container > :not(.name_text,.mes_ghost,.timestamp,.timestamp-icon,.icon-svg,.mes_buttons) {
       position:relative!important;inset:auto!important;translate:none!important;transform:none!important;
       justify-self:start!important;align-self:center!important;margin-inline:0!important;max-width:100%!important;
     }
