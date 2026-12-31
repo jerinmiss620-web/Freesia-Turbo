@@ -226,6 +226,20 @@ input[type="range"],
 #completion_prompt_manager_list li {
     contain: layout style;
 }
+
+/* Prevent large slash-command autocomplete lists (e.g. 1800 floors in /chat-jump)
+   from forcing full-document layout while typing or deleting digits. */
+.autoComplete,
+.autoComplete-details {
+    contain: layout style;
+}
+
+.autoComplete > li,
+.autoComplete_list > li {
+    contain: layout style;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 32px;
+}
 `;
 
 export function createNativeCssRelief({ win = window, settingsStore, onChange = () => {} } = {}) {

@@ -2,6 +2,10 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.5.27 (2027-01-01)
+
+- 「酒馆原生 CSS 减负」新增自动补全弹窗布局隔离：对 `.autoComplete`、`.autoComplete-details` 添加 `contain: layout style`，对 `.autoComplete > li`、`.autoComplete_list > li` 添加 `content-visibility: auto`，减少 1800 楼输入/删除 `/chat-jump 10` 等参数时弹窗变动引发的整页 `#document` 全量重排（实测基线 Trace 中关闭加速侠与 TLE 仍存在 2.8s～9.1s 的 `AutoComplete.js:updatePosition` 全量 Layout）。
+
 ## v1.5.26 (2027-01-01)
 
 - 统一「性能优化」标签页全部多合一卡片的视觉风格：为「聊天显示 · ST / TT」「界面与切聊流畅优化」「正则防卡死与加速盾」「大型资源库面板加速」「重卡音画降负」「进阶：前端网络与模板协同加速」统一补齐 `.lt-sub-section` 虚线分隔，与「历史楼层优化」保持一致、层次清晰不散装（不改变任何开关功能与状态逻辑）。
