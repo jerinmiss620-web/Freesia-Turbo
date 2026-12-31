@@ -211,11 +211,11 @@ export function sleepHistory({win}) {
 const options = [
   ["smartPage","历史消息智能分页","点击加载更多时按内容和上批耗时调整，每批最多 20 楼，不超过原设置。"],
   ["presetQueue","ST 大预设按需刷新","100 条起合并隐藏期间的列表重建。依赖后台列表的脚本请保持关闭。"],
-  ["quietWrites","减少重复 DOM 写入","仅跳过加速侠面板和折叠标记中未改变的内容。"],
+  ["quietWrites","减少重复 DOM 写入","跳过加速侠面板中未改变的内容。楼层折叠标记始终自动去重。"],
   ["sleepHistory","屏外历史动画休眠","只暂停远离视口的历史正文无限 CSS 动画，靠近时恢复。"],
 ];
 
-export function createRenderBudget({win,settingsStore,context,managed,blocked,changed,hiddenFloors,loadHost,loadManager}) {
+export function createRenderBudget({win,settingsStore,context,managed,blocked,changed,loadHost,loadManager}) {
   const tt = () => !!(win.__TAURITAVERN__ || win.__TAURITAVERN_HOST__);
   const jobs = new Map(), notes = new Map();
   let root, disposed = false;
@@ -264,8 +264,8 @@ export function createRenderBudget({win,settingsStore,context,managed,blocked,ch
         if (!live()) return;
         job.stop = deferPreset({win,manager,changed:report});
       } else if (id === "quietWrites") {
-        hiddenFloors?.setDedup?.(true);
-        job.stop = () => hiddenFloors?.setDedup?.(false);
+        // Panel reads enabled("quietWrites") directly. No listener to release.
+        job.stop = () => {};
       } else job.stop = sleepHistory({win});
     } catch (error) { console.warn("[Freesia Turbo]",id,error); }
     if (!live()) return;

@@ -1,3 +1,4 @@
+import { historyMarkup, syncHistoryFields, bindHistoryFields } from "./hidden-floors.js";
 import { startTailProbe, tailReport } from "./tail-probe.js";
 import { createStreamTuning } from "./stream-tuning.js";
 import { renderSettings, describeSettings, ttProfile, profileMarkup } from "./tt-profile.js";
@@ -218,9 +219,7 @@ export function suggestCap(history) {
 
 export const mobileFoldMarkup = `
 <div class="lt-box lt-boost-box lt-mobile-fold">
-  <label class="lt-switch-label"><input type="checkbox" data-m="fold">🙈 隐藏楼层按需展开</label>
-  <div class="lt-sub-status" data-m="foldStatus"></div>
-  <div class="lt-sub-status">保留头像位置，点击查看原文。只折叠已隐藏的历史消息，对楼层 DOM 提速无直接帮助（原生首次格式化和脚本仍可能执行）。</div>
+  ${historyMarkup}
 </div>`;
 
 export const mobileBoostCoreMarkup = `
@@ -469,7 +468,7 @@ export function previewComparison(history) {
     return "两轮宿主或助手渲染设置不一致，请固定配置再测。";
   if (latest.fadeClass !== prev.fadeClass || latest.fadeChanged || prev.fadeChanged ||
       latest.tt !== prev.tt || latest.preview.scope !== prev.preview.scope ||
-      latest.foldEnabled !== prev.foldEnabled || latest.foldChanged || prev.foldChanged ||
+      latest.historyMode !== prev.historyMode || latest.foldEnabled !== prev.foldEnabled || latest.foldChanged || prev.foldChanged ||
       latest.previousStreamAt !== prev.at || pair.some(h => h.shieldChanged || h.fps == null ||
       h.activeFpsAtFirstChunk !== h.fps) || off.fps !== on.fps || off.visual !== on.visual ||
       off.extendVisual !== on.extendVisual || off.helperConfigured !== on.helperConfigured ||
@@ -509,7 +508,8 @@ export function readComparison(history) {
   if (!h?.floors || !prev?.floors) return "";
   if ([h, prev].some(x => x.reason !== "complete" || x.background || x.foldChanged))
     return "最近两轮有中断、切后台或测试中改动折叠的记录，暂不对比。";
-  const foldTest = h.floors.enabled !== prev.floors.enabled;
+  const styleTest = h.floors.enabled && prev.floors.enabled && h.historyMode !== prev.historyMode;
+  const foldTest = styleTest || h.floors.enabled !== prev.floors.enabled;
   const depthTest = h.settings && prev.settings && h.settings.depth != null &&
     prev.settings.depth != null && h.settings.depth !== prev.settings.depth;
   const fadeTest = typeof h.fadeClass === "boolean" && typeof prev.fadeClass === "boolean" && h.fadeClass !== prev.fadeClass;
@@ -521,14 +521,15 @@ export function readComparison(history) {
   if (h.settingsChanged || prev.settingsChanged || Boolean(h.settings) !== Boolean(prev.settings) ||
       (h.settings && Object.keys(h.settings).some(k => (foldTest || k !== "depth") && h.settings[k] !== prev.settings[k])))
     return "宿主或助手设置同时变化，请一次只测一项。";
-  const [off, on] = !foldTest || h.floors.enabled ? [prev, h] : [h, prev];
+  const [off, on] = !foldTest || (styleTest ? h.historyMode === "light" : h.floors.enabled) ? [prev, h] : [h, prev];
   if (h.previousReadAt !== prev.at || h.tt !== prev.tt || h.visual !== prev.visual ||
       [h, prev].some(x => !x.parts.read?.scrolls || !x.parts.read.frames))
     return "滑动对照需在同一聊天保持前台和减效设置一致，两轮都要实际滑动。";
   if (depthTest && !h.settings.helper) return "未确认酒馆助手渲染已启用，无法比较深度。";
-  if (foldTest && !on.foldPeak) return "未观察到折叠楼层，请滑过包含隐藏消息的历史区域再测。";
+  if (foldTest && (!on.foldPeak || (styleTest && !off.foldPeak))) return "未观察到折叠楼层，请滑过包含隐藏消息的历史区域再测。";
   const a = off.parts.read, b = on.parts.read;
   return [fadeTest ? "最近两轮 · TLE 渐隐标记 " + (prev.fadeClass ? "开 → 关" : "关 → 开") :
+    styleTest ? "最近两轮 · 仅折叠 → 轻量化" :
     foldTest ? "最近两轮 · 隐藏楼层折叠关 → 开" :
       "最近两轮 · 助手渲染深度 " + prev.settings.depth + " → " + h.settings.depth,
     foldTest ? "最多同时观察到 " + on.foldPeak + " 个折叠楼层" :
@@ -746,7 +747,7 @@ export function createMobileGuard({ win, quietWrites = () => false, suiteProfile
     if (mounted != null) run.mountedPeak = Math.max(mounted, run.mountedPeak ?? 0);
     const styles = chat?.getElementsByTagName?.("style")?.length;
     if (styles != null) run.stylePeak = Math.max(styles, run.stylePeak ?? 0);
-    if (hiddenFloors && run.foldEnabled !== hiddenFloors.enabled()) run.foldChanged = true;
+    if (hiddenFloors && (run.foldEnabled !== hiddenFloors.enabled() || run.historyMode !== hiddenFloors.currentMode?.())) run.foldChanged = true;
     if (run.floors && run.foldEnabled) {
       const sample = tryRead(() => hiddenFloors.snapshot());
       if (sample) run.foldPeak = Math.max(run.foldPeak, sample.folded);
@@ -813,10 +814,9 @@ export function createMobileGuard({ win, quietWrites = () => false, suiteProfile
     put(el("tune"),"disabled",busy || !fake?.enabled);
     put(el("undoTune"),"disabled",busy || !tuning.hasBackup() || Boolean(fake?.enabled));
     put(el("tuneStatus"),"textContent",tuneStatus().message);
-    put(el("fold"),"checked",folded);
-    put(el("fake"),"disabled",el("fold").disabled = busy);
+    syncHistoryFields(root,hiddenFloors,busy);
+    put(el("fake"),"disabled",busy);
     put(el("fakeStatus"),"textContent",(fake?.reason || "保留流式传输，延迟正文显示。") + (fake?.lastResult?.finalMs != null ? " · 原生末次更新 " + fake.lastResult.finalMs + " ms" : ""));
-    put(el("foldStatus"),"textContent",folded ? "已开启，已挂载的隐藏楼层可逐条展开。" : "已关闭");
     put(el("applyMessage"),"textContent",applyMessage);
     put(el("ttHint").style,"display",isTT(win) ? "" : "none");
     el("detailHint").hidden = !isTT(win) || !el("detail").checked;
@@ -1034,6 +1034,7 @@ export function createMobileGuard({ win, quietWrites = () => false, suiteProfile
     if (kind === "stream") mark("sampling",null,run.at);
     run.fadeClass = chat.classList?.contains?.("tle-chat-fade-active");
     run.foldEnabled = hiddenFloors?.enabled?.() === true;
+    run.historyMode = hiddenFloors?.currentMode?.();
     if (kind === "read" && hiddenFloors) {
       run.floors = tryRead(() => hiddenFloors.snapshot());
       run.foldPeak = run.floors?.folded || 0;
@@ -1264,10 +1265,7 @@ export function createMobileGuard({ win, quietWrites = () => false, suiteProfile
     el("fake").onchange = () => tune(el("fake").checked ? "on" : "off");
     el("tune").onclick = () => tune("apply");
     el("undoTune").onclick = () => tune("restore");
-    el("fold").onchange = () => {
-      hiddenFloors?.setEnabled(el("fold").checked);
-      refreshOptions?.(); render();
-    };
+    bindHistoryFields(root,hiddenFloors,() => { refreshOptions?.(); render(); });
     el("series").onchange = () => render();
     el("storage").onchange = () => render();
     el("detail").onchange = () => render();

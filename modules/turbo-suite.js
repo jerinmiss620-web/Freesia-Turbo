@@ -297,7 +297,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.15";
+  const VERSION = "1.5.16";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -12404,7 +12404,7 @@ button.lt-btn.danger {
   let resetRoll;
 
   const renderBudget = createRenderBudget({
-    win: WIN, settingsStore, context: getSTContext, hiddenFloors,
+    win: WIN, settingsStore, context: getSTContext,
     managed: () => managedChat(WIN),
     blocked: () => Boolean(WIN.__ltNativeSurface?.active || (vEngine.active &&
       vEngine.items[0]?.el && !vEngine.items[0].el.isConnected)),
@@ -16287,7 +16287,7 @@ button.lt-btn.danger {
   function getEnabledBoostSummary() {
     const enabledNames = [];
     if (fakeStream?.snapshot()?.enabled) enabledNames.push("假流式显示");
-    if (hiddenFloors?.enabled()) enabledNames.push("隐藏楼层按需展开");
+    if (hiddenFloors?.enabled()) enabledNames.push(hiddenFloors.currentMode?.() === "light" ? "历史楼层轻量化" : "隐藏楼层仅折叠");
     if (sideStoryState?.()?.active) enabledNames.push("番外与小剧场按需渲染");
     if (regexLite.enabled()) enabledNames.push("局部正则列表轻量化");
     if (state.avatarCacheEnabled) enabledNames.push("人设头像缓存");
@@ -16786,6 +16786,7 @@ button.lt-btn.danger {
               <div class="lt-sub-status lt-vlist-status">关闭状态</div>
             </div>
 
+            ${mobileFoldMarkup}
             ${renderBudget.markupFor(["smartPage"])}
 
             ${sideStoryState ? sideStoryCardMarkup(sideStoryState()) : ""}
@@ -17254,7 +17255,6 @@ button.lt-btn.danger {
 
             <span class="lt-section-label">💬 轻量显示整理（按习惯自选）</span>
             ${orbDockState ? orbDockCardMarkup(orbDockState()) : ""}
-            ${mobileFoldMarkup}
             ${renderBudget.markupFor(["quietWrites", "sleepHistory"])}
           </div>
 

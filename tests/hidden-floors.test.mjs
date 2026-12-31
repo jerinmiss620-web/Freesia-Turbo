@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {hiddenHistory, createHiddenFloors} from '../modules/hidden-floors.js';
 
-function fixture() {
+function fixture(initial) {
   const data = {name2:"芒果",chat:[
     {name:"芒果", is_system:true, mes:"正文保持不变"},
     {name:"本人",is_user:true,is_system:true,mes:"用户留言"},
@@ -32,9 +32,9 @@ function fixture() {
     querySelectorAll:s=>rows.filter(r=>s.includes("is_system") ? r.matches(s) :
       s.includes("data-ft-hidden-floor") ? r.hasAttribute("data-ft-hidden-floor") &&
         (!s.includes("=") || s.includes(r.getAttribute("data-ft-hidden-floor"))) : true)};
-  const win={document:{getElementById:()=>chat,createElement:()=>({setAttribute(k,v){this[k]=v}})},
+  const win={document:{getElementById:()=>chat,createElement:()=>({getAttribute(k){return this[k]},setAttribute(k,v){this[k]=v}})},
     MutationObserver:class {constructor(cb){observer=cb} observe(){} disconnect(){observer=null}}};
-  const settingsStore={get(){return this.value},set(_,v){this.value=v}};
+  const settingsStore={value:initial,get(){return this.value},set(_,v){this.value=v}};
   const ctl=createHiddenFloors({win,settingsStore,context:()=>data});
   return {ctl,data,rows,chat,makeRow,mutate:r=>observer([r]), click:row=>click({target:row.btn,preventDefault(){},stopPropagation(){}}),
     clean(){assert.ok(!click && !observer && !data.eventSource.eventNames().length)}};
@@ -84,5 +84,69 @@ test("virtual remount, a newly historical row and recycled IDs are reconciled wi
   fresh.setAttribute("mesid","2");
   f.mutate({type:'attributes',target:fresh});
   assert.ok(!fresh.btn);
+  f.ctl.destroy();f.clean();
+});
+
+test("old opt-in stays fold-only, auto uses total chat length and restores when below threshold",()=>{
+  const f=fixture(true);
+  f.ctl.boot();
+  assert.deepEqual(f.ctl.preferences(),{mode:"fold",threshold:100});
+  f.ctl.configure("auto",7);
+  assert.equal(f.ctl.currentMode(),"off");
+  assert.ok(!f.rows.some(r=>r.btn));
+  f.data.chat.push({name:"芒果",is_system:false});
+  const next=f.makeRow(6);
+  f.rows.push(next);
+  f.mutate({type:"childList",target:f.chat,removedNodes:[],addedNodes:[next]});
+  assert.equal(f.ctl.currentMode(),"light");
+  assert.deepEqual(f.ctl.snapshot(),{enabled:true,mounted:7,folded:3,opened:0});
+  assert.equal(f.rows[5].btn.textContent,"展开");
+  f.data.chat.pop();
+  f.rows.pop();
+  f.mutate({type:"childList",target:f.chat,removedNodes:[next],addedNodes:[]});
+  assert.ok(!f.rows.some(r=>r.btn));
+  f.ctl.configure("off");
+  f.ctl.boot();f.clean();
+});
+
+test("virtual chat with few mounted rows, jump, re-mount and stream exclusion",()=>{
+  const f=fixture({mode:"auto",threshold:100});
+  f.data.eventTypes={MESSAGE_SENT:"sent",GENERATION_STARTED:"start",GENERATION_ENDED:"end"};
+  f.ctl.boot();
+  f.data.chat.length=1500;
+  f.data.eventSource.emit("sent");
+  assert.equal(f.ctl.snapshot().mounted,6);
+  assert.equal(f.ctl.currentMode(),"light");
+  const row=f.rows[0], btn=row.btn;
+  f.click(row);
+  assert.equal(btn.textContent,"收起");
+  f.rows.shift();
+  f.mutate({type:"childList",target:f.chat,addedNodes:[],removedNodes:[row]});
+  f.rows.unshift(row);
+  f.mutate({type:"childList",target:f.chat,addedNodes:[row],removedNodes:[]});
+  assert.equal(row.btn,btn);
+  assert.equal(btn.getAttribute("aria-expanded"),"true");
+  f.data.streamingProcessor={messageId:0};
+  f.data.eventSource.emit("start");
+  assert.ok(!row.btn);
+  delete f.data.streamingProcessor;
+  f.data.eventSource.emit("end");
+  assert.equal(row.btn,btn);
+  f.ctl.destroy();f.clean();
+});
+
+test("always-light, malformed threshold recovery and returning from native edit",()=>{
+  const f=fixture();
+  f.ctl.configure("light",0);
+  assert.deepEqual(f.ctl.preferences(),{mode:"light",threshold:100});
+  const row=f.rows[1], orig=row.querySelector;
+  row.querySelector=s=>s.includes("edit_textarea")?{}:orig(s);
+  f.mutate({type:"attributes",target:row});
+  assert.ok(!row.btn);
+  row.querySelector=orig;
+  f.mutate({type:"attributes",target:row});
+  assert.equal(row.btn.textContent,"展开");
+  f.ctl.configure("fold");
+  assert.equal(row.btn.textContent,"（已折叠，点击查看）");
   f.ctl.destroy();f.clean();
 });

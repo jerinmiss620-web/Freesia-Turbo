@@ -1,91 +1,248 @@
-// Presentation only. Keep the host's nodes, text, swipe data and AI visibility intact.
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · All Rights Reserved · FT-History-16 */
 const PREF = "foldHiddenFloors";
+const CONFIG = "historyFloorDisplay";
 const FLAG = "data-ft-hidden-floor";
 const BUTTON = "ft-hidden-toggle";
+const ACTIVE = "data-ft-fold-active";
+const NAME = "data-ft-full-name";
 const rows = '.mes[mesid]';
 const candidates = '.mes[is_system="true"][mesid],.mes[' + FLAG + ']';
-
+const editor = ".edit_textarea,.reasoning_edit_textarea";
+const modes = new Set(["off", "fold", "auto", "light"]);
+function limit(value) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 && n <= 99999 ? n : 100;
+}
 export function hiddenHistory(ctx, id) {
   const m = ctx?.chat?.[id];
   if (!Number.isInteger(id) || id < 0 || !m || id >= ctx.chat.length - 1 ||
       id === ctx.streamingProcessor?.messageId || m.is_system !== true ||
       m.extra?.type || m.extra?.uses_system_ui || m.extra?.tool_invocations ||
+      m.extra?.isSmallSys || m.role === "system" || m.role === "tool" || m.tool_calls ||
       m.name === "SillyTavern System" || !m.name) return false;
   return m.is_user === true || m.name === ctx.name2 ||
     (ctx.groupId != null && Boolean(m.original_avatar || m.force_avatar));
 }
 
-export function createHiddenFloors({ win, context, settingsStore }) {
+export const historyMarkup = `
+  <label class="ft-history-field">历史楼层轻量化
+    <select data-m="fold" aria-label="历史楼层轻量化">
+      <option value="off">关闭</option><option value="fold">仅折叠</option>
+      <option value="auto">自动轻量化</option><option value="light">始终轻量化</option>
+    </select>
+  </label>
+  <label class="ft-history-field" data-m="foldRange" hidden>聊天达到
+    <input class="text_pole" data-m="foldLimit" type="number" min="1" max="99999" step="1" inputmode="numeric" value="100" aria-label="自动轻量化起始楼数"> 楼时启用
+  </label>
+  <div class="lt-sub-status" data-m="foldStatus"></div>`;
+
+export function syncHistoryFields(root, controller, busy = false) {
+  const el = key => root?.querySelector('[data-m="' + key + '"]');
+  const {mode, threshold} = controller?.preferences?.() ?? {mode:"off", threshold:100};
+  const select = el("fold"), number = el("foldLimit"), range = el("foldRange"), status = el("foldStatus");
+  if (!select || !number || !range || !status) return;
+  if (select.value !== mode) select.value = mode;
+  if (number.value !== String(threshold) && number.ownerDocument?.activeElement !== number) number.value = String(threshold);
+  if (range.hidden !== (mode !== "auto")) range.hidden = mode !== "auto";
+  for (const field of [select, number]) if (field.disabled !== busy) field.disabled = busy;
+  const note = mode === "off" ? "长聊天可选自动轻量化，减少隐藏楼层的排版和特效开销。" :
+    mode === "fold" ? "仅折叠已对 AI 隐藏的历史消息，保留原主题。" :
+    (mode === "auto" ? "按当前聊天总楼数判断，未达门槛时保持原样。" : "") +
+    "仅精简已对 AI 隐藏的历史消息，减少排版和特效开销。点卡片展开，点名称查看全名。";
+  if (status.textContent !== note) status.textContent = note;
+}
+export function bindHistoryFields(root, controller, refresh) {
+  const select = root.querySelector('[data-m="fold"]');
+  const number = root.querySelector('[data-m="foldLimit"]');
+  if (!select || !number) return;
+  select.onchange = number.onchange = () => {
+    number.value = String(limit(number.value));
+    controller?.configure(select.value, Number(number.value));
+    refresh();
+  };
+}
+
+export function createHiddenFloors({win,context,settingsStore}) {
   const doc = win.document;
-  let enabled = false, disposed = false, chat, observer, source, previousLast;
-  let dedup = false;
+  let mode = "off", threshold = 100, active = "", disposed = false;
+  let chat, observer, source, previousLast, streamingId;
   let opened = new WeakSet();
+  // Reuse buttons on virtual remount. No detached node is held by a strong key.
+  const buttons = new WeakMap(), titles = new WeakMap();
   const unbind = [];
   const ctx = () => { try { return context(); } catch { return null; } };
-  const rowId = row => {
+  const effective = c => mode === "fold" ? "fold" :
+    mode === "light" || (mode === "auto" && c?.chat?.length >= threshold) ? "light" : "";
+  function rowId(row) {
     const id = row.getAttribute("mesid");
     return /^\d+$/.test(id) ? Number(id) : -1;
-  };
+  }
+  function releaseName(row) {
+    const entry = titles.get(row);
+    if (entry) {
+      if (entry.el.getAttribute("title") === entry.ours) {
+        if (entry.old == null) entry.el.removeAttribute("title");
+        else entry.el.setAttribute("title",entry.old);
+      }
+      titles.delete(row);
+    }
+    if (row.hasAttribute(NAME)) row.removeAttribute(NAME);
+  }
+  function labelName(row, msg) {
+    const el = row.querySelector(":scope > .mes_block > .ch_name .name_text");
+    const name = el?.textContent?.trim() || msg.name;
+    const prev = titles.get(row);
+    if (prev && (prev.el !== el || prev.msg !== msg)) releaseName(row);
+    if (!el || !name || el.getAttribute("title") === name) return;
+    const old = titles.get(row)?.old ?? (titles.has(row) ? null : el.getAttribute("title"));
+    titles.set(row,{el,old,ours:name,msg});
+    el.setAttribute("title",name);
+  }
   function clear(row) {
+    releaseName(row);
     row.removeAttribute(FLAG);
     row.querySelector(":scope > .mes_block > ." + BUTTON)?.remove();
   }
-  function paint(row, c) {
+  function paint(row,c) {
     const id = rowId(row), msg = c?.chat?.[id];
-    if (!enabled || row.getAttribute("is_system") !== "true" || !hiddenHistory(c, id)) {
+    if (!active || row.getAttribute("is_system") !== "true" || !hiddenHistory(c,id)) {
       if (msg && !msg.is_system) opened.delete(msg);
       if (row.hasAttribute(FLAG)) clear(row);
       return;
     }
     const text = row.querySelector(":scope > .mes_block > .mes_text");
-    if (!text) { if (row.hasAttribute(FLAG)) clear(row); return; }
+    if (!text || row.querySelector(editor)) {
+      if (row.hasAttribute(FLAG)) clear(row);
+      return;
+    }
     let btn = row.querySelector(":scope > .mes_block > ." + BUTTON);
-    if (row.querySelector(".edit_textarea,.reasoning_edit_textarea")) opened.add(msg);
     if (!btn) {
-      btn = doc.createElement("button");
-      btn.type = "button";
-      btn.className = BUTTON;
+      btn = buttons.get(row);
+      if (!btn || btn.isConnected) {
+        btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = BUTTON;
+        buttons.set(row,btn);
+      }
       text.before(btn);
     }
-    const show = opened.has(msg);
-    const label = show ? "（收起此楼）" : "（已折叠，点击查看）";
+    const show = opened.has(msg), lite = active === "light";
+    const label = lite ? (show ? "收起" : "展开") : (show ? "（收起此楼）" : "（已折叠，点击查看）");
     if (btn.textContent !== label) btn.textContent = label;
-    if (!dedup || btn.getAttribute("aria-expanded") !== String(show)) btn.setAttribute("aria-expanded", String(show));
-    const mode = show ? "open" : "folded";
-    if (!dedup || row.getAttribute(FLAG) !== mode) row.setAttribute(FLAG, mode);
+    if (btn.getAttribute("aria-expanded") !== String(show)) btn.setAttribute("aria-expanded",String(show));
+    const state = show ? "open" : "folded";
+    if (row.getAttribute(FLAG) !== state) row.setAttribute(FLAG,state);
+    if (lite && !show) labelName(row,msg);
+    else releaseName(row);
   }
-  function scan() {
+  // One pair of viewport reads for a bulk change, never measure every row.
+  function keepPlace(apply) {
+    const el = doc.getElementById("chat");
+    if (!el) return apply();
+    const box = el.getBoundingClientRect?.();
+    const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 3;
+    let anchor;
+    if (!bottom && box) {
+      const x=box.left+box.width/2, y=box.top+6;
+      anchor = doc.elementFromPoint?.(x,y)?.closest?.(rows);
+      if (!anchor || !el.contains(anchor)) anchor = doc.elementsFromPoint?.(x,y).find(e => e.matches(rows) && el.contains(e));
+    }
+    const top = anchor?.getBoundingClientRect().top;
+    apply();
+    if (bottom) el.scrollTop = el.scrollHeight;
+    else if (anchor && el.contains(anchor)) {
+      const next = anchor.getBoundingClientRect();
+      // If the old offset exceeds the new card height, keep the same floor in view.
+      const target = top + next.height < box.top + 12 ? box.top : top;
+      el.scrollTop += next.top - target;
+    }
+  }
+  function scan(c) {
     if (!chat) return;
-    const c = ctx();
-    for (const row of chat.querySelectorAll(candidates)) paint(row, c);
+    const before = active;
+    active = effective(c);
     previousLast = c?.chat?.length - 1;
+    streamingId = c?.streamingProcessor?.messageId;
+    if (!active) {
+      if (before || chat.hasAttribute?.(ACTIVE)) {
+        chat.removeAttribute(ACTIVE);
+        for (const row of chat.querySelectorAll('.mes[' + FLAG + ']')) clear(row);
+      }
+      return;
+    }
+    if (chat.getAttribute?.(ACTIVE) !== active) chat.setAttribute(ACTIVE,active);
+    for (const row of chat.querySelectorAll(candidates)) paint(row,c);
   }
   function click(event) {
-    const btn = event.target.closest?.("." + BUTTON);
-    const edit = !btn && event.target.closest?.(".mes_edit,.mes_edit_add_reasoning");
-    const row = (btn || edit)?.closest?.(rows);
+    const t = event.target;
+    const btn = t.closest?.("." + BUTTON);
+    const edit = !btn && t.closest?.(".mes_edit,.mes_edit_add_reasoning");
+    const row = (btn || edit || t).closest?.(rows);
     if (!row?.hasAttribute(FLAG)) return;
     const c = ctx(), id = rowId(row), msg = c?.chat?.[id];
-    if (!hiddenHistory(c, id)) { clear(row); return; }
-    if (btn) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (row.querySelector(".edit_textarea,.reasoning_edit_textarea")) return;
+    if (!hiddenHistory(c,id)) { clear(row); return; }
+    if (edit) {
+      // Restore native controls before ST handles the edit. Do not change the
+      // user's expansion choice. A cancelled/no-op edit must also recover.
+      clear(row);
+      win.requestAnimationFrame?.(() => {
+        if (active && chat?.contains(row) && !row.querySelector(editor)) paint(row,ctx());
+      });
+      return;
     }
-    if (btn && opened.has(msg)) opened.delete(msg);
+    if (!btn) {
+      if (active !== "light" || opened.has(msg) || t.closest?.("a,button,input,select,textarea,[contenteditable=true],.for_checkbox,.mes_buttons")) return;
+      if (t.closest?.(".name_text")) {
+        event.stopPropagation();
+        if (row.hasAttribute(NAME)) row.removeAttribute(NAME);
+        else row.setAttribute(NAME,"");
+        return;
+      }
+      if (win.getSelection?.()?.isCollapsed === false) return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (row.querySelector(editor)) return;
+    if (opened.has(msg)) opened.delete(msg);
     else opened.add(msg);
-    paint(row, c);
+    paint(row,c);
+  }
+  function reconcile(c,dirty) {
+    const last = c?.chat?.length - 1, stream = c?.streamingProcessor?.messageId;
+    if (active !== effective(c)) return keepPlace(() => scan(c));
+    if (!active) return;
+    if (last !== previousLast || stream !== streamingId) {
+      for (const id of new Set([previousLast,last,streamingId,stream])) {
+        if (!Number.isInteger(id) || id < 0) continue;
+        const row = chat.querySelector('.mes[mesid="' + id + '"]');
+        if (row) dirty.add(row);
+      }
+      previousLast = last;
+      streamingId = stream;
+    }
+    for (const row of dirty) if (chat.contains(row)) paint(row,c);
   }
   function changed(records) {
-    if (!chat || !enabled) return;
+    if (!chat || mode === "off") return;
+    if (!active) {
+      // Below threshold the host events and list changes suffice. Ignore body updates.
+      if (records.some(m => m.type === "childList" &&
+          (m.target === chat || m.addedNodes[0]?.matches?.(rows)))) {
+        const c = ctx();
+        if (effective(c)) keepPlace(() => scan(c));
+      }
+      return;
+    }
     const dirty = new Set();
     let listChanged = false;
     for (const m of records) {
       if (m.type === "attributes") {
-        if (m.target.matches(rows)) dirty.add(m.target);
+        if (m.target.matches(rows) || m.target.hasAttribute(FLAG)) dirty.add(m.target);
         continue;
       }
-      // Do not scan the transcript for streaming text and iframe mutations.
+      // The controller's own button insertion/removal is not a host edit.
+      if (m.addedNodes.length + m.removedNodes.length === 1 &&
+          (m.addedNodes[0] ?? m.removedNodes[0])?.classList?.contains(BUTTON)) continue;
       if (m.target === chat || m.target.matches?.(".mes_list,.mes-list") ||
           m.addedNodes[0]?.matches?.(rows) || m.removedNodes[0]?.matches?.(rows)) {
         listChanged = true;
@@ -99,45 +256,38 @@ export function createHiddenFloors({ win, context, settingsStore }) {
           if (node.matches(candidates)) dirty.add(node);
           else if (!node.matches(rows)) for (const row of node.querySelectorAll(candidates)) dirty.add(row);
         }
-      } else if (m.target.matches?.(".mes,.mes_block")) {
+      } else if (m.target.matches?.(".mes,.mes_block,.mes_text,.mes_reasoning,.ch_name,.name_text") ||
+                 m.addedNodes[0]?.matches?.(editor) || m.removedNodes[0]?.matches?.(editor)) {
         const row = m.target.closest(rows);
         if (row?.matches(candidates)) dirty.add(row);
       }
     }
-    if (!listChanged && !dirty.size) return;
-    const c = ctx(), last = c?.chat?.length - 1;
-    if (last !== previousLast) {
-      for (const id of [previousLast, last]) {
-        if (!Number.isInteger(id) || id < 0) continue;
-        const row = chat.querySelector('.mes[mesid="' + id + '"]');
-        if (row) dirty.add(row);
-      }
-      previousLast = last;
-    }
-    for (const row of dirty) if (chat.contains(row)) paint(row, c);
+    if (listChanged || dirty.size) reconcile(ctx(),dirty);
   }
   function detach() {
     observer?.disconnect();
     observer = null;
-    chat?.removeEventListener("click", click, true);
-    if (chat) chat.removeAttribute("data-ft-fold-active");
-    if (chat) for (const row of chat.querySelectorAll('.mes[' + FLAG + ']')) clear(row);
+    chat?.removeEventListener("click",click,true);
+    if (chat) {
+      chat.removeAttribute(ACTIVE);
+      for (const row of chat.querySelectorAll('.mes[' + FLAG + ']')) clear(row);
+    }
     chat = null;
+    active = "";
   }
   function sync() {
-    if (!enabled || disposed) return;
+    if (mode === "off" || disposed) return;
     const next = doc.getElementById("chat");
     if (chat !== next) {
       detach();
       chat = next;
       if (chat) {
-        chat.setAttribute("data-ft-fold-active", "");
         observer = new win.MutationObserver(changed);
-        observer.observe(chat, { subtree: true, childList: true, attributes: true, attributeFilter: ["is_system","mesid"] });
-        chat.addEventListener("click", click, true);
+        observer.observe(chat,{subtree:true,childList:true,attributes:true,attributeFilter:["is_system","mesid"]});
+        chat.addEventListener("click",click,true);
       }
     }
-    scan();
+    scan(ctx());
   }
   function stop() {
     while (unbind.length) unbind.pop()();
@@ -147,45 +297,52 @@ export function createHiddenFloors({ win, context, settingsStore }) {
   }
   function boot() {
     if (disposed) return;
-    enabled = settingsStore.get(PREF, false) === true;
-    if (!enabled) { stop(); return; }
+    const config = settingsStore.get(CONFIG);
+    mode = modes.has(config?.mode) ? config.mode : settingsStore.get(PREF,false) === true ? "fold" : "off";
+    threshold = limit(config?.threshold);
+    if (mode === "off") { stop(); return; }
     const c = ctx();
     if (source !== c?.eventSource) {
       stop();
       source = c?.eventSource;
       if (source?.on) {
         const bus = source, events = c.eventTypes || c.event_types || {};
-        const event = events.CHAT_CHANGED || "chat_id_changed";
-        const reset = () => { opened = new WeakSet(); sync(); };
-        const off = bus.on(event, reset);
-        unbind.push(() => {
-          if (typeof off === "function") off();
-          else if (bus.removeListener) bus.removeListener(event, reset);
-          else bus.off?.(event, reset);
-        });
+        function on(event,fn) {
+          if (!event) return;
+          const off = bus.on(event,fn);
+          unbind.push(() => {
+            if (typeof off === "function") off();
+            else if (bus.removeListener) bus.removeListener(event,fn);
+            else bus.off?.(event,fn);
+          });
+        }
+        on(events.CHAT_CHANGED || "chat_id_changed", () => { opened = new WeakSet(); sync(); });
+        // Virtual hosts may add a message without mounting a new DOM row.
+        for (const event of new Set([events.MESSAGE_SENT,events.MESSAGE_RECEIVED,events.MESSAGE_DELETED,
+            events.GENERATION_STARTED,events.GENERATION_ENDED,events.GENERATION_STOPPED])) {
+          on(event, () => { if (chat) reconcile(ctx(),new Set()); });
+        }
       }
     }
     sync();
   }
-  // Preserve the viewport on an explicit bulk toggle, without forcing a layout per row.
-  function setEnabled(value) {
-    if (disposed) return;
-    const el = doc.getElementById("chat");
-    const box = el?.getBoundingClientRect?.();
-    const anchor = box && doc.elementFromPoint?.(box.left + box.width / 2, box.top + 4)?.closest?.(rows);
-    const top = anchor?.getBoundingClientRect().top;
-    const bottom = el && el.scrollHeight - el.scrollTop - el.clientHeight < 3;
-    settingsStore.set(PREF, value === true);
-    boot();
-    if (bottom) el.scrollTop = el.scrollHeight;
-    else if (anchor && el.contains(anchor)) el.scrollTop += anchor.getBoundingClientRect().top - top;
+  function configure(next,count = threshold) {
+    if (disposed || !modes.has(next)) return;
+    count = limit(count);
+    if (mode === next && threshold === count) return;
+    const apply = () => {
+      settingsStore.set(CONFIG,{mode:next,threshold:count});
+      boot();
+    };
+    keepPlace(apply);
   }
   function snapshot() {
     const host = doc.getElementById("chat");
-    return { enabled, mounted: host?.querySelectorAll(rows).length ?? 0,
-      folded: host?.querySelectorAll('.mes[' + FLAG + '="folded"]').length ?? 0,
-      opened: host?.querySelectorAll('.mes[' + FLAG + '="open"]').length ?? 0 };
+    return { enabled:!!active, mounted:host?.querySelectorAll(rows).length ?? 0,
+      folded:host?.querySelectorAll('.mes[' + FLAG + '="folded"]').length ?? 0,
+      opened:host?.querySelectorAll('.mes[' + FLAG + '="open"]').length ?? 0 };
   }
-  return { boot, setDedup(value) { dedup = value; }, setEnabled, snapshot, enabled: () => enabled,
-    destroy() { disposed = true; enabled = false; stop(); } };
+  return {boot,configure,snapshot,preferences:()=>({mode,threshold}),enabled:()=>!!active,
+    currentMode:()=>active || "off",setEnabled:value=>configure(value ? "fold" : "off"),
+    destroy(){disposed=true;mode="off";stop();}};
 }

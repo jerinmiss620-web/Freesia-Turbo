@@ -1318,3 +1318,16 @@ test("TT lite avoids changing host on failure to back up",t=>{
   assert.match(c.profileMessage.textContent,/无法备份/);
   g.destroy();f.clean();
 });
+
+test("scroll diagnostic separates fold-only and light even with the same folded count",t=>{
+  const f=fixture(t);
+  let mode="light";
+  const g=f.mount(null,null,{enabled:()=>true,currentMode:()=>mode,
+    snapshot:()=>({enabled:true,mounted:16,folded:12})});
+  for (mode of ["light","fold"]) {
+    g.start("read");f.chat.dispatchEvent(new Event("scroll"));f.frame(mode==="light"?30:280);f.tick(20000);
+  }
+  assert.match(f.controls.readComparison.textContent,/仅折叠 → 轻量化/);
+  assert.match(f.controls.readComparison.textContent,/280 → 30 ms/);
+  g.destroy();f.clean();
+});

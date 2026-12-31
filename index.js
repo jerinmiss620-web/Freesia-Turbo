@@ -1,4 +1,4 @@
-// Freesia Turbo · 加速侠 (v1.5.15) — SillyTavern 原生第三方扩展入口
+// Freesia Turbo · 加速侠 (v1.5.16) — SillyTavern 原生第三方扩展入口
 import { profileMarkup } from "./modules/tt-profile.js";
 import { createRegexShield } from "./modules/regex-shield.js";
 import { createUiLoadBoost } from "./modules/ui-load-boost.js";
@@ -9,7 +9,7 @@ import { createDisabledExtensionsCleaner } from "./modules/disabled-extensions-c
 import { createCharacterPreflightController } from "./modules/character-card-preflight.js";
 import { CHANNELS, createExtensionUpdater } from "./modules/extension-updater.js";
 import { createTurboSuite } from "./modules/turbo-suite.js";
-import { createHiddenFloors } from "./modules/hidden-floors.js";
+import { createHiddenFloors, historyMarkup, bindHistoryFields, syncHistoryFields } from "./modules/hidden-floors.js";
 import { createFakeStreamDisplay } from "./modules/fake-stream-display.js";
 import { createThirdPartyPanelEffects } from "./modules/thirdparty-panel-effects.js";
 import { createNativeCssRelief } from "./modules/native-css-relief.js";
@@ -22,7 +22,7 @@ import { createOrbDock } from "./modules/orb-dock.js";
 const EXT_KEY = "freesia_turbo";
 const CHANNEL = "main";
 const OTHER_CHANNEL = CHANNEL === "main" ? "tt-mobile-guard" : "main";
-const VERSION = "1.5.15";
+const VERSION = "1.5.16";
 const LEGACY_FAB_ID = "freesia-turbo-fab";
 const MENU_ITEM_ID = "freesia_turbo_menu_item";
 const DRAWER_ID = "freesia_turbo_drawer";
@@ -146,7 +146,7 @@ function syncSettingsDrawer() {
   setChk(".ft-d-vlist", st.vlist);
   setChk(".ft-d-preset", st.preset);
   setChk(".ft-d-regex", st.regex);
-  setChk(".ft-d-hidden", hiddenFloors?.enabled());
+  syncHistoryFields(drawer,hiddenFloors);
   setChk(".ft-d-lite", st.regexLite);
   setChk(".ft-d-fakestream", fakeStream?.snapshot()?.enabled);
   setChk(".ft-d-uiboost", st.uiBoost);
@@ -379,6 +379,7 @@ function mountExtensionsSettingsDrawer() {
           <div class="ft-drawer-group-title">⚡ 常用性能优化</div>
           <label class="checkbox_label" title="聊天 DOM 虚拟化：长聊天时只渲染当前屏幕附近的楼层，滑动不掉帧"><input type="checkbox" class="ft-d-vlist"><span>🧬 长聊天滑动提速</span></label>
           <div class="ft-d-vlist-note lt-sub-status" hidden></div>
+          ${historyMarkup}
           <label class="checkbox_label" title="保留网络流式，延迟正文预览，兼容时也延迟思考预览。当前 ST/TT 不兼容时自动保留原生行为。"><input type="checkbox" class="ft-d-fakestream"><span>🌊 假流式显示（默认关闭）</span></label>
           <div class="ft-d-fakestream-status" role="status" style="font-size:.83em;opacity:.75;overflow-wrap:anywhere;padding-inline:5px;">尚未启用</div>
           <div class="ft-drawer-status">开启联动加载 10 条、10 FPS 和助手深度 2，保留更低值。关闭助手流式与 Blob，忽略隐藏，仅折叠前端，跳过高亮。关掉假流式后可恢复。</div>
@@ -425,7 +426,6 @@ function mountExtensionsSettingsDrawer() {
 
           <div class="ft-drawer-group-title">🧰 整理与显示（非直接提速）</div>
           <label class="checkbox_label" title="自动清理已卸载旧扩展遗留在 disabledExtensions 的残留记录"><input type="checkbox" class="ft-d-extclean"><span>🧹 自动清理已卸载旧扩展残留</span></label>
-          <label class="checkbox_label" title="仅折叠已隐藏的历史消息方便点击查看，对楼层 DOM 提速无直接帮助"><input type="checkbox" class="ft-d-hidden"><span>🙈 隐藏楼层按需展开</span></label>
         </div>
       </div>
     </div>
@@ -637,8 +637,7 @@ function mountExtensionsSettingsDrawer() {
   wrap.querySelector(".ft-d-preset")?.addEventListener("change", (e) => suite?.setPresetBoostEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-regex")?.addEventListener("change", (e) => regexShield?.setEnabled(e.currentTarget.checked));
   wrap.querySelector(".ft-d-lite")?.addEventListener("change", e => suite?.setRegexLiteEnabled(e.currentTarget.checked));
-  wrap.querySelector(".ft-d-hidden")?.addEventListener("change", e => {
-    hiddenFloors?.setEnabled(e.currentTarget.checked);
+  bindHistoryFields(wrap, hiddenFloors, () => {
     syncSettingsDrawer();
     suite?.refreshExperiments?.();
   });
