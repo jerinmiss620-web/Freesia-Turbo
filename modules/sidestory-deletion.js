@@ -1,3 +1,4 @@
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-215B8ED69B9979 */
 // Only the original message and its active swipe are edited, never rendered HTML.
 import {indexMessage,isStoryMessage} from "./sidestory-parser.js";
 
@@ -7,12 +8,12 @@ function characterStory(message){
     && !message.extra?.type && !message.extra?.uses_system_ui && !message.extra?.tool_invocations
     && !message.extra?.isSmallSys && !message.tool_calls;
 }
-export function hiddenStory(message){
-  return message?.is_system===true && characterStory(message);
-}
 function matchesVisibility(message,hidden){
   return hidden===true ? message?.is_system===true :
     hidden===false && (message?.is_system===false || message?.is_system==null);
+}
+export function hiddenStory(message){
+  return message?.is_system===true && characterStory(message);
 }
 const stale="聊天、隐藏状态或篇目已变化，请重新选择。";
 const fail=message=>{throw new Error(message);};

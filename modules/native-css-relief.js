@@ -1,11 +1,12 @@
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-3841B7C01361F5 */
 const KEY = "nativeCssRelief";
 
 // Only change verified native declarations in place. A new selector would introduce
 // blur on hosts without the rule or override a later, less specific opt-out.
 const BLUR_TARGETS = new Set([
-  "#character_popup", "#send_form", "#right-nav-panel", "#left-nav-panel",
-  "#floatingPrompt", "#cfgConfig", "#logprobsViewer", "#movingDivs>div",
-  "#world_popup", ".drawer-content",
+  "#floatingPrompt", "#cfgConfig", "#logprobsViewer",
+  "#left-nav-panel", "#right-nav-panel", "#movingDivs>div",
+  "#character_popup", "#world_popup", ".drawer-content", "#send_form",
 ]);
 const DOUBLE_BLUR = /^blur\(\s*calc\(\s*(?:var\(\s*--SmartThemeBlurStrength\s*\)\s*\*\s*2|2\s*\*\s*var\(\s*--SmartThemeBlurStrength\s*\))\s*\)\s*\)$/;
 const SINGLE_BLUR = "blur(var(--SmartThemeBlurStrength))";

@@ -1,3 +1,4 @@
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-8BA3097C57C47A */
 import { deleteStories, hiddenStory } from "./sidestory-deletion.js";
 import { createStoryIndex, normalizeStoryTags, parseStoryRanges, isStoryMessage, indexMessage, sliceStoryText, storyLeafTags } from "./sidestory-parser.js";
 
@@ -27,7 +28,7 @@ function storyScrollbar(fg){
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const BLOCK=new Set("address article aside blockquote dd details div dl dt figcaption figure footer h1 h2 h3 h4 h5 h6 header hr li main ol p pre section summary table tbody td th thead tr ul".split(" "));
 const STATIC=new Set([...BLOCK,... "a b br caption code col colgroup del em i img ins kbd mark q s samp small span strong sub sup tfoot u var wbr".split(" ")]);
-const DROP=new Set("script iframe object embed link meta base form input button select textarea audio video canvas svg math template noscript".split(" "));
+const DROP=new Set("form button textarea select input iframe embed object canvas svg math video audio base meta link template noscript script".split(" "));
 function inlineMd(s){
   // Escape first; only generate our own known inline elements.
   return String(s).split(/(`[^`\n]+`)/g).map((part,i)=>i%2?"<code>"+esc(part.slice(1,-1))+"</code>":esc(part).replace(/\*\*([^*\n]+)\*\*/g,"<strong>$1</strong>").replace(/__([^_\n]+)__/g,"<strong>$1</strong>")

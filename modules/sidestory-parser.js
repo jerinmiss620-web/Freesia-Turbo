@@ -1,3 +1,4 @@
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-5471EB6D781730 */
 // One conservative parser shared by display, prompt and the archive. Offsets
 // reference the untouched chat string; the index does not cache rendered DOM.
 const NAME = /^[\p{L}_][\p{L}\p{N}_-]{0,63}$/u;
@@ -34,7 +35,7 @@ export function normalizeStoryTags(input) {
 }
 export const storyLeafTags=tags=>[...new Set(tags.map(t=>t.split(" > ").at(-1)))];
 const storyPaths=tags=>tags.map(t=>t.split(" > "));
-const VOID=new Set("area base br col embed hr img input link meta param source track wbr".split(" "));
+const VOID=new Set("source track img area embed input param link meta base col wbr br hr".split(" "));
 // Recognise only exact, empty-replacement, whole-container deletion rules.
 // Never execute arbitrary preset regexes during archive indexing.
 export function wholeStoryDeletionRule(rule){

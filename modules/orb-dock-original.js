@@ -1,3 +1,4 @@
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-A436B3E8BAC524 */
 // 用户原版《酒馆助手脚本-悬浮寮.json》完整实现（原始内容 SHA-256:
 // a47696a7266d85607fa13ae28d106ee99d90505ac141aa916e21af721ec84758）。
 // 接入层只负责原生扩展的显式启停、迁移及清理；原版交互、样式与代理保留。
@@ -54,10 +55,11 @@ export function mountOriginalOrbDock({win=window,onChange=()=>{},onDestroyed=()=
   ]);
 
   const GENERIC_WORDS = new Set([
-    'btn', 'button', 'float', 'floating', 'ball', 'fixed', 'icon', 'st', 'ui', 'fab',
-    'toggle', 'trigger', 'wrapper', 'container', 'box', 'root', 'main', 'panel',
-    'menu', 'open', 'active', 'show', 'hide', 'draggable', 'drag', 'widget', 'item',
-    'div', 'span', 'custom', 'launch',
+    'draggable', 'drag', 'floating', 'float', 'fixed', 'ball', 'fab',
+    'trigger', 'toggle', 'launch', 'open', 'show', 'hide', 'active',
+    'icon', 'btn', 'button', 'widget', 'menu', 'panel', 'item',
+    'root', 'wrapper', 'container', 'main', 'box', 'span', 'div',
+    'custom', 'st', 'ui',
   ]);
 
   const FA_ANIM_CLASSES = [

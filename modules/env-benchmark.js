@@ -1,3 +1,4 @@
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-A6F5BE9FB2F758 */
 // Freesia Turbo · modules/env-benchmark.js
 // 运行环境流畅度跑分（0~100 分 · 五维分项 + 角色卡 / 外层 UI 主题 / 脚本正则三桶归因）：
 //   1. 静态底座与三桶特效审计（严格过滤 none / blur(0) / neutral 声明，主动关闭绝不算黑洞）
@@ -28,13 +29,13 @@ function tryCall(fn, fallback = null) {
   }
 }
 
-function clamp(n, min, max) {
-  return Math.max(min, Math.min(max, n));
-}
-
 function safeNow(win) {
   const n = tryCall(() => win?.performance?.now?.(), null);
   return typeof n === "number" && Number.isFinite(n) ? n : Date.now();
+}
+
+function clamp(n, min, max) {
+  return Math.max(min, Math.min(max, n));
 }
 
 function extractScriptHostLabel(rawUrl) {
