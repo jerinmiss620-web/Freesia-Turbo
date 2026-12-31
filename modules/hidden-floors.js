@@ -2,11 +2,13 @@
 const PREF = "foldHiddenFloors";
 const CONFIG = "historyFloorDisplay";
 const FLAG = "data-ft-hidden-floor";
+const RAW_FLAG = "data-ft-hidden-raw";
 const BUTTON = "ft-hidden-toggle";
+const RAW_BTN = "ft-hidden-raw";
 const ACTIVE = "data-ft-fold-active";
 const NAME = "data-ft-full-name";
 const rows = '.mes[mesid]';
-const candidates = '.mes[is_system="true"][mesid],.mes[' + FLAG + ']';
+const candidates = '.mes[is_system="true"][mesid],.mes[' + FLAG + '],.mes[' + RAW_FLAG + ']';
 const editor = ".edit_textarea,.reasoning_edit_textarea";
 const modes = new Set(["off", "fold", "auto", "light"]);
 function limit(value) {
@@ -72,9 +74,9 @@ export function createHiddenFloors({win,context,settingsStore}) {
   const doc = win.document;
   let mode = "auto", threshold = 100, active = "", disposed = false;
   let chat, observer, source, previousLast, streamingId;
-  let opened = new WeakSet();
+  let opened = new WeakSet(), raw = new WeakSet();
   // Reuse buttons on virtual remount. No detached node is held by a strong key.
-  const buttons = new WeakMap(), titles = new WeakMap();
+  const buttons = new WeakMap(), rawButtons = new WeakMap(), titles = new WeakMap();
   const unbind = [];
   const ctx = () => { try { return context(); } catch { return null; } };
   const effective = c => mode === "fold" ? "fold" :
@@ -107,20 +109,51 @@ export function createHiddenFloors({win,context,settingsStore}) {
   function clear(row) {
     releaseName(row);
     row.removeAttribute(FLAG);
+    row.removeAttribute(RAW_FLAG);
     row.querySelector(":scope > .mes_block > ." + BUTTON)?.remove();
+    row.querySelector(":scope > .mes_block > ." + RAW_BTN)?.remove();
+  }
+  function paintRawButton(row, text, isRaw) {
+    let rawBtn = row.querySelector(":scope > .mes_block > ." + RAW_BTN);
+    if (!rawBtn) {
+      rawBtn = rawButtons.get(row);
+      if (!rawBtn || rawBtn.isConnected) {
+        rawBtn = doc.createElement("button");
+        rawBtn.type = "button";
+        rawBtn.className = RAW_BTN;
+        rawButtons.set(row, rawBtn);
+      }
+      text.before(rawBtn);
+    }
+    const label = isRaw ? "恢复轻量化" : "查看原楼层效果";
+    const hint = isRaw ? "收起回轻量化卡片" : "临时恢复此楼完整的原生渲染效果（不改动聊天记录）";
+    if (rawBtn.textContent !== label) rawBtn.textContent = label;
+    if (rawBtn.getAttribute("aria-label") !== label) rawBtn.setAttribute("aria-label", label);
+    if (rawBtn.title !== hint) rawBtn.title = hint;
+    if (rawBtn.getAttribute("data-ft-raw") !== (isRaw ? "on" : "off")) rawBtn.setAttribute("data-ft-raw", isRaw ? "on" : "off");
   }
   function paint(row,c) {
     const id = rowId(row), msg = c?.chat?.[id];
     if (!active || !hiddenHistory(c,id)) {
-      if (msg && !msg.is_system) opened.delete(msg);
-      if (row.hasAttribute(FLAG)) clear(row);
+      if (msg && !msg.is_system) { opened.delete(msg); raw.delete(msg); }
+      if (row.hasAttribute(FLAG) || row.hasAttribute(RAW_FLAG)) clear(row);
       return;
     }
     const text = row.querySelector(":scope > .mes_block > .mes_text");
     if (!text || row.querySelector(editor)) {
-      if (row.hasAttribute(FLAG)) clear(row);
+      if (row.hasAttribute(FLAG) || row.hasAttribute(RAW_FLAG)) clear(row);
       return;
     }
+    const lite = active === "light";
+    if (lite && raw.has(msg)) {
+      releaseName(row);
+      row.removeAttribute(FLAG);
+      row.querySelector(":scope > .mes_block > ." + BUTTON)?.remove();
+      paintRawButton(row, text, true);
+      if (!row.hasAttribute(RAW_FLAG)) row.setAttribute(RAW_FLAG, "");
+      return;
+    }
+    if (row.hasAttribute(RAW_FLAG)) row.removeAttribute(RAW_FLAG);
     let btn = row.querySelector(":scope > .mes_block > ." + BUTTON);
     if (!btn) {
       btn = buttons.get(row);
@@ -132,7 +165,7 @@ export function createHiddenFloors({win,context,settingsStore}) {
       }
       text.before(btn);
     }
-    const show = opened.has(msg), lite = active === "light";
+    const show = opened.has(msg);
     const label = lite ? (show ? "收起" : "展开") : (show ? "（收起此楼）" : "（已折叠，点击查看）");
     const classes = lite ? BUTTON + " fa-solid fa-chevron-" + (show ? "up" : "down") : BUTTON;
     if (btn.className !== classes) btn.className = classes;
@@ -143,6 +176,8 @@ export function createHiddenFloors({win,context,settingsStore}) {
     if (btn.getAttribute("aria-expanded") !== String(show)) btn.setAttribute("aria-expanded",String(show));
     const state = show ? "open" : "folded";
     if (row.getAttribute(FLAG) !== state) row.setAttribute(FLAG,state);
+    if (lite && show) paintRawButton(row, text, false);
+    else row.querySelector(":scope > .mes_block > ." + RAW_BTN)?.remove();
     if (lite) labelName(row,msg);
     else releaseName(row);
   }
@@ -177,7 +212,7 @@ export function createHiddenFloors({win,context,settingsStore}) {
     if (!active) {
       if (before || chat.hasAttribute?.(ACTIVE)) {
         chat.removeAttribute(ACTIVE);
-        for (const row of chat.querySelectorAll('.mes[' + FLAG + ']')) clear(row);
+        for (const row of chat.querySelectorAll('.mes[' + FLAG + '],.mes[' + RAW_FLAG + ']')) clear(row);
       }
       return;
     }
@@ -188,12 +223,27 @@ export function createHiddenFloors({win,context,settingsStore}) {
   }
   function click(event) {
     const t = event.target;
-    const btn = t.closest?.("." + BUTTON);
-    const edit = !btn && t.closest?.(".mes_edit,.mes_edit_add_reasoning");
-    const row = (btn || edit || t).closest?.(rows);
-    if (!row?.hasAttribute(FLAG)) return;
+    const rawBtn = t.closest?.("." + RAW_BTN);
+    const btn = !rawBtn && t.closest?.("." + BUTTON);
+    const edit = !rawBtn && !btn && t.closest?.(".mes_edit,.mes_edit_add_reasoning");
+    const row = (rawBtn || btn || edit || t).closest?.(rows);
+    if (!row || (!row.hasAttribute(FLAG) && !row.hasAttribute(RAW_FLAG))) return;
     const c = ctx(), id = rowId(row), msg = c?.chat?.[id];
     if (!hiddenHistory(c,id)) { clear(row); return; }
+    if (rawBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (row.querySelector(editor)) return;
+      if (raw.has(msg)) {
+        raw.delete(msg);
+        opened.delete(msg);
+      } else {
+        raw.add(msg);
+      }
+      paint(row,c);
+      return;
+    }
+    if (!row.hasAttribute(FLAG)) return;
     if (edit) {
       // Restore native controls before ST handles the edit. Do not change the
       // user's expansion choice. A cancelled/no-op edit must also recover.
@@ -250,19 +300,21 @@ export function createHiddenFloors({win,context,settingsStore}) {
     let listChanged = false;
     for (const m of records) {
       if (m.type === "attributes") {
-        if (m.target.matches(rows) || m.target.hasAttribute(FLAG)) dirty.add(m.target);
+        if (m.target.matches(rows) || m.target.hasAttribute(FLAG) || m.target.hasAttribute(RAW_FLAG)) dirty.add(m.target);
         continue;
       }
       // The controller's own button insertion/removal is not a host edit.
-      if (m.addedNodes.length + m.removedNodes.length === 1 &&
-          (m.addedNodes[0] ?? m.removedNodes[0])?.classList?.contains(BUTTON)) continue;
+      if (m.addedNodes.length + m.removedNodes.length === 1) {
+        const cl = (m.addedNodes[0] ?? m.removedNodes[0])?.classList;
+        if (cl?.contains(BUTTON) || cl?.contains(RAW_BTN)) continue;
+      }
       if (m.target === chat || m.target.matches?.(".mes_list,.mes-list") ||
           m.addedNodes[0]?.matches?.(rows) || m.removedNodes[0]?.matches?.(rows)) {
         listChanged = true;
         for (const node of m.removedNodes) {
           if (node.nodeType !== 1 || chat.contains(node)) continue;
-          if (node.hasAttribute(FLAG)) clear(node);
-          else if (!node.matches(rows)) for (const row of node.querySelectorAll('.mes[' + FLAG + ']')) clear(row);
+          if (node.hasAttribute(FLAG) || node.hasAttribute(RAW_FLAG)) clear(node);
+          else if (!node.matches(rows)) for (const row of node.querySelectorAll('.mes[' + FLAG + '],.mes[' + RAW_FLAG + ']')) clear(row);
         }
         for (const node of m.addedNodes) {
           if (node.nodeType !== 1) continue;
@@ -283,7 +335,7 @@ export function createHiddenFloors({win,context,settingsStore}) {
     chat?.removeEventListener("click",click,true);
     if (chat) {
       chat.removeAttribute(ACTIVE);
-      for (const row of chat.querySelectorAll('.mes[' + FLAG + ']')) clear(row);
+      for (const row of chat.querySelectorAll('.mes[' + FLAG + '],.mes[' + RAW_FLAG + ']')) clear(row);
     }
     chat = null;
     active = "";
@@ -307,6 +359,7 @@ export function createHiddenFloors({win,context,settingsStore}) {
     source = null;
     detach();
     opened = new WeakSet();
+    raw = new WeakSet();
   }
   function boot() {
     if (disposed) return;
@@ -333,7 +386,7 @@ export function createHiddenFloors({win,context,settingsStore}) {
             else bus.off?.(event,fn);
           });
         }
-        on(events.CHAT_CHANGED || "chat_id_changed", () => { opened = new WeakSet(); sync(); });
+        on(events.CHAT_CHANGED || "chat_id_changed", () => { opened = new WeakSet(); raw = new WeakSet(); sync(); });
         // Virtual hosts may add a message without mounting a new DOM row.
         for (const event of new Set([events.MESSAGE_SENT,events.MESSAGE_RECEIVED,events.MESSAGE_DELETED,
             events.GENERATION_STARTED,events.GENERATION_ENDED,events.GENERATION_STOPPED])) {

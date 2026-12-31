@@ -20,8 +20,14 @@ function fixture(initial) {
       hasAttribute:k=>attrs.has(k),removeAttribute:k=>attrs.delete(k),
       matches:s=>s.includes("is_system") ? attrs.get("is_system")==="true" || attrs.has("data-ft-hidden-floor") : true,
       closest:()=>row,
-      querySelector:s=>s.includes("mes_text") ? row.text : s.includes("ft-hidden-toggle") ? row.btn : null};
-    row.text={before(btn){row.btn=btn;btn.closest=s=>s.includes("ft-hidden-toggle") ? btn : row;btn.remove=()=>{delete row.btn};}};
+      querySelector:s=>s.includes("mes_text") ? row.text : s.includes("ft-hidden-toggle") ? row.btn : s.includes("ft-hidden-raw") ? row.rawBtn : null};
+    row.text={before(btn){
+      if(btn.className?.includes("ft-hidden-raw")){
+        row.rawBtn=btn;btn.closest=s=>s.includes("ft-hidden-raw") ? btn : s===".mes[mesid]" ? row : null;btn.remove=()=>{delete row.rawBtn};
+      } else {
+        row.btn=btn;btn.closest=s=>s.includes("ft-hidden-toggle") ? btn : s===".mes[mesid]" ? row : null;btn.remove=()=>{delete row.btn};
+      }
+    }};
     return row;
   }
   rows.push(...data.chat.map((_, i)=>makeRow(i)));
@@ -30,8 +36,9 @@ function fixture(initial) {
     contains:n=>rows.includes(n),
     querySelector:s=>rows.find(r=>r.getAttribute('mesid')===s.split('"')[1]),
     querySelectorAll:s=>rows.filter(r=>s.includes("is_system") ? r.matches(s) :
-      s.includes("data-ft-hidden-floor") ? r.hasAttribute("data-ft-hidden-floor") &&
-        (!s.includes("=") || s.includes(r.getAttribute("data-ft-hidden-floor"))) : true)};
+      s.includes("data-ft-hidden-floor") ? (r.hasAttribute("data-ft-hidden-floor") &&
+        (!s.includes("=") || s.includes(r.getAttribute("data-ft-hidden-floor")))) ||
+        (s.includes("data-ft-hidden-raw") && r.hasAttribute("data-ft-hidden-raw")) : true)};
   const win={document:{getElementById:()=>chat,createElement:()=>({getAttribute(k){return this[k]},setAttribute(k,v){this[k]=v}})},
     MutationObserver:class {constructor(cb){observer=cb} observe(){} disconnect(){observer=null}}};
   const settingsStore={value:initial,get(){return this.value},set(_,v){this.value=v}};
@@ -227,5 +234,40 @@ test("light disclosure keeps author and body independent and passes the original
   f.click(row);
   assert.equal(row.btn["aria-expanded"],"false");
   assert.equal(row.text,original);
+  f.ctl.destroy();f.clean();
+});
+
+test("light open row can temporarily restore native rendering and switch back to lightweight",()=>{
+  const f=fixture({mode:"light",threshold:100});
+  f.ctl.boot();
+  const row=f.rows[0], original=row.text;
+  assert.ok(!row.rawBtn);
+  f.click(row);
+  assert.equal(row.getAttribute("data-ft-hidden-floor"),"open");
+  assert.equal(row.rawBtn.textContent,"查看原楼层效果");
+  assert.equal(row.rawBtn.getAttribute("data-ft-raw"),"off");
+  f.dispatch({target:row.rawBtn,preventDefault(){},stopPropagation(){}});
+  assert.equal(row.hasAttribute("data-ft-hidden-floor"),false);
+  assert.equal(row.hasAttribute("data-ft-hidden-raw"),true);
+  assert.ok(!row.btn);
+  assert.equal(row.rawBtn.textContent,"恢复轻量化");
+  assert.equal(row.rawBtn.getAttribute("data-ft-raw"),"on");
+  assert.equal(row.text,original);
+  f.dispatch({target:row.rawBtn,preventDefault(){},stopPropagation(){}});
+  assert.equal(row.hasAttribute("data-ft-hidden-raw"),false);
+  assert.equal(row.getAttribute("data-ft-hidden-floor"),"folded");
+  assert.equal(row.btn["aria-expanded"],"false");
+  assert.ok(!row.rawBtn);
+  f.click(row);
+  f.dispatch({target:row.rawBtn,preventDefault(){},stopPropagation(){}});
+  f.data.eventSource.emit("chat_id_changed");
+  assert.equal(row.hasAttribute("data-ft-hidden-raw"),false);
+  assert.equal(row.getAttribute("data-ft-hidden-floor"),"folded");
+  assert.ok(!row.rawBtn);
+  f.click(row);
+  f.dispatch({target:row.rawBtn,preventDefault(){},stopPropagation(){}});
+  f.ctl.configure("off");
+  assert.equal(row.hasAttribute("data-ft-hidden-raw"),false);
+  assert.ok(!row.rawBtn);
   f.ctl.destroy();f.clean();
 });
