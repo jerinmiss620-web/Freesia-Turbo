@@ -425,7 +425,8 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
     transition:none!important;animation:none!important;
     filter:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;
     text-shadow:none!important;box-shadow:none!important;background:none!important;
-    border:0!important;border-radius:0!important;opacity:1!important;visibility:visible!important;
+    border:0!important;border-radius:0!important;outline:0!important;outline-offset:0!important;
+    aspect-ratio:auto!important;z-index:auto!important;opacity:1!important;visibility:visible!important;
     transform:none!important;translate:none!important;rotate:none!important;scale:none!important;
     will-change:auto!important;float:none!important;inset:auto!important;position:static!important;
     order:0!important;place-self:stretch!important;box-sizing:border-box!important;
@@ -444,7 +445,7 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
     place-content:start stretch!important;gap:0 clamp(4px,1vw,10px)!important;
     direction:ltr!important;position:relative!important;
     background:var(--ft-history-paper)!important;border-radius:10px!important;
-    flex:none!important;width:100%!important;margin-block:3px!important;padding:3px 6px 3px 12px!important;
+    flex:none!important;width:100%!important;margin-block:2px!important;padding:3px 6px 3px 12px!important;
     line-height:1.4!important;font-size:max(12px,var(--mainFontSize,16px))!important;
   }
   &[data-ft-hidden-floor="folded"] {cursor:pointer!important}
@@ -598,6 +599,10 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
       }
     }
   }
+}
+/* If the theme already spaces #chat rows with gap, avoid double-stacking vertical margins. */
+#chat[data-ft-chat-gap="1"][data-ft-fold-active="light"] > .mes[data-ft-hidden-floor][mesid] {
+  margin-block:0!important;
 }
 }
 

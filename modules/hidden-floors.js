@@ -6,6 +6,7 @@ const RAW_FLAG = "data-ft-hidden-raw";
 const BUTTON = "ft-hidden-toggle";
 const RAW_BTN = "ft-hidden-raw";
 const ACTIVE = "data-ft-fold-active";
+const CHAT_GAP = "data-ft-chat-gap";
 const NAME = "data-ft-full-name";
 const rows = '.mes[mesid]';
 const candidates = '.mes[is_system="true"][mesid],.mes[' + FLAG + '],.mes[' + RAW_FLAG + ']';
@@ -203,6 +204,19 @@ export function createHiddenFloors({win,context,settingsStore}) {
       el.scrollTop += next.top - target;
     }
   }
+  function syncGapFlag() {
+    if (!chat) return;
+    let hasGap = false;
+    try {
+      const gap = win.getComputedStyle?.(chat)?.rowGap;
+      hasGap = Number.isFinite(parseFloat(gap)) && parseFloat(gap) >= 2;
+    } catch {}
+    if (hasGap) {
+      if (chat.getAttribute?.(CHAT_GAP) !== "1") chat.setAttribute?.(CHAT_GAP, "1");
+    } else if (chat.hasAttribute?.(CHAT_GAP)) {
+      chat.removeAttribute?.(CHAT_GAP);
+    }
+  }
   function scan(c) {
     if (!chat) return;
     const before = active;
@@ -212,11 +226,14 @@ export function createHiddenFloors({win,context,settingsStore}) {
     if (!active) {
       if (before || chat.hasAttribute?.(ACTIVE)) {
         chat.removeAttribute(ACTIVE);
+        chat.removeAttribute?.(CHAT_GAP);
         for (const row of chat.querySelectorAll('.mes[' + FLAG + '],.mes[' + RAW_FLAG + ']')) clear(row);
       }
       return;
     }
     if (chat.getAttribute?.(ACTIVE) !== active) chat.setAttribute(ACTIVE,active);
+    if (active === "light") syncGapFlag();
+    else chat.removeAttribute?.(CHAT_GAP);
     // A row detached during /hide can retain its old DOM attribute.
     // The live message is authoritative. Never change the host's hidden flag.
     for (const row of chat.querySelectorAll(rows)) paint(row,c);
@@ -335,6 +352,7 @@ export function createHiddenFloors({win,context,settingsStore}) {
     chat?.removeEventListener("click",click,true);
     if (chat) {
       chat.removeAttribute(ACTIVE);
+      chat.removeAttribute?.(CHAT_GAP);
       for (const row of chat.querySelectorAll('.mes[' + FLAG + '],.mes[' + RAW_FLAG + ']')) clear(row);
     }
     chat = null;
