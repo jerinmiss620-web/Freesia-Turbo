@@ -1,4 +1,4 @@
-/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-8BA3097C57C47A */
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · All Rights Reserved · FT-8BA3097C57C47A */
 import { deleteStories, hiddenStory } from "./sidestory-deletion.js";
 import { createStoryIndex, normalizeStoryTags, parseStoryRanges, isStoryMessage, indexMessage, sliceStoryText, storyLeafTags } from "./sidestory-parser.js";
 

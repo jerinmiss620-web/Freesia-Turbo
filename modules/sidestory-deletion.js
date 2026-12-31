@@ -1,4 +1,4 @@
-/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-215B8ED69B9979 */
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · All Rights Reserved · FT-215B8ED69B9979 */
 // Only the original message and its active swipe are edited, never rendered HTML.
 import {indexMessage,isStoryMessage} from "./sidestory-parser.js";
 

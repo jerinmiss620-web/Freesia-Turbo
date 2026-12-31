@@ -1,4 +1,4 @@
-/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-67D7D5FFF83816 */
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · All Rights Reserved · FT-67D7D5FFF83816 */
 // Freesia Turbo · modules/blackhole-radar.js (Blackhole Radar 2.0.8)
 // 脚本与正则性能黑洞雷达（Blackhole Radar）：
 //   - 纯只读静态扫描 + 源码 SHA-256 已核验记录匹配 + 正则盾运行期熔断记录联动，绝不自动禁用或修改第三方脚本

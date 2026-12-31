@@ -1,4 +1,4 @@
-/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-3841B7C01361F5 */
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · All Rights Reserved · FT-3841B7C01361F5 */
 const KEY = "nativeCssRelief";
 
 // Only change verified native declarations in place. A new selector would introduce

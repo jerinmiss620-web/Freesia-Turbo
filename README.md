@@ -1,6 +1,10 @@
 # ⚡ Freesia Turbo · 加速侠
 
-**作者**：小松鼠 & Gemini · **当前版本**：`v1.5.14`（正式版） · **更新记录**：[CHANGELOG.md](CHANGELOG.md)
+**作者**：小松鼠 & Gemini · **当前版本**：`v1.5.15`（正式版） · **更新记录**：[CHANGELOG.md](CHANGELOG.md)
+
+> **All Rights Reserved · 保留所有权利｜禁止搬运，禁止二改**
+>
+> 欢迎安装、使用和更新原版。分享时请发[官方仓库链接](https://github.com/jerinmiss620-web/Freesia-Turbo)。未经权利人事先书面许可，禁止转载、重新打包、改名换壳、拆取模块或将代码并入其他项目。**免费分享、保留署名或注明出处也不代表获得许可。** 适用范围和例外见 [LICENSE](LICENSE)。
 
 专为 **SillyTavern / TauriTavern** 打造的原生第三方性能优化与全链路诊断扩展——**零修改酒馆核心文件、零 iframe 额外开销、各项优化独立开关、关闭即还原原生行为**。
 
@@ -99,7 +103,7 @@
 
 ## 📚 专题文档
 
-- [CHANGELOG.md](CHANGELOG.md)：版本更新说明（`v1.4.17`–`v1.5.14`）
+- [CHANGELOG.md](CHANGELOG.md)：版本更新说明（`v1.4.17`–`v1.5.15`）
 - [docs/mobile-guard.md](docs/mobile-guard.md)：移动端闪退防护、假流式联动与对照测试
 - [docs/fake-stream-display-experiment.md](docs/fake-stream-display-experiment.md)：假流式显示兼容机制与验证边界
 - [docs/regex-diagnostics.md](docs/regex-diagnostics.md)：黑洞雷达正则诊断说明
@@ -128,6 +132,12 @@ CHROME_BIN="$(command -v google-chrome)" node tests/thirdparty-panel-effects-bro
 
 ---
 
-## 📄 许可协议
+## 📄 版权与使用许可
 
-本项目采用 [MIT License](LICENSE) 开源。
+**Copyright (c) 2026 小松鼠 & Gemini. All Rights Reserved.**
+
+- **可以**从官方仓库安装、运行和更新原版，自行调整扩展设置，保留必要的本地备份，分享官方仓库链接。
+- **禁止搬运**，未经事先书面许可不得通过网盘、群文件、整合包、镜像仓库或第三方更新源重新提供全部或部分文件。
+- **禁止二改**，未经事先书面许可不得修改、移植、改名换壳、拆分复用代码、制作衍生版本或将其并入其他项目。不得去除或篡改署名、版权声明和来源标记。
+
+正式版从 **v1.5.15** 起切换许可。各分支以首次引入新 [LICENSE](LICENSE) 的提交为界。过去已经按 MIT 发布的内容保留原授权，旧授权不自动涵盖此后新增的内容。第三方材料沿用各自许可。适用法律保障的权利和 GitHub 服务条款允许的站内查看、Fork 等操作不受影响。

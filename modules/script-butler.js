@@ -1,4 +1,4 @@
-/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-3C277FC8316B5A */
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · All Rights Reserved · FT-3C277FC8316B5A */
 // Freesia Turbo · modules/script-butler.js
 // 酒馆助手脚本执事（Script Butler）
 //   - 复用 Blackhole Radar 的静态扫描结果，自动给出脚本分类、同源重复、新旧版本相似、功能冲突与性能高危提示

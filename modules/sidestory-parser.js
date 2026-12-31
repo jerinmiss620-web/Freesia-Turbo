@@ -1,4 +1,4 @@
-/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · MIT · FT-5471EB6D781730 */
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · All Rights Reserved · FT-5471EB6D781730 */
 // One conservative parser shared by display, prompt and the archive. Offsets
 // reference the untouched chat string; the index does not cache rendered DOM.
 const NAME = /^[\p{L}_][\p{L}\p{N}_-]{0,63}$/u;
