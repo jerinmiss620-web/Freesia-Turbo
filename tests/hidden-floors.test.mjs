@@ -36,7 +36,7 @@ function fixture(initial) {
     MutationObserver:class {constructor(cb){observer=cb} observe(){} disconnect(){observer=null}}};
   const settingsStore={value:initial,get(){return this.value},set(_,v){this.value=v}};
   const ctl=createHiddenFloors({win,settingsStore,context:()=>data});
-  return {ctl,data,rows,chat,makeRow,mutate:r=>observer([r]), click:row=>click({target:row.btn,preventDefault(){},stopPropagation(){}}),
+  return {ctl,data,rows,chat,makeRow,dispatch:e=>click(e),mutate:r=>observer([r]), click:row=>click({target:row.btn,preventDefault(){},stopPropagation(){}}),
     clean(){assert.ok(!click && !observer && !data.eventSource.eventNames().length)}};
 }
 
@@ -193,4 +193,32 @@ test("an old speaker name never overrides system, tool or narrator exclusions",(
     f.data.chat[0]={name:"旧名",is_system:true,is_user:false,mes:"content",...extra};
     assert.equal(hiddenHistory(f.data,0),false);
   }
+});
+
+test("light disclosure keeps author and body independent and passes the original toolbar clicks through",()=>{
+  const f=fixture({mode:"light",threshold:100});
+  f.ctl.boot();
+  const row=f.rows[0], original=row.text;
+  function tap(kind) {
+    let stopped=false;
+    const target={closest:s=>s===".mes[mesid]" ? row :
+      kind==="name" && s===".name_text" ? target :
+      kind==="action" && s.includes(".mes_buttons") ? target : null};
+    f.dispatch({target,preventDefault(){assert.fail("unexpected preventDefault")},stopPropagation(){stopped=true}});
+    return stopped;
+  }
+  f.click(row);
+  assert.equal(row.getAttribute("data-ft-hidden-floor"),"open");
+  assert.equal(row.hasAttribute("data-ft-full-name"),false);
+  assert.equal(tap("action"),false);
+  assert.equal(tap("body"),false);
+  assert.equal(tap("name"),true);
+  assert.equal(row.hasAttribute("data-ft-full-name"),true);
+  assert.equal(row.btn["aria-expanded"],"true");
+  tap("name");
+  assert.equal(row.hasAttribute("data-ft-full-name"),false);
+  f.click(row);
+  assert.equal(row.btn["aria-expanded"],"false");
+  assert.equal(row.text,original);
+  f.ctl.destroy();f.clean();
 });

@@ -1,4 +1,4 @@
-/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · All Rights Reserved · FT-History-18 */
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · All Rights Reserved · FT-History-19 */
 const PREF = "foldHiddenFloors";
 const CONFIG = "historyFloorDisplay";
 const FLAG = "data-ft-hidden-floor";
@@ -52,7 +52,7 @@ export function syncHistoryFields(root, controller, busy = false) {
     mode === "fold" ? "仅折叠已对 AI 隐藏的历史消息，保留原主题。" :
     !total ? "打开聊天后，按设置精简已对 AI 隐藏的历史消息。" :
     mode === "auto" && total < threshold ? `当前 ${total} 楼，达到 ${threshold} 楼后自动轻量化。` :
-    `当前 ${total} 楼，轻量化已启用。仅精简已对 AI 隐藏的历史消息。点卡片展开，点名称查看全名。`;
+    `当前 ${total} 楼，轻量化已启用。仅精简已对 AI 隐藏的历史消息。点右下角箭头查看正文和操作按钮，长正文可滚动。`;
   if (status.textContent !== note) status.textContent = note;
 }
 export function bindHistoryFields(root, controller, refresh) {
@@ -141,7 +141,7 @@ export function createHiddenFloors({win,context,settingsStore}) {
     if (btn.getAttribute("aria-expanded") !== String(show)) btn.setAttribute("aria-expanded",String(show));
     const state = show ? "open" : "folded";
     if (row.getAttribute(FLAG) !== state) row.setAttribute(FLAG,state);
-    if (lite && !show) labelName(row,msg);
+    if (lite) labelName(row,msg);
     else releaseName(row);
   }
   // One pair of viewport reads for a bulk change, never measure every row.
@@ -202,14 +202,14 @@ export function createHiddenFloors({win,context,settingsStore}) {
       return;
     }
     if (!btn) {
-      if (active !== "light" || opened.has(msg) || t.closest?.("a,button,input,select,textarea,[contenteditable=true],.for_checkbox,.mes_buttons")) return;
+      if (active !== "light" || t.closest?.("a,button,input,select,textarea,[contenteditable=true],.for_checkbox,.mes_buttons")) return;
       if (t.closest?.(".name_text")) {
         event.stopPropagation();
         if (row.hasAttribute(NAME)) row.removeAttribute(NAME);
         else row.setAttribute(NAME,"");
         return;
       }
-      if (win.getSelection?.()?.isCollapsed === false) return;
+      if (opened.has(msg) || win.getSelection?.()?.isCollapsed === false) return;
     }
     event.preventDefault();
     event.stopPropagation();

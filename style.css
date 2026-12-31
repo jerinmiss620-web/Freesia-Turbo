@@ -197,7 +197,7 @@ html.ft-regex-list-opt #saved_preset_scripts > .regex-script-label.ui-sortable-h
   border: 1px solid var(--SmartThemeBorderColor, rgba(127, 127, 127, .35));
   background: rgb(from var(--SmartThemeBlurTintColor, #25252b) r g b / 1);
   color: var(--SmartThemeBodyColor, #f4f4f5);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, .42);
+  box-shadow: none;
   font-family: var(--mainFontFamily, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif);
   overflow: hidden;
   box-sizing: border-box;
@@ -367,7 +367,7 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
 .ft-history-field[hidden] {display:none!important}
 .ft-history-field select {flex:1 1 9em;min-width:0;max-width:100%;margin:0}
 .ft-history-field input[data-m="foldLimit"] {width:6.5em;flex:0 0 6.5em;margin:0}
-/* FT-History-18. Important rules in this layer precede unlayered theme
+/* FT-History-19. Important rules in this layer precede unlayered theme
    overrides, even when a theme uses more specific selectors for #chat. */
 @layer ft-history {
 #chat[data-ft-fold-active="light"] .mes[data-ft-hidden-floor][mesid] {
@@ -379,20 +379,25 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
     --ft-history-paper: rgb(from var(--SmartThemeBlurTintColor,var(--SmartThemeChatTintColor,Canvas)) r g b / 1);
   }
 
-  /* Keep the original nodes and native edit handler. No duplicate text or avatars. */
-  & > :not(.mesAvatarWrapper,.mes_block,.del_checkbox),
+  /* Only the closed card masks action containers. Do not override native
+     or extension display choices on individual commands in an open row. */
+  & > :is(.avatar,.swipe_left,.swipeRightBlock),
   & > .mesAvatarWrapper > :not(.mes_timer,.mesIDDisplay,.tokenCounterDisplay),
-  & > .mes_block > :not(.ch_name,.ft-hidden-toggle,.mes_text),
-  & > .mes_block > .ch_name > :not(.flex1,.mes_buttons,.name_text,.timestamp),
-  & > .mes_block > .ch_name > .mes_buttons > :not(.mes_edit),
-  & > .mes_block > .ch_name > .flex1 > :not(.flex-container,.name_text,.timestamp),
-  & > .mes_block > .ch_name > .flex1 > .flex-container > :not(.name_text,.timestamp) {display:none!important}
-  &[data-ft-hidden-floor="folded"] > .mes_block > .mes_text {display:none!important}
+  & > .mes_block > .ch_name > .flex1 > .flex-container > .mes_ghost {display:none!important}
+  &[data-ft-hidden-floor="folded"] {
+    & > :not(.mesAvatarWrapper,.mes_block,.del_checkbox),
+    & > .mes_block > :not(.ch_name,.ft-hidden-toggle),
+    & > .mes_block > .ch_name > :not(.flex1,.name_text,.timestamp),
+    & > .mes_block > .ch_name > .flex1 > :not(.flex-container,.name_text,.timestamp),
+    & > .mes_block > .ch_name > .flex1 > .flex-container > :not(.name_text,.timestamp) {display:none!important}
+  }
 
   &, & > :where(.mesAvatarWrapper,.mes_block),
   & > :where(.mesAvatarWrapper) > :where(.tokenCounterDisplay,.mes_timer,.mesIDDisplay),
   & > :where(.mes_block) > :where(.ft-hidden-toggle,.ch_name,.mes_text),
-  & > :where(.mes_block) > :where(.ch_name) :where(.mes_buttons,.flex1,.flex-container,.name_text,.mes_edit,.timestamp) {
+  & > :where(.mes_block) > :where(.ch_name) > :where(.mes_buttons,.flex1),
+  & > :where(.mes_block) > :where(.ch_name) > :where(.flex1) > :where(.flex-container),
+  & > :where(.mes_block) > :where(.ch_name) :where(.name_text,.timestamp) {
     transition:none!important;animation:none!important;
     filter:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;
     text-shadow:none!important;box-shadow:none!important;background:none!important;
@@ -406,12 +411,12 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
     color:var(--ft-history-ink)!important;pointer-events:auto!important;
     &::before,&::after {animation:none!important;transition:none!important;filter:none!important;
       box-shadow:none!important;text-shadow:none!important;background:none!important;backdrop-filter:none!important}
-    &:not(.mes_edit,.ft-hidden-toggle)::before,&::after {content:none!important;display:none!important}
+    &:not(.ft-hidden-toggle)::before,&::after {content:none!important;display:none!important}
   }
   & {
     display:grid!important;grid-template-areas:none!important;
-    grid-template-columns:minmax(0,1fr) fit-content(58%) max(32px,2em)!important;
-    grid-template-rows:auto auto auto!important;grid-auto-flow:row!important;
+    grid-template-columns:minmax(0,1fr) fit-content(48%) max(32px,2em)!important;
+    grid-template-rows:minmax(1.8em,auto) auto!important;grid-auto-flow:row!important;grid-auto-rows:auto!important;
     place-content:start stretch!important;gap:0 clamp(4px,1vw,10px)!important;
     direction:ltr!important;position:relative!important;
     background:var(--ft-history-paper)!important;border-radius:10px!important;
@@ -425,18 +430,17 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
     display:contents!important;
   }
 
-  /* First line: author, native metadata, disclosure. Second: date, pencil. */
+  /* The two header tracks stay in place when the user opens the body. */
   & > .mes_block > .ch_name .name_text {
     display:block!important;grid-area:1/1/2/2!important;align-self:center!important;text-align:start!important;
     white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;
     font-size:inherit!important;font-weight:600!important;line-height:1.4!important;cursor:pointer!important;
   }
-  &[data-ft-full-name] > .mes_block > .ch_name .name_text,
-  &[data-ft-hidden-floor="open"] > .mes_block > .ch_name .name_text {
+  &[data-ft-full-name] > .mes_block > .ch_name .name_text {
     white-space:normal!important;overflow-wrap:anywhere!important;cursor:text!important;
   }
   & > .mesAvatarWrapper {
-    display:flex!important;grid-area:1/2/2/3!important;align-self:center!important;
+    display:flex!important;grid-area:1/2/2/4!important;align-self:center!important;
     flex-flow:row wrap!important;align-items:center!important;justify-content:flex-end!important;
     gap:2px clamp(4px,1vw,10px)!important;direction:ltr!important;overflow:visible!important;
   }
@@ -457,14 +461,10 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
   & > .mesAvatarWrapper > .tokenCounterDisplay {order:3!important}
   & > .mes_block > .ch_name .timestamp {grid-area:2/1/3/3!important;text-align:start!important}
   & > .mes_block > .ch_name .timestamp > * {display:none!important}
-  & > .mes_block > .ch_name > .mes_buttons {
-    grid-area:2/3/3/4!important;display:grid!important;place-items:center!important;
-    grid-template-columns:minmax(0,1fr)!important;place-content:stretch!important;overflow:visible!important;
-  }
-  & > .mes_block > .ft-hidden-toggle {grid-area:1/3/2/4!important;appearance:none!important}
-  & > .mes_block > .ft-hidden-toggle, & > .mes_block > .ch_name > .mes_buttons > .mes_edit {
-    display:grid!important;place-items:center!important;place-self:center!important;
-    width:100%!important;min-height:max(30px,1.85em)!important;cursor:pointer!important;
+  & > .mes_block > .ft-hidden-toggle {
+    grid-area:2/3/3/4!important;appearance:none!important;display:grid!important;
+    place-items:center!important;place-self:center end!important;
+    width:max(32px,2em)!important;min-height:max(30px,1.85em)!important;cursor:pointer!important;
     font-family:var(--fa-style-family-classic,"Font Awesome 6 Free"),"Font Awesome 7 Free","Font Awesome 5 Free"!important;
     font-weight:900!important;font-style:normal!important;font-size:max(14px,.94em)!important;line-height:1!important;
     &::before {
@@ -475,9 +475,47 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
     }
     &:focus-visible {outline:2px solid currentColor!important;outline-offset:-2px!important}
   }
-  & > .mes_block > .mes_text {
-    grid-area:3/1/4/-1!important;overflow-wrap:anywhere!important;
-    text-align:start!important;cursor:auto!important;padding-block:6px!important;
+  &[data-ft-hidden-floor="open"] {
+    /* Keep toolbar, menus and injected siblings outside the scrolling text.
+       Preserve the host hierarchy, including direct-child selectors and iframe state. */
+    & > :not(.mesAvatarWrapper,.mes_block,.del_checkbox),
+    & > .mes_block > :not(.ch_name,.ft-hidden-toggle),
+    & > .mes_block > .ch_name > :not(.flex1,.name_text,.timestamp),
+    & > .mes_block > .ch_name > .flex1 > :not(.flex-container,.name_text,.timestamp),
+    & > .mes_block > .ch_name > .flex1 > .flex-container > :not(.name_text,.timestamp) {
+      grid-column:1/-1!important;grid-row:auto!important;min-width:0!important;
+    }
+    & > .mes_block > .ch_name > .mes_buttons {
+      display:flex!important;align-items:center!important;justify-content:flex-end!important;
+      flex-flow:row wrap!important;gap:4px!important;overflow:visible!important;
+      position:relative!important;padding-block:2px!important;
+      & > .extraMesButtons {
+        flex-wrap:wrap!important;max-width:100%!important;min-width:0!important;
+        overflow:visible!important;align-items:center!important;justify-content:flex-end!important;
+      }
+      & > .mes_button, & > .extraMesButtons > .mes_button {
+        transition:none!important;animation:none!important;filter:none!important;
+        box-shadow:none!important;text-shadow:none!important;
+      }
+      & > .mes_edit, & > .extraMesButtonsHint {
+        position:static!important;inset:auto!important;translate:none!important;transform:none!important;
+        margin:0!important;cursor:pointer!important;
+      }
+    }
+    & > .mes_block > .mes_text {
+      display:block!important;overflow-wrap:anywhere!important;
+      text-align:start!important;cursor:auto!important;padding-block:6px!important;
+    }
+    & > .mes_block > .mes_text, & > .mes_block > .mes_reasoning_details > .mes_reasoning {
+      max-height:min(50vh,480px)!important;max-height:min(50dvh,480px)!important;
+      overflow:auto!important;scrollbar-width:thin!important;
+    }
+    /* Two open text sections share one reading budget. */
+    & > .mes_block:has(> .mes_reasoning_details[open] .mes_reasoning:not(:empty)) {
+      & > .mes_text, & > .mes_reasoning_details > .mes_reasoning {
+        max-height:min(25vh,240px)!important;max-height:min(25dvh,240px)!important;
+      }
+    }
   }
 }
 }
