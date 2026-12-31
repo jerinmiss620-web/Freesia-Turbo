@@ -100,7 +100,7 @@ test("old opt-in stays fold-only, auto uses total chat length and restores when 
   f.mutate({type:"childList",target:f.chat,removedNodes:[],addedNodes:[next]});
   assert.equal(f.ctl.currentMode(),"light");
   assert.deepEqual(f.ctl.snapshot(),{enabled:true,mounted:7,folded:3,opened:0});
-  assert.equal(f.rows[5].btn.textContent,"展开");
+  assert.equal(f.rows[5].btn.getAttribute('aria-label'),"展开");
   f.data.chat.pop();
   f.rows.pop();
   f.mutate({type:"childList",target:f.chat,removedNodes:[next],addedNodes:[]});
@@ -119,7 +119,7 @@ test("virtual chat with few mounted rows, jump, re-mount and stream exclusion",(
   assert.equal(f.ctl.currentMode(),"light");
   const row=f.rows[0], btn=row.btn;
   f.click(row);
-  assert.equal(btn.textContent,"收起");
+  assert.equal(btn.getAttribute('aria-label'),"收起");
   f.rows.shift();
   f.mutate({type:"childList",target:f.chat,addedNodes:[],removedNodes:[row]});
   f.rows.unshift(row);
@@ -145,8 +145,52 @@ test("always-light, malformed threshold recovery and returning from native edit"
   assert.ok(!row.btn);
   row.querySelector=orig;
   f.mutate({type:"attributes",target:row});
-  assert.equal(row.btn.textContent,"展开");
+  assert.equal(row.btn.getAttribute('aria-label'),"展开");
   f.ctl.configure("fold");
   assert.equal(row.btn.textContent,"（已折叠，点击查看）");
   f.ctl.destroy();f.clean();
+});
+
+test("1800 messages: after hiding 0..1700 offscreen, remount uses chat data and recognizes renamed speakers",()=>{
+  const f=fixture({mode:"auto",threshold:100});
+  f.data.chat=Array.from({length:1800},(_,id)=>({
+    name:id%2?"本人":"旧角色名",mes:String(id),is_user:!!(id%2),is_system:false
+  }));
+  f.rows.splice(0,f.rows.length,...[10,11,1700,1701,1799].map(f.makeRow));
+  f.ctl.boot();
+  const group=f.rows.splice(0,3);
+  f.mutate({type:"childList",target:f.chat,removedNodes:group,addedNodes:[]});
+  for(let i=0;i<=1700;i++)f.data.chat[i].is_system=true;
+  const before=JSON.stringify(f.data.chat);
+  f.rows.unshift(...group);
+  f.mutate({type:"childList",target:f.chat,removedNodes:[],addedNodes:group});
+  assert.deepEqual(f.rows.map(r=>!!r.btn),[true,true,true,false,false]);
+  const target=group[0];
+  assert.equal(target.getAttribute("is_system"),"false");
+  assert.match(target.btn.className,/fa-solid fa-chevron-down/);
+  assert.equal(target.btn.textContent,"");
+  assert.equal(target.btn.getAttribute("aria-label"),"展开");
+  f.click(target);
+  assert.match(target.btn.className,/fa-chevron-up/);
+  assert.equal(target.btn.getAttribute("aria-expanded"),"true");
+  assert.equal(target.btn.getAttribute("aria-label"),"收起");
+  assert.equal(target.btn.textContent,"");
+  assert.equal(JSON.stringify(f.data.chat),before);
+  f.ctl.configure("fold");
+  assert.equal(target.btn.className,"ft-hidden-toggle");
+  assert.equal(target.btn.textContent,"（收起此楼）");
+  f.data.chat[10].is_system=false;
+  target.setAttribute("is_system","true");
+  f.mutate({type:"attributes",target});
+  assert.ok(!target.btn);
+  f.ctl.destroy();f.clean();
+});
+
+test("an old speaker name never overrides system, tool or narrator exclusions",()=>{
+  const f=fixture();
+  for (const extra of [{name:"System"},{role:"system"},{role:"tool"},{extra:{type:"narrator"}},
+      {extra:{tool_invocations:[]}},{extra:{uses_system_ui:true}},{extra:{isSmallSys:true}}]) {
+    f.data.chat[0]={name:"旧名",is_system:true,is_user:false,mes:"content",...extra};
+    assert.equal(hiddenHistory(f.data,0),false);
+  }
 });

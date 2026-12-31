@@ -1,4 +1,4 @@
-/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · All Rights Reserved · FT-History-16 */
+/*! Freesia Turbo · Copyright (c) 2026 小松鼠 & Gemini · All Rights Reserved · FT-History-18 */
 const PREF = "foldHiddenFloors";
 const CONFIG = "historyFloorDisplay";
 const FLAG = "data-ft-hidden-floor";
@@ -19,8 +19,10 @@ export function hiddenHistory(ctx, id) {
       id === ctx.streamingProcessor?.messageId || m.is_system !== true ||
       m.extra?.type || m.extra?.uses_system_ui || m.extra?.tool_invocations ||
       m.extra?.isSmallSys || m.role === "system" || m.role === "tool" || m.tool_calls ||
-      m.name === "SillyTavern System" || !m.name) return false;
+      !m.name || /^(?:SillyTavern System|system)$/i.test(m.name)) return false;
+  // Old character names and temporary display identities can differ from name2.
   return m.is_user === true || m.name === ctx.name2 ||
+    ((m.is_user === false || m.role === "assistant") && typeof m.mes === "string") ||
     (ctx.groupId != null && Boolean(m.original_avatar || m.force_avatar));
 }
 
@@ -45,10 +47,12 @@ export function syncHistoryFields(root, controller, busy = false) {
   if (number.value !== String(threshold) && number.ownerDocument?.activeElement !== number) number.value = String(threshold);
   if (range.hidden !== (mode !== "auto")) range.hidden = mode !== "auto";
   for (const field of [select, number]) if (field.disabled !== busy) field.disabled = busy;
-  const note = mode === "off" ? "长聊天可选自动轻量化，减少隐藏楼层的排版和特效开销。" :
+  const total = controller?.chatLength?.() ?? 0;
+  const note = mode === "off" ? "已关闭。长聊天可选自动轻量化，减少隐藏楼层的排版和特效开销。" :
     mode === "fold" ? "仅折叠已对 AI 隐藏的历史消息，保留原主题。" :
-    (mode === "auto" ? "按当前聊天总楼数判断，未达门槛时保持原样。" : "") +
-    "仅精简已对 AI 隐藏的历史消息，减少排版和特效开销。点卡片展开，点名称查看全名。";
+    !total ? "打开聊天后，按设置精简已对 AI 隐藏的历史消息。" :
+    mode === "auto" && total < threshold ? `当前 ${total} 楼，达到 ${threshold} 楼后自动轻量化。` :
+    `当前 ${total} 楼，轻量化已启用。仅精简已对 AI 隐藏的历史消息。点卡片展开，点名称查看全名。`;
   if (status.textContent !== note) status.textContent = note;
 }
 export function bindHistoryFields(root, controller, refresh) {
@@ -105,7 +109,7 @@ export function createHiddenFloors({win,context,settingsStore}) {
   }
   function paint(row,c) {
     const id = rowId(row), msg = c?.chat?.[id];
-    if (!active || row.getAttribute("is_system") !== "true" || !hiddenHistory(c,id)) {
+    if (!active || !hiddenHistory(c,id)) {
       if (msg && !msg.is_system) opened.delete(msg);
       if (row.hasAttribute(FLAG)) clear(row);
       return;
@@ -128,7 +132,12 @@ export function createHiddenFloors({win,context,settingsStore}) {
     }
     const show = opened.has(msg), lite = active === "light";
     const label = lite ? (show ? "收起" : "展开") : (show ? "（收起此楼）" : "（已折叠，点击查看）");
-    if (btn.textContent !== label) btn.textContent = label;
+    const classes = lite ? BUTTON + " fa-solid fa-chevron-" + (show ? "up" : "down") : BUTTON;
+    if (btn.className !== classes) btn.className = classes;
+    const caption = lite ? "" : label;
+    if (btn.textContent !== caption) btn.textContent = caption;
+    if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label",label);
+    if (btn.title !== label) btn.title = label;
     if (btn.getAttribute("aria-expanded") !== String(show)) btn.setAttribute("aria-expanded",String(show));
     const state = show ? "open" : "folded";
     if (row.getAttribute(FLAG) !== state) row.setAttribute(FLAG,state);
@@ -171,7 +180,9 @@ export function createHiddenFloors({win,context,settingsStore}) {
       return;
     }
     if (chat.getAttribute?.(ACTIVE) !== active) chat.setAttribute(ACTIVE,active);
-    for (const row of chat.querySelectorAll(candidates)) paint(row,c);
+    // A row detached during /hide can retain its old DOM attribute.
+    // The live message is authoritative. Never change the host's hidden flag.
+    for (const row of chat.querySelectorAll(rows)) paint(row,c);
   }
   function click(event) {
     const t = event.target;
@@ -253,8 +264,8 @@ export function createHiddenFloors({win,context,settingsStore}) {
         }
         for (const node of m.addedNodes) {
           if (node.nodeType !== 1) continue;
-          if (node.matches(candidates)) dirty.add(node);
-          else if (!node.matches(rows)) for (const row of node.querySelectorAll(candidates)) dirty.add(row);
+          if (node.matches(rows)) dirty.add(node);
+          else for (const row of node.querySelectorAll(rows)) dirty.add(row);
         }
       } else if (m.target.matches?.(".mes,.mes_block,.mes_text,.mes_reasoning,.ch_name,.name_text") ||
                  m.addedNodes[0]?.matches?.(editor) || m.removedNodes[0]?.matches?.(editor)) {
@@ -342,7 +353,7 @@ export function createHiddenFloors({win,context,settingsStore}) {
       folded:host?.querySelectorAll('.mes[' + FLAG + '="folded"]').length ?? 0,
       opened:host?.querySelectorAll('.mes[' + FLAG + '="open"]').length ?? 0 };
   }
-  return {boot,configure,snapshot,preferences:()=>({mode,threshold}),enabled:()=>!!active,
+  return {boot,configure,snapshot,chatLength:()=>ctx()?.chat?.length ?? 0,preferences:()=>({mode,threshold}),enabled:()=>!!active,
     currentMode:()=>active || "off",setEnabled:value=>configure(value ? "fold" : "off"),
     destroy(){disposed=true;mode="off";stop();}};
 }
