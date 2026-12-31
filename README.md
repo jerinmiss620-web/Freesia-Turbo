@@ -1,6 +1,6 @@
 # ⚡ Freesia Turbo · 加速侠
 
-**作者**：小松鼠 & Gemini · **当前版本**：`v1.5.28`（正式版） · **更新记录**：[CHANGELOG.md](CHANGELOG.md)
+**作者**：小松鼠 & Gemini · **当前版本**：`v1.5.29`（正式版） · **更新记录**：[CHANGELOG.md](CHANGELOG.md)
 
 > **All Rights Reserved · 保留所有权利｜禁止搬运，禁止二改**
 >
@@ -106,7 +106,7 @@
 
 ## 📚 专题文档
 
-- [CHANGELOG.md](CHANGELOG.md)：版本更新说明（`v1.4.17`–`v1.5.28`）
+- [CHANGELOG.md](CHANGELOG.md)：版本更新说明（`v1.4.17`–`v1.5.29`）
 - [docs/mobile-guard.md](docs/mobile-guard.md)：移动端闪退防护、假流式联动与对照测试
 - [docs/fake-stream-display-experiment.md](docs/fake-stream-display-experiment.md)：假流式显示兼容机制与验证边界
 - [docs/regex-diagnostics.md](docs/regex-diagnostics.md)：黑洞雷达正则诊断说明

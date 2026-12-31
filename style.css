@@ -577,15 +577,19 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
     }
     /* Keep reasoning details ultra-minimal, single-line, and left-aligned across themes. */
     & > .mes_block > .mes_reasoning_details {
-      display:block!important;grid-column:1/-1!important;grid-row:auto!important;
+      grid-column:1/-1!important;grid-row:auto!important;
       justify-self:stretch!important;width:100%!important;min-width:0!important;max-width:none!important;
       margin:2px 0 4px!important;padding:0!important;border:0!important;border-radius:0!important;
       outline:0!important;background:none!important;box-shadow:none!important;text-shadow:none!important;
       filter:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;
       animation:none!important;transition:none!important;position:static!important;transform:none!important;
       text-align:start!important;
+      /* Respect ST's empty/none reasoning state (e.g. User messages with no thinking). */
+      &:is([data-state="none"],[data-has-content="false"]):not([data-state="editing"]):not(:has(textarea)) {
+        display:none!important;
+      }
       & > .mes_reasoning_summary {
-        display:flex!important;flex-flow:row wrap!important;align-items:center!important;
+        display:flex!important;flex-flow:row nowrap!important;align-items:center!important;
         justify-content:flex-start!important;gap:6px!important;width:100%!important;min-width:0!important;
         margin:0!important;padding:0!important;border:0!important;border-radius:0!important;outline:0!important;
         background:none!important;box-shadow:none!important;text-shadow:none!important;filter:none!important;
@@ -624,21 +628,44 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
               &::before,&::after {content:none!important;display:none!important}
             }
             & > .mes_reasoning_arrow {
-              flex:0 0 auto!important;margin:0!important;padding:0!important;
-              font-size:.85em!important;line-height:1!important;color:inherit!important;
-              opacity:.8!important;transform:none!important;translate:none!important;position:static!important;
+              display:inline-flex!important;align-items:center!important;justify-content:center!important;
+              flex:0 0 auto!important;width:1em!important;height:1em!important;margin:0!important;padding:0!important;
+              font-family:var(--fa-style-family-classic,"Font Awesome 6 Free"),"Font Awesome 7 Free","Font Awesome 5 Free"!important;
+              font-weight:900!important;font-style:normal!important;font-size:.8em!important;line-height:1!important;
+              color:inherit!important;opacity:.78!important;visibility:visible!important;
+              transform:rotate(180deg)!important;translate:none!important;position:static!important;
+              &::before {
+                content:"\f077"!important;display:block!important;position:static!important;
+                transform:none!important;translate:none!important;font-family:inherit!important;
+                font-weight:inherit!important;font-size:inherit!important;line-height:1!important;
+                color:inherit!important;opacity:1!important;visibility:visible!important;
+              }
             }
           }
         }
         & > .mes_reasoning_actions {
-          display:inline-flex!important;align-items:center!important;justify-content:flex-start!important;
-          gap:4px!important;flex:0 0 auto!important;margin:0!important;padding:0!important;
+          align-items:center!important;justify-content:flex-end!important;flex-flow:row nowrap!important;
+          gap:4px!important;flex:0 0 auto!important;width:auto!important;min-width:0!important;
+          margin:0 0 0 auto!important;padding:0!important;
           border:0!important;outline:0!important;background:none!important;box-shadow:none!important;
           filter:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;
           animation:none!important;transition:none!important;position:static!important;transform:none!important;
+          & > :is(.mes_button,.edit_button) {
+            position:relative!important;inset:auto!important;translate:none!important;transform:none!important;
+            margin:0!important;float:none!important;flex:0 0 auto!important;
+          }
         }
       }
-      & > .mes_reasoning {
+      &:not([open]):not([data-state="editing"]):not(:has(textarea)) > .mes_reasoning_summary > .mes_reasoning_actions {
+        display:none!important;
+      }
+      &:is([open],[data-state="editing"],:has(textarea)) > .mes_reasoning_summary > .mes_reasoning_actions {
+        display:inline-flex!important;
+      }
+      &[open] > .mes_reasoning_summary > .mes_reasoning_header_block > .mes_reasoning_header > .mes_reasoning_arrow {
+        transform:none!important;
+      }
+      &[open] > .mes_reasoning {
         display:block!important;width:100%!important;min-width:0!important;box-sizing:border-box!important;
         margin:4px 0 0!important;padding:6px 10px!important;border-radius:8px!important;
         border:1px solid color-mix(in srgb,var(--ft-history-ink) 14%,transparent)!important;
