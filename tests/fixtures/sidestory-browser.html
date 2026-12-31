@@ -146,7 +146,9 @@ try{
   assert(parseFloat(css.fontSize)>15,"directory does not follow host font above 15px");
   document.documentElement.style.setProperty("--mainFontSize","15px");
   assert(css.whiteSpace==="nowrap"&&css.textOverflow==="ellipsis"&&css.wordBreak==="normal","directory title wraps or clips incorrectly");
-  assert(list.firstElementChild.getBoundingClientRect().width>=list.clientWidth-18&&rowButton.getBoundingClientRect().width>=list.firstElementChild.getBoundingClientRect().width-40&&rowButton.getBoundingClientRect().height<=60,"native menu button width shrank directory to vertical text");
+  const trash=list.querySelector(".ft-sr-remove");
+  assert(trash&&trash.getBoundingClientRect().width>=26&&trash.getBoundingClientRect().width<=30,"missing or oversized trash icon in all");
+  assert(list.firstElementChild.getBoundingClientRect().width>=list.clientWidth-18&&rowButton.getBoundingClientRect().width>=list.firstElementChild.getBoundingClientRect().width-44-trash.getBoundingClientRect().width&&rowButton.getBoundingClientRect().height<=60,"native menu button width shrank directory to vertical text");
   assert(rowButton.title.includes(nameEl.textContent)&&nameEl.scrollWidth>nameEl.clientWidth,"long title did not preserve full tooltip/ellipsis");
   const search=document.querySelector('[data-sr="search"]');
   const dirHead=document.querySelector(".ft-sr-directory-head"), allButton=document.querySelector('[data-sr="all-stories"]'), favButton=document.querySelector('[data-sr="favorites-only"]'), dirClose=document.querySelector('[data-sr="dir-close"]');
@@ -317,7 +319,12 @@ try{
   assert(Math.abs(center(sr('hidden-only'))-center(sr('all-stories')))<2,'hidden tab wrapped');
   sr('hidden-only').click();
   await until(()=>sr('list').children.length===40);
-  assert(reads>0&&sr('history-status').textContent==='已隐藏 43 篇','hidden directory not indexed or system message included');
+  assert(reads>0&&sr('hidden-only').textContent==='已隐藏 43','hidden directory not indexed or system message included');
+  assert(!sr('list').textContent.includes('已隐藏'),'repeated hidden labels inside hidden tab');
+  assert(sr('manage').hidden&&sr('start-remove').querySelector('svg')&&sr('start-remove').nextElementSibling===sr('sort'),'batch icon misplaced or redundant row');
+  assert(Math.abs(center(sr('start-remove'))-center(sr('hidden-only')))<2,'batch icon not aligned with count');
+  sr('start-remove').click();assert(!sr('manage').hidden&&sr('list').querySelector('input'),'batch mode not open');
+  sr('start-remove').click();assert(sr('manage').hidden&&!sr('list').querySelector('input'),'batch mode not dismissed');
   sr('list').querySelector('.ft-sr-list-title').click();
   assert(sr('meta').textContent.includes('已隐藏')&&sr('meta').textContent.includes('#43'),'hidden story not readable');
   sr('directory').click();
@@ -341,14 +348,28 @@ try{
   history.close();reads=0;history.open();await until(()=>sr('all-stories').textContent==='全部 2');
   assert(!sr('hidden-only').matches('[aria-pressed="true"]'),'hidden mode leaked to next session');
   sr('directory').click();sr('hidden-only').click();
-  await until(()=>sr('history-status').textContent==='已隐藏 38 篇');
+  await until(()=>sr('hidden-only').textContent==='已隐藏 38');
   assert(sr('list').querySelector('.ft-sr-remove svg'),'missing standalone trash icon');
   sr('start-remove').click();sr('choose-page').click();sr('review-remove').click();sr('confirm-remove').click();
   await until(()=>saves===3&&sr('all-stories').textContent==='全部 2'&&sr('start-remove').disabled);
+  assert(sr('hidden-only').textContent==='已隐藏 0'&&sr('manage').hidden,'hidden count or row after deletion');
   assert(sr('meta').textContent.includes('0 篇')&&!sr('content').querySelector('iframe'),'stale frame after last deletion');
   sr('all-stories').click();
   assert(sr('content').querySelector('iframe')&&sr('list').children.length===2,'failed to resume visible reading');
+  assert(!sr('list').textContent.includes('角色')&&sr('list').querySelectorAll('.ft-sr-remove').length===2,'directory repeats sender or hides trash');
+  sr('list').querySelector('.ft-sr-remove').click();
+  assert(sr('confirm-note').textContent.includes('普通楼层')&&!sr('list').textContent.includes('角色'),'bad visible delete review');
+  sr('confirm-remove').click();
+  await until(()=>saves===4&&sr('all-stories').textContent==='全部 1');
+  assert(disk[41].mes==='正文40尾'&&disk[41].is_system===false,'visible removal failed');
+  sr('list').querySelector('.ft-sr-list-star').click();sr('favorites-only').click();
+  assert(sr('list').querySelector('.ft-sr-remove')&&!sr('start-remove').disabled,'favorite controls missing');
+  sr('start-remove').click();sr('choose-page').click();sr('review-remove').click();
+  assert(sr('confirm-note').textContent.includes('含收藏 1 篇'),'missing favorites warning');
+  sr('confirm-remove').click();
+  await until(()=>saves===5&&sr('all-stories').textContent==='全部 0');
+  assert(disk[0].mes==='普通楼层'&&sr('favorites-only').textContent==='已收藏 0','favorite did not delete from source');
   history.destroy();
-  result.dataset.ftResult="PASS";result.textContent="PASS: lazy hidden history, single and cross-page batch deletion, stale protection, compact opening, Random Fun UI shells, unchanged window dimensions, responsive single visible story title, directory filters on one row and click-away overlay, two synchronized switches, 44px gradient book orb, explicit opt-in/off, exclusive entry modes, favorites & scrollbar, 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, details + comma/newline tags, immediate save/reopen, dark input & 12px typography, automatically installed real native display/prompt regex, no captured story DOM, active preset branches exclusion, disabled/re-enabled rule, manual parent exclusions, generation entry, close and host theme intact";
+  result.dataset.ftResult="PASS";result.textContent="PASS: visible and favorite removal, no repeated directory sender, lazy hidden history, single and cross-page batch deletion, stale protection, compact opening, Random Fun UI shells, unchanged window dimensions, responsive single visible story title, directory filters on one row and click-away overlay, two synchronized switches, 44px gradient book orb, explicit opt-in/off, exclusive entry modes, favorites & scrollbar, 1800 messages / 5400 entries, 40 directory rows, single sandboxed document, mixed HTML/Markdown, details + comma/newline tags, immediate save/reopen, dark input & 12px typography, automatically installed real native display/prompt regex, no captured story DOM, active preset branches exclusion, disabled/re-enabled rule, manual parent exclusions, generation entry, close and host theme intact";
 }catch(e){result.dataset.ftResult="FAIL";result.textContent=String(e.stack||e)}
 </script>

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createStoryExclusionPlan,indexMessage} from "../modules/sidestory-parser.js";
-import {deleteHiddenStories,hiddenStory} from "../modules/sidestory-deletion.js";
+import {deleteStories,hiddenStory} from "../modules/sidestory-deletion.js";
 
 const tags=["番外","section > details"];
 const part=t=>"<details><summary>"+t+"</summary>内容</details>";
@@ -12,8 +12,8 @@ function fixture(...raws){
   const plan=createStoryExclusionPlan({captureTags:tags,manualTags:["branches"]});
   const host={chat,getChatsFromFiles:()=>({demo:c.disk})};
   const opts={host,tags,plan,context:()=>c,authorized:()=>true};
-  const entries=chat.flatMap((m,floor)=>indexMessage(m,tags,plan).parts.map((p,i)=>({...p,part:i+1,floor,swipe:m.swipe_id,rawRef:m.mes,owner:m})));
-  return {chat,c,entries,opts,host,run:(list=entries)=>deleteHiddenStories(list,opts)};
+  const entries=chat.flatMap((m,floor)=>indexMessage(m,tags,plan).parts.map((p,i)=>({...p,part:i+1,floor,hidden:true,swipe:m.swipe_id,rawRef:m.mes,owner:m})));
+  return {chat,c,entries,opts,host,run:(list=entries)=>deleteStories(list,opts)};
 }
 
 test("remove only the selected detail, preserve interludes, hidden flag and other swipes",async()=>{
@@ -81,4 +81,35 @@ test("group chat header and messages with no swipe array",async()=>{
   delete f.chat[0].swipes;
   f.host.getChatsFromFiles=()=>({demo:[{chat_metadata:{}},...f.c.disk]});
   await f.run();assert.equal(f.chat[0].mes,"正文");assert.ok(!("swipes" in f.chat[0]));
+});
+
+test("mixed visible and hidden stories save together, including an absent is_system flag",async()=>{
+  const f=fixture("正文"+wrap("一")+wrap("二"),wrap("三")+"尾",wrap("四")+"仍可见");
+  delete f.chat[0].is_system;
+  f.chat[2].is_system=false;
+  for(const e of f.entries)e.hidden=e.floor===1;
+  assert.equal(await f.run([f.entries[3],f.entries[2],f.entries[0]]),3);
+  assert.equal(f.c.saves,1);
+  assert.deepEqual(f.c.disk.map(m=>m.is_system),[undefined,true,false]);
+  assert.deepEqual(f.c.disk.map(m=>m.mes),["正文"+wrap("二"),"尾","仍可见"]);
+  for(const m of f.c.disk)assert.deepEqual(m.swipes,["另一版",m.mes]);
+});
+
+test("visible stories keep stale-state and system protections",async()=>{
+  for(const patch of [{is_system:true},{role:"tool"},{name:"system"},{is_user:true},{extra:{type:"narrator"}},{mes:"修改过"}]){
+    const f=fixture(wrap("旧篇"),wrap("新篇"));
+    f.chat[1].is_system=false;
+    f.entries[1].hidden=false;
+    Object.assign(f.chat[1],patch);
+    await assert.rejects(f.run());
+    assert.equal(f.c.saves,0);assert.equal(f.chat[0].mes,wrap("旧篇"));
+  }
+});
+
+test("a visible story unexpectedly hidden on disk fails verification",async()=>{
+  const f=fixture(wrap("原篇"));
+  f.chat[0].is_system=false;f.entries[0].hidden=false;
+  f.host.getChatsFromFiles=()=>({demo:[{...f.c.disk[0],is_system:true}]});
+  await assert.rejects(f.run(),/保存未确认/);
+  assert.equal(f.chat[0].mes,wrap("原篇"));
 });

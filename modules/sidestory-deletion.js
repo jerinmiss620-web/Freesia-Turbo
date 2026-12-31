@@ -1,9 +1,18 @@
 // Only the original message and its active swipe are edited, never rendered HTML.
 import {indexMessage,isStoryMessage} from "./sidestory-parser.js";
 
+function characterStory(message){
+  return isStoryMessage(message)&&!["user","tool","system"].includes(message.role)
+    && !/^(?:SillyTavern System|system)$/i.test(message.name)
+    && !message.extra?.type && !message.extra?.uses_system_ui && !message.extra?.tool_invocations
+    && !message.extra?.isSmallSys && !message.tool_calls;
+}
 export function hiddenStory(message){
-  return message?.is_system===true && !["user","tool","system"].includes(message.role)
-    && !message.extra?.isSmallSys && !message.tool_calls && isStoryMessage(message);
+  return message?.is_system===true && characterStory(message);
+}
+function matchesVisibility(message,hidden){
+  return hidden===true ? message?.is_system===true :
+    hidden===false && (message?.is_system===false || message?.is_system==null);
 }
 const stale="聊天、隐藏状态或篇目已变化，请重新选择。";
 const fail=message=>{throw new Error(message);};
@@ -45,7 +54,7 @@ function removeParts(message,chosen,tags,plan){
   return out.join("");
 }
 
-export async function deleteHiddenStories(entries,{context,host,doc,authorized,tags,plan}){
+export async function deleteStories(entries,{context,host,doc,authorized,tags,plan}){
   if(!entries?.length)fail("请先选择篇目。");
   const initial=context(),key=chatId(initial),chat=initial?.chat,length=chat?.length;
   if(!key||!Array.isArray(chat)||!length||typeof initial.saveChat!=="function")fail("未找到可保存的当前聊天。");
@@ -64,13 +73,13 @@ export async function deleteHiddenStories(entries,{context,host,doc,authorized,t
   const rows=new Map();
   for(const entry of entries){
     const id=entry.floor,m=chat[id];
-    if(!Number.isInteger(id)||!hiddenStory(m)||m!==entry.owner||m.mes!==entry.rawRef||m.swipe_id!==entry.swipe)fail(stale);
-    if(!rows.has(id))rows.set(id,{id,m,raw:m.mes,swipe:m.swipe_id,chosen:[]});
+    if(!Number.isInteger(id)||m!==entry.owner||!characterStory(m)||!matchesVisibility(m,entry.hidden)||m.mes!==entry.rawRef||m.swipe_id!==entry.swipe)fail(stale);
+    if(!rows.has(id))rows.set(id,{id,m,hidden:entry.hidden,raw:m.mes,swipe:m.swipe_id,chosen:[]});
     rows.get(id).chosen.push(entry);
   }
   function check(row){
     const {m,id,raw,swipe}=row;
-    if(chat[id]!==m||!hiddenStory(m)||m.mes!==raw||m.swipe_id!==swipe||Object.isFrozen(m))fail(stale);
+    if(chat[id]!==m||!characterStory(m)||!matchesVisibility(m,row.hidden)||m.mes!==raw||m.swipe_id!==swipe||Object.isFrozen(m))fail(stale);
   }
   for(const row of rows.values()){
     if(!row.m.tt_swipe_cold)continue;
@@ -102,9 +111,9 @@ export async function deleteHiddenStories(entries,{context,host,doc,authorized,t
       const files=await host.getChatsFromFiles([{file_name:key}],!!group);
       const data=files?.[key],offset=group&&data?.[0]&&Object.hasOwn(data[0],"chat_metadata")?1:0;
       if(!Array.isArray(data)||data.length!==length+offset)fail(stale);
-      for(const {id,after,slot,updated} of rows.values()){
+      for(const {id,hidden,after,slot,updated} of rows.values()){
         const saved=data[id+offset];
-        if(saved?.mes!==after||saved.is_system!==true||(updated&&
+        if(saved?.mes!==after||!matchesVisibility(saved,hidden)||(updated&&
           (saved.swipes?.length!==updated.length||saved.swipes[slot]!==after)))fail(stale);
       }
     }

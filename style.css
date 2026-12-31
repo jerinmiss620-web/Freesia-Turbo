@@ -576,7 +576,10 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
 
 #ft-sidestory-reader .ft-sr-directory-head{padding-inline:6px;gap:3px}
 #ft-sidestory-reader .ft-sr-directory-head .ft-sr-filters{gap:2px;flex-wrap:wrap}
-#ft-sidestory-reader .ft-sr-directory-head .ft-sr-filters button{padding-inline:4px;flex:none}
+#ft-sidestory-reader .ft-sr-directory-head .ft-sr-filters button{padding-inline:3px;flex:none}
+#ft-sidestory-reader .ft-sr-directory-head .ft-sr-actions{gap:0}
+#ft-sidestory-reader .ft-sr-directory-head [data-sr="start-remove"][aria-pressed="true"]{color:var(--ft-sr-accent);background:var(--ft-sr-selected)}
+#ft-sidestory-reader .ft-sr-directory-head [data-sr="start-remove"] svg{width:15px;height:15px}
 #ft-sidestory-reader .ft-sr-management{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px;padding:5px 9px;font-size:max(12px,.82em);line-height:1.5;border-bottom:1px solid var(--ft-sr-hairline)}
 #ft-sidestory-reader .ft-sr-management button{min-height:30px;padding:3px 6px;font-size:inherit}
 #ft-sidestory-reader .ft-sr-management [data-sr="confirm-remove"]{margin-inline-start:auto;font-weight:650;border-color:currentColor}

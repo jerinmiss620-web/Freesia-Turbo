@@ -1,4 +1,4 @@
-import { deleteHiddenStories, hiddenStory } from "./sidestory-deletion.js";
+import { deleteStories, hiddenStory } from "./sidestory-deletion.js";
 import { createStoryIndex, normalizeStoryTags, parseStoryRanges, isStoryMessage, indexMessage, sliceStoryText, storyLeafTags } from "./sidestory-parser.js";
 
 const READER_ID="ft-sidestory-reader", DRAWER_ID="ft-sidestory-entry", PAGE=40;
@@ -306,7 +306,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
   let feedback="",feedbackError=false,scanSummary="",newestFirst=true,activeChatKey=null,draftTags=null;
   let capturePlan=null,planDirty=true,engineReady=false,enginePending=null,deferredAuto=false;
   let source=null,eventCleanups=[],observer=null,chatHost=null,floorRow=null,floorBlock=null,floorTarget=null,floorTimer=null,floorButton=null,fab=null,latestCache=null,generating=false,runtimeEnabled=false;
-  let favoriteOnly=false,favorites=new Set(),favoriteChat=null,favoriteKeys=new WeakMap(),favoriteCount=0,seenLatest=null,latestNotice=null;
+  let favoriteOnly=false,favorites=new Set(),favoriteChat=null,favoriteKeys=new WeakMap(),favoriteCount=0,hiddenCount=0,seenLatest=null,latestNotice=null;
   const enabled=()=>isolation.snapshot().requested===true;
   const favoriteStore=()=>{try{const data=JSON.parse(win.localStorage?.getItem(FAVORITES_KEY)||"null");if(data?.byChat&&typeof data.byChat==="object"&&!Array.isArray(data.byChat))return data.byChat;}catch{}return {};};
   function loadFavorites(key){
@@ -332,11 +332,17 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
     if(saveFavorites(next)){refreshFavoriteCount();paintDirectory();}
   }
   function refreshFavoriteCount(){favoriteCount=favorites.size?entries.filter(isFavorite).length:0;}
+  function refreshDirectoryCounts(){
+    hiddenCount=historyLoaded?entries.reduce((n,e)=>n+Number(e.hidden),0):0;
+    refreshFavoriteCount();
+  }
   function syncFavoriteUi(){
     if(!dialog)return;
     const star=$("favorite"),on=isFavorite(selected);
     star.disabled=!selected;star.setAttribute("aria-pressed",String(on));star.title=on?"取消收藏":"收藏本篇番外";star.setAttribute("aria-label",star.title);
     $("favorites-only").setAttribute("aria-pressed",String(favoriteOnly));
+    // Before the first explicit read, the hidden story count is unknown.
+    setText($("hidden-only"),"已隐藏"+(building||!historyLoaded&&hasHidden?"":" "+hiddenCount));
     $("hidden-only").setAttribute("aria-pressed",String(hiddenOnly));
     setText($("favorites-only"),"已收藏 "+favoriteCount);setText($("all-stories"),"全部 "+entries.length);$("all-stories").setAttribute("aria-pressed",String(!favoriteOnly&&!hiddenOnly));
     setText($("favorite-stats"),"当前对话："+entries.length+" 篇 · 已收藏 "+favoriteCount+" 篇");
@@ -370,6 +376,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
       list:'<path d="M8.5 6.5h11M8.5 12h11M8.5 17.5h11"/><circle cx="4.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="4.5" cy="17.5" r="1.2" fill="currentColor" stroke="none"/>',
       "text-height":'<path d="M3 6h10M8 6v13M5 19h6M18 5v14m-3-11 3-3 3 3m-6 8 3 3 3-3"/>',
       gear:'<path d="m9 3-.6 2.4-2 .9L4 5.5 2.5 8l1.8 1.9v2.3L2.5 14 4 16.5l2.4-.8 2 .9L9 19h3l.6-2.4 2-.9 2.4.8 1.5-2.5-1.8-1.8V9.9L18.5 8 17 5.5l-2.4.8-2-.9L12 3Z" transform="translate(1 1)"/><circle cx="11.5" cy="12" r="3"/>',
+      checklist:'<rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="m7.5 12 3 3 6-6"/>',
       trash:'<path d="M3.5 6.5h17M9 6V3.5h6V6m-9.5.5 1 14h11l1-14M10 10v7m4-7v7"/>',
       xmark:'<path d="m6 6 12 12M18 6 6 18"/>',
       "chevron-left":'<path d="m15 4-8 8 8 8"/>',
@@ -471,8 +478,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
       lastControl=control;try{onControlChange(control,previous);}catch{}
     }
   }
-  // Only the hidden directory can start destructive operations. Hold the exact
-  // indexed entries, never titles or display positions that can be reassigned.
+  // Every tab keeps the exact indexed entries, never titles or display positions.
   const choices=new Set();
   let historyLoaded=false,hasHidden=false,hiddenOnly=false,managing=false,review=null,saving=false,notice="";
   const readingList=()=>hiddenOnly?entries.filter(e=>e.hidden):entries;
@@ -497,22 +503,21 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
     else paintDirectory();
   }
   function previewRemoval(list){
-    if(saving||building||!list.length||!hiddenOnly||!list.every(e=>e.hidden))return;
+    if(saving||building||!list.length)return;
     review=list;page=0;paintDirectory();
   }
   const genericTag=tag=>["details","summary","div","span","article","section","p","think","thinking","reasoning","status","statusblock","table"].includes(tag);
   function drawManagement(pageItems,total){
-    const area=$("manage");
-    area.hidden=!hiddenOnly;
     $("confirm-box").hidden=!review;
     $("search").parentElement.hidden=!!review;
     $("sort").disabled=!!review;
     for(const id of ["hidden-only","favorites-only","all-stories"])$(id).disabled=saving;
-    if(!hiddenOnly)return;
     const busy=saving||building;
-    setText($("history-status"),saving?"正在保存…":building?"正在读取隐藏楼层…":notice||("已隐藏 "+total+" 篇"));
-    $("start-remove").hidden=managing||!!review;
-    $("start-remove").disabled=busy||!total;
+    $("manage").hidden=!managing&&!review&&!notice&&!saving;
+    setText($("history-status"),saving?"正在保存…":review?"核对所选篇目":notice);
+    $("history-status").hidden=managing&&!review;
+    $("start-remove").setAttribute("aria-pressed",String(managing));
+    $("start-remove").disabled=busy||!!review||(!managing&&!total);
     $("choose-page").hidden=$("review-remove").hidden=!managing||!!review;
     $("cancel-remove").hidden=!managing&&!review;
     $("cancel-remove").disabled=saving;
@@ -529,7 +534,9 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
     }
     if(review){
       const floors=new Set(review.map(e=>e.floor)).size,stars=review.filter(isFavorite).length;
-      setText($("confirm-note"),"将从聊天文件永久删除 "+floors+" 个隐藏楼层中的 "+review.length+" 篇小剧场"+(stars?"（含收藏 "+stars+" 篇）":"")+"。只改当前回复，保留楼层和其他版本。操作不可逆，建议先备份聊天。"+(review.some(e=>genericTag(e.tag))?"请核对通用标签是否误收了状态栏等内容。":""));
+      const hidden=review.filter(e=>e.hidden).length;
+      const scope=hidden===review.length?"个隐藏楼层":hidden?"个楼层（含隐藏楼层）":"个普通楼层";
+      setText($("confirm-note"),"将从聊天文件永久删除 "+floors+" "+scope+"中的 "+review.length+" 篇小剧场"+(stars?"（含收藏 "+stars+" 篇）":"")+"。只改当前回复，保留楼层和其他版本。操作不可逆，建议先备份聊天。"+(review.some(e=>genericTag(e.tag))?"请核对通用标签是否误收了状态栏等内容。":""));
       $("confirm-remove").disabled=busy;
     }
   }
@@ -543,13 +550,13 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
     try{
       const host=await loadHost();
       if(!valid())throw new Error("聊天或设置已变化，或正在生成，请稍后重新选择。");
-      const n=await deleteHiddenStories(batch,{context:ctx,host,doc,authorized:valid,tags:isolation.snapshot().tags,plan:getPlan()});
+      const n=await deleteStories(batch,{context:ctx,host,doc,authorized:valid,tags:isolation.snapshot().tags,plan:getPlan()});
       result="已从 "+n+" 个楼层删除 "+batch.length+" 篇小剧场。";
       latestCache=null;queueFloor();
     }catch(err){error=true;result=String(err?.message||"未能删除，请重新打开聊天核对。");}
     finally{saving=false;}
     if(dialog!==local||currentKey()!==key){if(dialog)paintDirectory();return;}
-    resetChoices();notice=result;
+    resetChoices();notice=error?result:"";
     if(error)win.toastr?.warning?.(result);else win.toastr?.success?.(result);
     await rebuild();
   }
@@ -573,7 +580,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
       const b=el("button",undefined,"ft-sr-list-title");b.type="button";
       const name=entry.title||"番外 "+entry.part,top=el("span",undefined,"ft-sr-list-top"),floor=el("span","#"+entry.floor+(entry.partTotal>1?"·"+entry.part:""),"ft-sr-list-floor"),nameEl=el("span",name,"ft-sr-list-name");
       top.append(floor,nameEl);b.append(top);b.title="#"+entry.floor+" · "+name;b.dataset.selected=String(entry===selected);row.dataset.selected=b.dataset.selected;
-      const meta=[entry.sender,review?"<"+entry.tag+">":"",entry.partTotal>1?"第 "+entry.part+"/"+entry.partTotal+" 篇":"",entry.hidden?"已隐藏":entry.floor===entries[0]?.floor?"本轮":""].filter(Boolean).join(" · ");
+      const meta=[review?"<"+entry.tag+">":"",entry.partTotal>1?"第 "+entry.part+"/"+entry.partTotal+" 篇":"",entry.hidden?(hiddenOnly&&!review?"":"已隐藏"):entry.floor===entries[0]?.floor?"本轮":""].filter(Boolean).join(" · ");
       if(meta)b.append(el("small",meta,"ft-sr-list-meta"));
       if(review){
         const excerpt=sliceStoryText(entry.rawRef,entry.start,Math.min(entry.end,entry.start+400),entry.excluded)
@@ -593,11 +600,9 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
       b.onclick=()=>{closeDirectory();select(entry);};
       const star=el("button",undefined,"ft-sr-list-star");star.type="button";star.title=fav?"取消收藏":"收藏";star.setAttribute("aria-label",star.title);star.setAttribute("aria-pressed",String(fav));star.innerHTML=uiIcon("star");
       star.onclick=()=>toggleFavorite(entry);row.append(b,star);
-      if(hiddenOnly){
-        const del=el("button",undefined,"ft-sr-list-star ft-sr-remove");
-        del.type="button";del.title="删除 "+b.title;del.setAttribute("aria-label",del.title);
-        del.innerHTML=uiIcon("trash");del.onclick=()=>previewRemoval([entry]);row.append(del);
-      }
+      const del=el("button",undefined,"ft-sr-list-star ft-sr-remove");
+      del.type="button";del.title="永久删除 "+b.title;del.setAttribute("aria-label",del.title);
+      del.innerHTML=uiIcon("trash");del.onclick=()=>previewRemoval([entry]);row.append(del);
       list.append(row);
     }
     if(!matches.length)list.append(el("small",building?"正在收录…":hiddenOnly&&!query?"隐藏的角色楼层中没有匹配的小剧场":favoriteOnly&&!query?"还没有收藏的番外":"没有匹配的篇目","ft-sr-list-empty"));
@@ -642,7 +647,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
     const c=chat(),key=currentKey(),tags=isolation.snapshot().tags,plan=getPlan(true),keyTags=tags.join(",")+"|"+(plan?.key||"");
     if(!index||indexTags!==keyTags||activeChatKey!==key){index=createStoryIndex(tags,plan);indexTags=keyTags;}
     if(activeChatKey!==null&&activeChatKey!==key)resetHistory();
-    activeChatKey=key;loadFavorites(key);favoriteCount=0;resetChoices();hasHidden=false;
+    activeChatKey=key;loadFavorites(key);favoriteCount=hiddenCount=0;resetChoices();hasHidden=false;
     const previous=latest?null:selected;entries=[];malformed=0;malformedFloors.clear();building=true;scanSummary="正在收录历史消息…";updateFeedback();clearFrame();selected=null;paintDirectory();
     if(!c){building=false;scanSummary="未读取到宿主聊天数据，请打开一段聊天后重试。";updateFeedback();select(null);return;}
     // Snapshot once. Some host adapters return a fresh array on every call.
@@ -658,7 +663,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
       if(!hidden||(historyLoaded&&hiddenStory(message))){
         if(isStoryMessage(message))actors++;
         const data=index.get(message);excludedCount+=data.excludedCount||0;if(i===last)latestSkipped=data.excludedCount||0;if(data.malformed){malformedCount++;malformedFloors.add(i);}
-        for(let j=0;j<data.parts.length;j++)out.push({...data.parts[j],floor:i,part:j+1,partTotal:data.parts.length,sender:message.name||"",swipe:message.swipe_id,rawRef:message.mes,hidden,owner:hidden?message:undefined});
+        for(let j=0;j<data.parts.length;j++)out.push({...data.parts[j],floor:i,part:j+1,partTotal:data.parts.length,swipe:message.swipe_id,rawRef:message.mes,hidden,owner:message});
       }
       if(i%24===0||(win.performance?.now?.()??Date.now())-batchStart>=10){
         await new Promise(resolve=>win.setTimeout(resolve,0));
@@ -668,7 +673,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
       }
     }
     if(ticket!==buildEpoch||!dialog)return;
-    entries=out;malformed=malformedCount;building=false;refreshFavoriteCount();
+    entries=out;malformed=malformedCount;building=false;refreshDirectoryCounts();
     scanSummary="已检查 "+snapshot.length+" 楼（角色消息 "+actors+" 条），收录 "+entries.length+" 篇"+(excludedCount?"；跳过 "+excludedCount+" 个排除区块":"")+(malformed?"；"+malformed+" 楼标签异常":"")+"。";
     if(last>=0){
       const latestEntries=out.filter(e=>e.floor===last),raw=snapshot[last].mes;
@@ -701,11 +706,11 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
     const data=hidden&&(!historyLoaded||!hiddenStory(msg))?{parts:[]}:index.get(msg);
     if(data.malformed)malformedFloors.add(n);else malformedFloors.delete(n);
     malformed=malformedFloors.size;
-    const next=data.parts.map((p,j)=>({...p,floor:n,part:j+1,partTotal:data.parts.length,sender:msg.name||"",swipe:msg.swipe_id,rawRef:msg.mes,hidden,owner:hidden?msg:undefined}));
-    if(!latest&&old.length===next.length&&old.every((e,j)=>samePick(e,next[j])&&e.hidden===hidden&&(!hidden||e.owner===msg))){paintDirectory();return;}
+    const next=data.parts.map((p,j)=>({...p,floor:n,part:j+1,partTotal:data.parts.length,swipe:msg.swipe_id,rawRef:msg.mes,hidden,owner:msg}));
+    if(!latest&&old.length===next.length&&old.every((e,j)=>samePick(e,next[j])&&e.hidden===hidden&&e.owner===msg)){paintDirectory();return;}
     if(old.some(e=>choices.has(e)||review?.includes(e)))resetChoices();
     const previous=selected;
-    entries=entries.filter(e=>e.floor!==n).concat(next).sort((a,b)=>b.floor-a.floor||a.part-b.part);refreshFavoriteCount();
+    entries=entries.filter(e=>e.floor!==n).concat(next).sort((a,b)=>b.floor-a.floor||a.part-b.part);refreshDirectoryCounts();
     scanSummary="当前 "+c.length+" 楼，已收录 "+entries.length+" 篇"+(malformed?"；"+malformed+" 楼标签异常":"")+"。";updateFeedback();
     if(hiddenOnly&&!hidden){if(previous?.floor===n)select(readingList()[0]);else paintDirectory();return;}
     if(latest&&next.length)select(next[0]);
@@ -901,11 +906,10 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
         <div class="ft-sr-parts" data-sr="parts" hidden></div>
         <strong class="ft-sr-mobile-title" data-sr="mobile-title" hidden></strong>
         <div class="ft-sr-stage"><div data-sr="content" class="ft-sr-content"><div data-sr="empty" class="ft-sr-empty"></div></div>
-          <div data-sr="dir-backdrop" class="ft-sr-directory-backdrop" hidden></div><aside id="ft-sr-directory" data-sr="dir-pane" class="ft-sr-directory" hidden aria-label="番外目录"><div class="ft-sr-nav ft-sr-directory-head"><div class="ft-sr-filters"><button type="button" data-sr="all-stories" aria-pressed="true">全部</button><button type="button" data-sr="favorites-only" aria-pressed="false">已收藏 0</button><button type="button" data-sr="hidden-only" aria-pressed="false">已隐藏</button></div><div class="ft-sr-actions">${btn("sort","sort","切换顺序")}${btn("dir-close","xmark","关闭目录")}</div></div>
+          <div data-sr="dir-backdrop" class="ft-sr-directory-backdrop" hidden></div><aside id="ft-sr-directory" data-sr="dir-pane" class="ft-sr-directory" hidden aria-label="番外目录"><div class="ft-sr-nav ft-sr-directory-head"><div class="ft-sr-filters"><button type="button" data-sr="all-stories" aria-pressed="true">全部</button><button type="button" data-sr="favorites-only" aria-pressed="false">已收藏 0</button><button type="button" data-sr="hidden-only" aria-pressed="false">已隐藏</button></div><div class="ft-sr-actions">${btn("start-remove","checklist","批量选择")}${btn("sort","sort","切换顺序")}${btn("dir-close","xmark","关闭目录")}</div></div>
             <div class="ft-sr-search-wrap"><span class="ft-sr-search-icon">${uiIcon("search")}</span><input type="search" data-sr="search" aria-label="搜索楼层、标题或标签" placeholder="搜索楼层、标题或标签" autocomplete="off"></div>
             <div class="ft-sr-management" data-sr="manage" hidden>
               <span role="status" data-sr="history-status"></span>
-              <button type="button" data-sr="start-remove">批量选择</button>
               <button type="button" data-sr="choose-page" hidden>全选本页</button>
               <button type="button" data-sr="review-remove" hidden>删除</button>
               <button type="button" data-sr="cancel-remove" hidden>取消</button>
@@ -934,7 +938,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
           <div data-sr="suggest" class="ft-sr-note"></div><div data-sr="feedback" class="ft-sr-status" role="status"></div><div data-sr="summary" class="ft-sr-note" role="status"></div>
         </section>
         <section><div class="ft-sr-card-head"><strong class="ft-sr-card-title">性能优化 · 番外隔离</strong><small data-sr="enabled"></small></div>
-          <small>开启后，小剧场不会在聊天正文中重复渲染，而是在阅读窗里按篇加载，减轻长聊天的卡顿、发热与内存压力。内置正则也会从发给 AI 的历史消息中剔除匹配的番外，减少输入 Token；AI 不会记住被排除的番外内容。关闭阅读窗会释放已打开的篇目。单独阅读不会改动原始记录，关闭隔离即可恢复显示。在「已隐藏」中确认永久删除的内容无法恢复。</small>
+          <small>开启后，小剧场不会在聊天正文中重复渲染，而是在阅读窗里按篇加载，减轻长聊天的卡顿、发热与内存压力。内置正则也会从发给 AI 的历史消息中剔除匹配的番外，减少输入 Token；AI 不会记住被排除的番外内容。关闭阅读窗会释放已打开的篇目。单独阅读不会改动原始记录，关闭隔离即可恢复显示。在目录中确认永久删除的内容无法恢复。</small>
           <div data-sr="status" class="ft-sr-status" role="status"></div>
           <div class="ft-sr-actions"><button type="button" data-sr="retry" hidden>重新验证隔离</button></div>
           <small>未验证通过会明确提示，不能算性能优化已生效。代码示例及异常未闭合最终文本不剔除。</small>
@@ -948,7 +952,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
     $("all-stories").onclick=()=>filterStories("all");
     $("favorites-only").onclick=()=>filterStories("favorite");
     $("hidden-only").onclick=()=>filterStories("hidden");
-    $("start-remove").onclick=()=>{managing=true;notice="";paintDirectory();};
+    $("start-remove").onclick=()=>{if(managing)resetChoices();else managing=true;notice="";paintDirectory();};
     $("cancel-remove").onclick=()=>{if(review)review=null;else resetChoices();paintDirectory();};
     $("review-remove").onclick=()=>previewRemoval([...choices]);
     $("confirm-remove").onclick=commitRemoval;
