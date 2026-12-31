@@ -1,6 +1,6 @@
 # ⚡ Freesia Turbo · 加速侠
 
-**作者**：小松鼠 & Gemini · **当前版本**：`v1.5.16`（正式版） · **更新记录**：[CHANGELOG.md](CHANGELOG.md)
+**作者**：小松鼠 & Gemini · **当前版本**：`v1.5.17`（正式版） · **更新记录**：[CHANGELOG.md](CHANGELOG.md)
 
 > **All Rights Reserved · 保留所有权利｜禁止搬运，禁止二改**
 >
@@ -31,6 +31,7 @@
 
 - **聊天渲染与长聊天滚动**
   - **长聊天滑动提速（聊天 DOM 虚拟化）**：仅挂载视口附近楼层与末段连续保护区（近末段 48～64 楼不反复摘挂与重写占位），提供划词/编辑锁定、无 scroll 事件安全回退与宿主 DOM 移动容错；TT 原生虚拟化接管时自动避让。
+  - **长聊天跳楼**。开启「长聊天滑动提速」时，酒馆 `/chat-jump 10` 会优先挂载目标附近的消息，保留原生定位和高亮。没有开启虚拟化但启用了历史楼层折叠、轻量化或智能分页时，远距离跳转分批补载。原生虚拟化接管时由宿主自行处理。
   - **历史消息智能分页**：仅在点击「加载更多」时按消息长度、HTML 特征与上一批耗时动态选择条数（上限 20 楼，遵守酒馆设置上限）。
   - **假流式显示**：保留网络流式传输（`stream: true`）与事件顺序，延迟正文预览（兼容时一并延迟思考预览）至回复结束后渲染；支持一键补齐/恢复与酒馆及助手渲染设置的联动。详见 [docs/fake-stream-display-experiment.md](docs/fake-stream-display-experiment.md) 与 [docs/mobile-guard.md](docs/mobile-guard.md)。
   - **番外与小剧场按需渲染（可选）**：设置捕获标签（默认 `sidestory`，支持中英文、`section > details` 等写法，也支持排除外层标签并自动尊重简单整标签删除正则），自动安装内置消除正则将完整番外从正文显示与 AI 历史上下文中剔除（仅阅读和隔离时保留原始聊天记录）。独立阅读器按篇沙箱渲染、关闭即卸载，提供目录分页/搜索/收藏/TXT 导出、最新楼层底部入口与可选悬浮球入口。
@@ -105,7 +106,7 @@
 
 ## 📚 专题文档
 
-- [CHANGELOG.md](CHANGELOG.md)：版本更新说明（`v1.4.17`–`v1.5.16`）
+- [CHANGELOG.md](CHANGELOG.md)：版本更新说明（`v1.4.17`–`v1.5.17`）
 - [docs/mobile-guard.md](docs/mobile-guard.md)：移动端闪退防护、假流式联动与对照测试
 - [docs/fake-stream-display-experiment.md](docs/fake-stream-display-experiment.md)：假流式显示兼容机制与验证边界
 - [docs/regex-diagnostics.md](docs/regex-diagnostics.md)：黑洞雷达正则诊断说明

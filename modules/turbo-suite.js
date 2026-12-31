@@ -1,3 +1,4 @@
+import { createChatJump } from "./chat-jump.js";
 import { sideStoryCardMarkup, syncSideStoryCard, bindSideStoryCard } from "./sidestory-reader.js";
 import { orbDockCardMarkup, syncOrbDockCard, bindOrbDockCard } from "./orb-dock.js";
 // Freesia Turbo · modules/turbo-suite.js (v1.4.91)
@@ -273,7 +274,7 @@ export function listenerIndexForScan(build) {
   return () => (index ??= build());
 }
 
-export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, sideStoryState, setSideStoryEnabled, orbDockState, setOrbDockEnabled, openOrbDock, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, nativeCssRelief, themeEffects, thirdPartyPanelEffects, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
+export function createTurboSuite({ loadJumpHost, fakeStream, hiddenFloors, openSideStory, sideStoryState, setSideStoryEnabled, orbDockState, setOrbDockEnabled, openOrbDock, regexShield, uiBoost, editorPerf, libraryBoost, frontendBoosts, chatMediaGuard, nativeCssRelief, themeEffects, thirdPartyPanelEffects, extCleaner, charPreflight, settingsStore, onStateChange } = {}) {
 
   const SCRIPT_WIN = window;
   const WIN = window;
@@ -297,7 +298,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.16";
+  const VERSION = "1.5.17";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -1773,6 +1774,59 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
     return lo;
   }
 
+  // A jump may cover thousands of unprinted messages. Keep only their IDs
+  // and estimated heights until an actual window needs ST's native renderer.
+  function materializeItem(item) {
+    if (item.el) return item.el;
+    const {chat, render} = item.deferred;
+    const message = chat[item.mesid];
+    if (!message || getSTContext()?.chat !== chat) return null;
+    let row;
+    try { row = render(message,{messageId:item.mesid}); }
+    catch (e) {
+      console.warn("[Freesia Turbo] 酒馆无法渲染历史楼层",item.mesid,e);
+      return null;
+    }
+    const el = row?.[0] ?? row;
+    if (!isMesElement(el) || parseMesId(el,-1) !== item.mesid) return null;
+    item.el = el;
+    item.deferred = null;
+    vEngine.itemByEl.set(el,item);
+    return el;
+  }
+
+  function prepareJump(box, chat, id, host) {
+    if (vEngine.chatEl !== box || vEngine.applying || !box.isConnected) return null;
+    ingestCurrentDomMessages();
+    const items = vEngine.items;
+    if (!items.length) return null;
+    const begin = items[0].mesid;
+    const loaded = id < begin;
+    if (loaded) {
+      if (typeof host.updateMessageElement !== "function" || begin > chat.length) return null;
+      const deferred = {chat,render:host.updateMessageElement};
+      const prefix = Array.from({length:begin-id},(_,i)=>({
+        el:null, deferred, mesid:id+i, height:vEngine.avgHeight, measured:false, orderHint:i
+      }));
+      if (!materializeItem(prefix[0])) return null;
+      vEngine.items = prefix.concat(items);
+      vEngine.offsetsDirty = true;
+      if (id === 0) box.querySelector(":scope > #show_more_messages")?.remove();
+    }
+    const index = vEngine.items.findIndex(item=>item.mesid === id);
+    if (index < 0) return null;
+    const target = vEngine.items[index];
+    if (!materializeItem(target)) return null;
+    vEngine.wheelProgress = vEngine.nativeTail = null;
+    vEngine.pendingBulkCrop = false;
+    if (vEngine.pendingBulkTimer !== null) WIN.clearTimeout(vEngine.pendingBulkTimer);
+    if (vEngine.rafId !== null) WIN.cancelAnimationFrame(vEngine.rafId);
+    vEngine.pendingBulkTimer = vEngine.rafId = null;
+    vEngine.ignoreNextScrollTop = null;
+    applyWindow(true,{jumpIndex:index});
+    return {el:target.el,loaded};
+  }
+
   function collectPinnedIndices(chatEl) {
     const profOn = vProf.isActive();
     const tProf0 = profOn ? WIN.performance.now() : 0;
@@ -1797,7 +1851,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
 
     for (let i = 0; i < n; i++) {
       const el = vEngine.items[i].el;
-      if (!el.isConnected) continue;
+      if (!el?.isConnected) continue;
 
       // 2. 保护正在编辑或内部聚焦的楼层
       if ((hasActiveInChat && el.contains(activeEl)) || el.querySelector(".edit_textarea")) {
@@ -1967,7 +2021,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
       const chatEl = vEngine.chatEl;
       if (!chatEl) return;
 
-      let added = false;
+      let added = false, detachedById;
       const children = chatEl.children;
       for (let i = 0; i < children.length; i++) {
         const el = children[i];
@@ -1975,6 +2029,20 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
         let item = vEngine.itemByEl.get(el);
         const mid = parseMesId(el, vEngine.items.length + i);
         if (!item) {
+          // Native history loads may cover an existing virtual gap. Replace
+          // the offscreen entry instead of keeping two copies of the same ID.
+          detachedById ??= new Map(vEngine.items.filter(it=>!it.el?.isConnected).map(it=>[it.mesid,it]));
+          const old = detachedById.get(mid);
+          if (old) {
+            detachedById.delete(mid);
+            if (old.el) vEngine.itemByEl.delete(old.el);
+            old.el = el;
+            old.deferred = null;
+            old.measured = false;
+            vEngine.itemByEl.set(el,old);
+            added = true;
+            continue;
+          }
           item = {
             el,
             mesid: mid,
@@ -2015,7 +2083,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
       let changed = false;
       for (let i = 0; i < vEngine.items.length; i++) {
         const it = vEngine.items[i];
-        if (!it.el.isConnected) continue;
+        if (!it.el?.isConnected) continue;
         if (onlyUnmeasured && it.measured) continue;
         checkedCount += 1;
         const h = measureOuterHeight(it.el);
@@ -2096,7 +2164,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
       const sampleFrom = Math.max(0, n - 3);
       for (let i = sampleFrom; i < n; i++) {
         const it = vEngine.items[i];
-        if (!it.el.isConnected || it.measured) continue;
+        if (!it.el?.isConnected || it.measured) continue;
         const h = measureOuterHeight(it.el);
         if (h !== null && h > 0) {
           it.height = h;
@@ -2112,14 +2180,15 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
     const scrollTop = chatEl.scrollTop;
     const preferBottom = Boolean(opts && opts.preferBottom);
     const distFromBottom = preferBottom ? 0 : chatEl.scrollHeight - (scrollTop + viewHeight);
-    const wasAtBottom = preferBottom || distFromBottom <= 36;
+    const jumping = Number.isInteger(opts?.jumpIndex);
+    const wasAtBottom = !jumping && (preferBottom || distFromBottom <= 36);
 
     let anchorItem = null;
     let anchorIdx = -1;
     let anchorTopRel = 0;
     let anchorFraction = null;
     const hadWheel = Boolean(vEngine.wheelProgress?.pending);
-    const projection = wasAtBottom && !hadWheel && !vEngine.nativeTail ? null : projectChatViewport(chatEl, chatRect, viewHeight);
+    const projection = (jumping || (wasAtBottom && !hadWheel && !vEngine.nativeTail)) ? null : projectChatViewport(chatEl, chatRect, viewHeight);
     if (checkVListWheelProgress(projection, chatRect, viewHeight, scrollTop, wasAtBottom)) return;
 
     // 进入聊天尾段后交给浏览器原生连续滚动。历史仍用一个或多个占位，
@@ -2176,7 +2245,11 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
     let winStart = 0;
     let winEnd = n - 1;
 
-    if (n > minVirtualThreshold) {
+    if (jumping && n > minVirtualThreshold) {
+      winStart = Math.max(0,Math.min(opts.jumpIndex-overscan,n-overscan-Math.ceil(viewHeight / 44)));
+      winEnd = Math.min(n-1,opts.jumpIndex+overscan+Math.ceil(viewHeight / 44));
+      vEngine.lastVisStart = vEngine.lastVisEnd = opts.jumpIndex;
+    } else if (n > minVirtualThreshold) {
       if (wasAtBottom) {
         const totalEstH = vEngine.offsets[n] || n * vEngine.avgHeight;
         const visStart = findIndexByOffset(Math.max(0, totalEstH - viewHeight));
@@ -2339,7 +2412,8 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
           desiredNodes.push(gap.el);
           desiredSet.add(gap.el);
         }
-        const el = vEngine.items[idx].el;
+        const el = materializeItem(vEngine.items[idx]);
+        if (!el) continue;
         desiredNodes.push(el);
         desiredSet.add(el);
       }
@@ -2526,7 +2600,8 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
         const showMoreEl = chatEl.querySelector(":scope > #show_more_messages");
         let cursor = showMoreEl ? showMoreEl.nextSibling : chatEl.firstChild;
         for (let i = 0; i < vEngine.items.length; i++) {
-          const el = vEngine.items[i].el;
+          const el = materializeItem(vEngine.items[i]);
+          if (!el) continue;
           if (cursor === el) {
             cursor = el.nextSibling;
           } else {
@@ -2786,7 +2861,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
 
         const prevItemsLen = vEngine.items.length;
         // 仅删除一个占位并不等于清空聊天；否则所有离屏节点会被误丢弃。
-        const anyOldItemStillConnected = vEngine.items.some((it) => it.el.parentElement === chatEl);
+        const anyOldItemStillConnected = vEngine.items.some((it) => it.el?.parentElement === chatEl);
         const wasFullClear = (externalSpacerRemoved || removedMesNodes.length > 0) && !anyOldItemStillConnected;
 
         if (wasFullClear) {
@@ -2908,7 +2983,7 @@ export function createTurboSuite({ fakeStream, hiddenFloors, openSideStory, side
       // 2. 预卸载后再去重重复 <style>（离屏 88 楼静默去重，零唤醒外部 MutationObserver）
       if (uiBoost?.dedupChatStyles) {
         try {
-          uiBoost.dedupChatStyles(cEl, vEngine.items.map((it) => it.el));
+          uiBoost.dedupChatStyles(cEl, vEngine.items.map((it) => it.el).filter(Boolean));
         } catch (_) {}
       }
 
@@ -12407,7 +12482,7 @@ button.lt-btn.danger {
     win: WIN, settingsStore, context: getSTContext,
     managed: () => managedChat(WIN),
     blocked: () => Boolean(WIN.__ltNativeSurface?.active || (vEngine.active &&
-      vEngine.items[0]?.el && !vEngine.items[0].el.isConnected)),
+      vEngine.items.length && !vEngine.items[0].el?.isConnected)),
     loadHost: () => import("../../../../../script.js"),
     loadManager: async () => (await import("../../../../openai.js")).promptManager,
     changed() {
@@ -18545,9 +18620,17 @@ button.lt-btn.danger {
     }
   }
 
+  const chatJump = createChatJump({
+    win:WIN,context:getSTContext,loadHost:loadJumpHost ?? (()=>import("../../../../../script.js")),
+    external:()=>getExternalSurfaceInfo().active,
+    virtual:()=>vEngine.active,prepare:prepareJump,
+    paging:()=>hiddenFloors?.enabled() || renderBudget.enabled("smartPage")
+  });
+
   function cleanup() {
     if (state.cleaned) return;
     state.cleaned = true;
+    chatJump.unbind();
     tleLab?.destroy();
     envBenchmark?.destroy();
     idleHeatProbe?.destroy();
@@ -18577,6 +18660,7 @@ button.lt-btn.danger {
   }
 
   function boot() {
+    chatJump.bind();
     try { if (WIN.sessionStorage.getItem("freesia.tle.next.v1")) loadTleLab(); } catch {}
     ensureStyle();
     syncFetchDispatcher();
@@ -18814,6 +18898,7 @@ button.lt-btn.danger {
       syncSideStoryCard(DOC.getElementById(PANEL_ID)?.__tiRoot,sideStoryState?.());
       if(countChanged){updateTabBadges();updateMinPill();}
     },
+    bindChatJump:chatJump.bind,
     getSummaryState, getEnabledBoostSummary, virtualizerStatus, setVListAllowTtOverride,
     setRegexLiteEnabled: regexLite.setEnabled, restoreRegexLite: regexLite.boot, restoreRenderBudget: renderBudget.boot,
   };

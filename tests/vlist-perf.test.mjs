@@ -791,3 +791,54 @@ test("external same-batch DOM move and removed spacer do not discard the detache
     [globalThis.window,globalThis.document]=previous;
   }
 });
+
+test("chat-jump 10 renders a bounded window, reuses detached nodes, restores a contiguous native list",async()=>{
+  const env=createVirtualizerDomMock({count:1500}), box=env.chatEl;
+  const previous=[globalThis.window,globalThis.document];
+  globalThis.window=env.win;globalThis.document=env.doc;
+  let suite, created=0, notifications=0;
+  try {
+    const chat=env.mesNodes.map((_,id)=>({mes:String(id)}));
+    const before=JSON.stringify(chat);
+    for(const el of env.mesNodes.slice(0,1420)) el.remove();
+    box.scrollTop=box.scrollHeight-box.clientHeight;
+    const originalQuery=box.querySelector;
+    box.querySelector=sel=>{
+      const id=sel.match(/^:scope > \.mes\[mesid="(\d+)"\]$/)?.[1];
+      return id!=null ? box.children.find(el=>el.getAttribute("mesid")===id) : originalQuery(sel);
+    };
+    const native=async(_,id)=>{
+      const el=env.mesNodes[+id];
+      assert.ok(el.isConnected,"native lookup must find its target without loading the gap");
+      assert.ok(el.getBoundingClientRect().top<box.clientHeight);
+      return 'native-'+id;
+    };
+    const command={callback:native}, ctx=env.win.SillyTavern.getContext();
+    ctx.event_types.MORE_MESSAGES_LOADED="more";
+    ctx.eventSource.emit=async name=>{if (name==="more") notifications++;};
+    ctx.SlashCommandParser={commands:{"chat-jump":command}};
+    ctx.chat=chat;
+    env.win.SillyTavern.getContext=()=>ctx;
+    const host={chat, updateMessageElement(m,{messageId}){
+      assert.equal(m,chat[messageId]);created++;return [env.mesNodes[messageId]];
+    }};
+    suite=createTurboSuite({loadJumpHost:async()=>host});
+    suite.boot();suite.setVListEnabled(true);env.flushRaf();
+    for(const id of ["10","750","1499","10"]){
+      assert.equal(await command.callback({},id),"native-"+id);
+      env.flushRaf();
+      assert.ok(box.children.length<70);
+      assert.ok(env.mesNodes[+id].isConnected);
+    }
+    assert.ok(created<90 && created>0);
+    assert.equal(notifications,1);
+    assert.equal(JSON.stringify(chat),before);
+    suite.setVListEnabled(false);
+    assert.deepEqual(box.children.map(el=>+el.getAttribute("mesid")),chat.slice(10).map(m=>+m.mes));
+    suite.cleanup();
+    assert.equal(command.callback,native);
+  } finally {
+    suite?.cleanup();
+    [globalThis.window,globalThis.document]=previous;
+  }
+});
