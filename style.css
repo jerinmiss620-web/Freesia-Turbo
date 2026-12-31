@@ -592,6 +592,7 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
       & > .mes_reasoning_summary {
         display:flex!important;flex-flow:row nowrap!important;align-items:center!important;
         justify-content:flex-start!important;gap:6px!important;width:100%!important;min-width:0!important;
+        min-height:0!important;height:auto!important;max-height:none!important;aspect-ratio:auto!important;
         margin:0!important;padding:0!important;border:0!important;border-radius:0!important;outline:0!important;
         background:none!important;box-shadow:none!important;text-shadow:none!important;filter:none!important;
         -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
@@ -603,6 +604,7 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
         & > .mes_reasoning_header_block {
           display:inline-flex!important;align-items:center!important;justify-content:flex-start!important;
           flex:0 1 auto!important;width:auto!important;min-width:0!important;max-width:100%!important;
+          min-height:0!important;height:auto!important;max-height:none!important;aspect-ratio:auto!important;
           margin:0!important;padding:0!important;border:0!important;outline:0!important;background:none!important;
           box-shadow:none!important;text-shadow:none!important;filter:none!important;
           -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
@@ -612,7 +614,8 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
           & > .mes_reasoning_header {
             display:inline-flex!important;flex-flow:row nowrap!important;align-items:center!important;
             justify-content:flex-start!important;gap:5px!important;width:auto!important;min-width:0!important;
-            max-width:100%!important;margin:0!important;padding:3px 9px!important;border-radius:999px!important;
+            max-width:100%!important;min-height:0!important;height:auto!important;max-height:none!important;
+            aspect-ratio:auto!important;margin:0!important;padding:3px 9px!important;border-radius:999px!important;
             border:1px solid color-mix(in srgb,var(--ft-history-ink) 20%,transparent)!important;
             background:color-mix(in srgb,var(--ft-history-ink) 6%,var(--ft-history-paper))!important;
             color:var(--ft-history-ink)!important;font-size:var(--ft-history-small)!important;
@@ -625,6 +628,7 @@ html.ft-wi-lib-opt #world_popup_entries_list > .world_entry.ui-sortable-helper {
             &::before,&::after {content:none!important;display:none!important}
             & > .mes_reasoning_header_title {
               display:block!important;flex:0 1 auto!important;min-width:0!important;max-width:100%!important;
+              min-height:0!important;height:auto!important;max-height:none!important;aspect-ratio:auto!important;
               margin:0!important;padding:0!important;white-space:nowrap!important;
               overflow:hidden!important;text-overflow:ellipsis!important;line-height:1.4!important;
               color:inherit!important;font-size:inherit!important;font-weight:inherit!important;

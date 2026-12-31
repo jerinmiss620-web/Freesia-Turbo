@@ -299,7 +299,7 @@ export function createTurboSuite({ loadJumpHost, fakeStream, hiddenFloors, openS
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.30";
+  const VERSION = "1.5.31";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;

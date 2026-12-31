@@ -2,6 +2,10 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.5.31 (2027-01-01)
+
+- 为历史轻量展开态的 `.mes_reasoning_summary`、`.mes_reasoning_header_block`、`.mes_reasoning_header`、`.mes_reasoning_header_title` 补充 `min-height: 0`、`height: auto`、`max-height: none` 与 `aspect-ratio: auto`（均含 `!important`），防止主题通过固定高度、最小高度或正方形宽高比把思维链标题撑变形。
+
 ## v1.5.30 (2027-01-01)
 
 - 加强历史轻量展开态思维链的定位锁定：对 `.mes_reasoning_details`、`.mes_reasoning_summary`、`.mes_reasoning_header_block`、`.mes_reasoning_header`、`.mes_reasoning_header_title`、`.mes_reasoning_actions`、`.mes_reasoning` 统一清除独立变换属性与定位偏移（`translate: none`、`rotate: none`、`scale: none`、`transform: none`、`inset: auto`、`float: none`），防止主题把标题向左推偏或让操作图标压进正文框。
