@@ -2,6 +2,11 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.5.25 (2027-01-01)
+
+- 修复性能剖析定位到的严重卡顿：`chat-media-guard` 的 `bodyObserver` 此前在微任务内对新挂载到 `document.body` 的元素（如酒馆 `/chat-jump` 输入时弹出的自动补全列表）同步调用 `getComputedStyle`，在重主题 1800 楼下触发了长达 **6.4 秒**与 **0.39 秒**的强制同步 Layout。
+- 现跳过酒馆原生补全列表、下拉框、提示框、弹窗、菜单等宿主节点（`autoComplete`、`select2`、`ui-menu`、`tippy`、`popup`、`toast` 等），并将未知节点的样式判断延迟合并为 80ms 定时批次执行；已知卡片浮层、Shadow DOM 及内联 `position: fixed` 仍即时接管。
+
 ## v1.5.24 (2026-12-31)
 
 - 修复部分主题对 `.mesAvatarWrapper` 设置 `aspect-ratio: 1 / 1` 导致历史轻量卡片被撑高成正方形的兼容问题（重置 `aspect-ratio: auto` 与 `z-index: auto`）。

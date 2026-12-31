@@ -43,6 +43,16 @@ const ST_NATIVE_ROOT_IDS = new Set([
   "freesia-turbo-preflight-modal",
 ]);
 
+const ST_NATIVE_ROOT_ID_RE = /^(?:freesia|ft-|tle-|autoComplete|autocomplete|select2-|tippy-|ui-id-|toast-|extensionsMenu|qr--)/i;
+const ST_NATIVE_ROOT_CLASS_RE = /(?:^|\s)(?:autoComplete\w*|autocomplete\w*|select2-(?:container|dropdown)|ui-(?:menu|autocomplete|tooltip|dialog)|tippy-box|popup|dialogue_popup|toast-container|ctx-menu|extensions_menu|tle-chat-fade-edge-overlay)(?:\s|$)/i;
+
+function isNativeOrExcludedHostRoot(el) {
+  const id = String(el.id || "");
+  if (ST_NATIVE_ROOT_IDS.has(id) || ST_NATIVE_ROOT_ID_RE.test(id)) return true;
+  const cls = typeof el.className === "string" ? el.className : "";
+  return Boolean(cls && ST_NATIVE_ROOT_CLASS_RE.test(cls));
+}
+
 function tryCall(fn, fallback = null) {
   try {
     return fn();
@@ -1542,19 +1552,20 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     }
   }
 
-  function isHostEscapedOverlayRoot(el) {
+  function isHostEscapedOverlayRoot(el, allowStyleRead = true) {
     if (!el || el.nodeType !== 1) return false;
     const tag = String(el.nodeName || "");
     if (tag === "HEAD" || tag === "BODY" || tag === "SCRIPT" || tag === "STYLE" || tag === "LINK") return false;
-    const id = String(el.id || "");
-    if (ST_NATIVE_ROOT_IDS.has(id) || /^freesia/i.test(id) || /^(?:ft-|tle-)/i.test(id) || String(el.className || "").split(/\s+/).includes("tle-chat-fade-edge-overlay")) return false;
+    if (isNativeOrExcludedHostRoot(el)) return false;
     if (chatEl && (el === chatEl || tryCall(() => chatEl.contains(el), false))) return false;
     if (!prefs.freezeCardAnimations && prefs.reduceCardEffects) return isConfirmedCardOverlay(el);
     if (doc?.documentElement && el.parentElement === doc.documentElement) return true;
     if (doc?.body && el.parentElement === doc.body) {
       if (el.shadowRoot) return true;
-      if (/^(?:kz-|ns-|nyb-|ins-)/i.test(id)) return true;
+      const id = String(el.id || "");
+      if (/^(?:kz-|ns-|nyb-|ins-|tanuki-phone-)/i.test(id)) return true;
       if (el.style?.position === "fixed") return true;
+      if (!allowStyleRead) return false;
       const cs = tryCall(() => win.getComputedStyle?.(el), null);
       if (cs?.position === "fixed") return true;
     }
@@ -3468,7 +3479,44 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
     onCaptureAnimationStart(null, false, e);
   }
 
+  let pendingBodyOverlayChecks = new Set();
+  let pendingBodyOverlayTimer = null;
+
+  function flushPendingBodyOverlayChecks() {
+    pendingBodyOverlayTimer = null;
+    if (disposed || (!prefs.freezeCardAnimations && !prefs.reduceCardEffects)) {
+      pendingBodyOverlayChecks.clear();
+      return;
+    }
+    const batch = Array.from(pendingBodyOverlayChecks);
+    pendingBodyOverlayChecks.clear();
+    let found = false;
+    for (const el of batch) {
+      if (!el?.isConnected || el.parentElement !== doc?.body) continue;
+      if (isHostEscapedOverlayRoot(el, true)) {
+        hostOverlayRoots.add(el);
+        syncOverlayEffects(el);
+        found = true;
+      }
+    }
+    if (found && prefs.freezeCardAnimations) scheduleAnimationScan();
+  }
+
+  function queueBodyOverlayCheck(el) {
+    if (!el || isNativeOrExcludedHostRoot(el)) return;
+    pendingBodyOverlayChecks.add(el);
+    if (pendingBodyOverlayTimer != null) return;
+    if (typeof win.setTimeout === "function") {
+      pendingBodyOverlayTimer = win.setTimeout(flushPendingBodyOverlayChecks, 80);
+    }
+  }
+
   function detachBodyObserver() {
+    if (pendingBodyOverlayTimer != null) {
+      win.clearTimeout?.(pendingBodyOverlayTimer);
+      pendingBodyOverlayTimer = null;
+    }
+    pendingBodyOverlayChecks.clear();
     bodyObserver?.disconnect();
     bodyObserver = null;
     rootObserver?.disconnect();
@@ -3507,10 +3555,16 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
           for (const add of m.addedNodes) {
             if (add?.nodeType !== 1) continue;
             if (prefs.blockCardAudio && add.nodeName === "AUDIO") guardEscapedHostAudio(add);
-            if ((prefs.freezeCardAnimations || prefs.reduceCardEffects) && isHostEscapedOverlayRoot(add)) {
-              hostOverlayRoots.add(add);
-              syncOverlayEffects(add);
-              if (prefs.freezeCardAnimations) scheduleAnimationScan();
+            if (prefs.freezeCardAnimations || prefs.reduceCardEffects) {
+              // Fast path avoids synchronous getComputedStyle inside MutationObserver
+              // microtasks (which forced multi-second layouts during ST autocomplete).
+              if (isHostEscapedOverlayRoot(add, false)) {
+                hostOverlayRoots.add(add);
+                syncOverlayEffects(add);
+                if (prefs.freezeCardAnimations) scheduleAnimationScan();
+              } else if (prefs.freezeCardAnimations && !isNativeOrExcludedHostRoot(add)) {
+                queueBodyOverlayCheck(add);
+              }
             }
           }
         }
@@ -3522,7 +3576,7 @@ export function createChatMediaGuard({ win = window, context, settingsStore, onS
         for (const m of records) {
           for (const add of m.addedNodes) {
             if (add?.nodeType !== 1) continue;
-            if ((prefs.freezeCardAnimations || prefs.reduceCardEffects) && isHostEscapedOverlayRoot(add)) {
+            if ((prefs.freezeCardAnimations || prefs.reduceCardEffects) && isHostEscapedOverlayRoot(add, false)) {
               hostOverlayRoots.add(add);
               syncOverlayEffects(add);
               if (prefs.freezeCardAnimations) scheduleAnimationScan();

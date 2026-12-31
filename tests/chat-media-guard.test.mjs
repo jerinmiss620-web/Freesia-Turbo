@@ -1037,6 +1037,20 @@ test("freezeCardAnimations catches late async host overlay animationstart (tanuk
   }
   assert.equal(floatAnim.playState, "paused");
 
+  // ST autocomplete popups & unknown body nodes must never trigger synchronous getComputedStyle in MutationObserver
+  let syncStyleReads = 0;
+  env.win.getComputedStyle = () => {
+    syncStyleReads += 1;
+    return { position: "fixed" };
+  };
+  const ac = makeElement("ul");
+  ac.className = "autoComplete_list";
+  env.body.appendChild(ac);
+  const unknownPopup = makeElement("div");
+  unknownPopup.className = "custom-temp-popup";
+  env.body.appendChild(unknownPopup);
+  assert.equal(syncStyleReads, 0);
+
   // Nested ShadowRoot inside #tanuki-phone-panel (.tk-xpage)
   const panel = makeElement("div");
   panel.id = "tanuki-phone-panel";
