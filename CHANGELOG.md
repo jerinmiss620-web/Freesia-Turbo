@@ -2,6 +2,11 @@
 
 所有版本更新日志均随代码提交同步维护于此文件；扩展内更新弹窗会自动读取对应版本说明。
 
+## v1.5.30 (2027-01-01)
+
+- 加强历史轻量展开态思维链的定位锁定：对 `.mes_reasoning_details`、`.mes_reasoning_summary`、`.mes_reasoning_header_block`、`.mes_reasoning_header`、`.mes_reasoning_header_title`、`.mes_reasoning_actions`、`.mes_reasoning` 统一清除独立变换属性与定位偏移（`translate: none`、`rotate: none`、`scale: none`、`transform: none`、`inset: auto`、`float: none`），防止主题把标题向左推偏或让操作图标压进正文框。
+- 为轻量展开态的正文（`.mes_text`）与思维链（`.mes_reasoning`）提供极简滚动条：宽高 5px、轨道透明、无箭头、无阴影，滑块自动跟随主题文字色；Firefox 下自动回退为细透明轨道滚动条。
+
 ## v1.5.29 (2027-01-01)
 
 - 修复 `v1.5.28` 历史轻量展开态中因无条件设置 `display: block !important` / `display: inline-flex !important` 覆盖酒馆原生隐藏状态的问题：无思维链的 User/普通楼层不再错误显示「思考了一会」标题与按钮；收起态思维链不再提前露出操作按钮（`close_all` / `copy` / `edit`）。
