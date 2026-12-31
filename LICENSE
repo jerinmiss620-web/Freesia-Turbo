@@ -1,21 +1,42 @@
-MIT License
+Freesia Turbo · 加速侠
+Copyright (c) 2026 小松鼠 & Gemini. All Rights Reserved.
+保留所有权利
 
-Copyright (c) 2026 小松鼠 & Gemini
+一、适用范围
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+本声明自各分支首次引入本声明的提交起适用。正式版自 v1.5.15 起采用本声明。
+本声明适用于权利人有权许可的源代码、构建产物、文档及随附资源。
+除下列明确许可外，权利人保留所有权利。
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+二、允许的使用
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+用户可从官方仓库下载、安装、运行和更新原版扩展，使用扩展提供的设置
+与功能，并为自己的使用保留必要的本地副本和备份。欢迎分享官方仓库链接。
+官方仓库 https://github.com/jerinmiss620-web/Freesia-Turbo
+
+三、禁止搬运和二改
+
+除下文列明的权利外，未经权利人事先书面许可，禁止下列行为。
+
+1. 搬运、转载、镜像、重新上传、打包、分发或向他人提供本项目的全部
+   或部分文件，包括通过网盘、群文件、整合包、其他仓库或更新源提供。
+2. 二次修改、改名换壳、移植、改编、拆取模块、合并到其他项目，
+   或制作、发布、分发基于本项目代码的衍生版本。
+3. 删除、替换或篡改署名、版权声明、许可文件或来源标记，冒充原创，
+   或将本项目及其修改版用于售卖、付费分发或商业打包。
+
+上述限制同样适用于免费分享、非商业用途、保留署名或注明出处的情形。
+署名、标注来源和公开展示源代码均不构成额外授权。
+
+四、既有授权与第三方权利
+
+此前已按 MIT 许可证发布的内容仍适用其原有授权。本声明不追溯撤销
+已经授予的权利。旧版授权不自动涵盖仅在许可变更后新增的内容。
+第三方代码、依赖和其他独立授权的材料按各自适用的许可使用。
+本声明不限制适用法律保障的权利，也不限制 GitHub 服务条款允许的
+站内查看、Fork 等操作。相关权限以适用法律及平台条款规定的范围为限。
+
+五、免责声明
+
+本项目按现状提供。在适用法律允许的范围内，权利人不作明示或默示担保，
+对因使用或无法使用本项目而造成的损失不承担责任。
