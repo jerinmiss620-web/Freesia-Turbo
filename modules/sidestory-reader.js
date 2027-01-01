@@ -306,7 +306,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
   let mode=pref.get("sidestoryReadMode","rich"),fontScale=readingScale(pref.get("sidestoryReadingScale",1)),entryMode=pref.get("sidestoryEntryMode",pref.get("sidestoryFloorEntry",true)?"floor":"fab")==="fab"?"fab":"floor",directory=false,openTab="read",dirty=false,applying=false;
   let feedback="",feedbackError=false,scanSummary="",newestFirst=true,activeChatKey=null,draftTags=null;
   let capturePlan=null,planDirty=true,engineReady=false,enginePending=null,deferredAuto=false;
-  let source=null,eventCleanups=[],observer=null,chatHost=null,floorRow=null,floorBlock=null,floorTarget=null,floorTimer=null,floorButton=null,fab=null,latestCache=null,generating=false,runtimeEnabled=false;
+  let source=null,eventCleanups=[],observer=null,chatHost=null,floorRow=null,floorBlock=null,floorTarget=null,floorTimer=null,floorButton=null,fab=null,latestCache=null,generating=false,runtimeEnabled=false,tailGuard=null;
   let favoriteOnly=false,favorites=new Set(),favoriteChat=null,favoriteKeys=new WeakMap(),favoriteCount=0,hiddenCount=0,seenLatest=null,latestNotice=null;
   const enabled=()=>isolation.snapshot().requested===true;
   const favoriteStore=()=>{try{const data=JSON.parse(win.localStorage?.getItem(FAVORITES_KEY)||"null");if(data?.byChat&&typeof data.byChat==="object"&&!Array.isArray(data.byChat))return data.byChat;}catch{}return {};};
@@ -719,10 +719,20 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
     else paintDirectory();
   }
   function latestActor(c){for(let i=(c?.length||0)-1;i>=0;i--)if(!c[i]?.is_system&&isStoryMessage(c[i]))return i;return -1;}
-  function removeFloor(){floorButton?.remove();floorButton=null;}
+  function resetTailGuard(){tailGuard=null;}
+  function clockNow(){return typeof win.performance?.now==="function"?win.performance.now():Date.now();}
+  function isTailYielded(target){
+    return !!tailGuard&&tailGuard.yielded&&tailGuard.target===target&&
+      !!floorButton&&floorButton.parentElement===target&&
+      target.lastChild===tailGuard.node&&tailGuard.node!==floorButton;
+  }
+  function isFloorEntrySettled(target){
+    return !!floorButton&&floorButton.parentElement===target&&(target.lastChild===floorButton||isTailYielded(target));
+  }
+  function removeFloor(){resetTailGuard();floorButton?.remove();floorButton=null;}
   function observeFloorMount(row=null,block=null,target=null){
     if(!observer||!chatHost||(floorRow===row&&floorBlock===block&&floorTarget===target))return;
-    floorRow=row;floorBlock=block;floorTarget=target;
+    resetTailGuard();floorRow=row;floorBlock=block;floorTarget=target;
     observer.disconnect();
     // Only direct child mutations on the existing chat root and latest floor.
     // No whole-chat subtree observer, no polling, and no extra observer instance.
@@ -779,11 +789,27 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
       floorButton.innerHTML='<span class="ft-sr-entry-left"><span class="ft-sr-entry-mark" aria-hidden="true">'+uiIcon("book-open")+'</span><span class="ft-sr-entry-title"></span></span><span class="ft-sr-entry-right"><span class="ft-sr-entry-badge" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5L10 17.5L19 7.5"/></svg><span>待读</span></span><small class="ft-sr-entry-count"></small><span class="ft-sr-entry-arrow">'+uiIcon("chevron-right")+'</span></span>';
       floorButton.onclick=e=>{e.preventDefault();e.stopPropagation();openLatest();};
     }
-    if(floorButton.parentElement!==target||target.lastChild!==floorButton){
+    if(floorButton.parentElement!==target){
+      resetTailGuard();
       // A host may clone the old rendered body. Discard its inert copy before moving our live entry.
       const stale=target.querySelector(":scope > #ft-sidestory-floor-entry");
       if(stale&&stale!==floorButton)stale.remove();
       target.append(floorButton);
+    }else if(target.lastChild!==floorButton&&!isTailYielded(target)){
+      // Yield lastChild to third-party footer bars that keep re-pinning themselves,
+      // preventing an infinite DOM ping-pong loop that blocks clicks on both buttons.
+      const tail=target.lastChild,now=clockNow();
+      if(tailGuard&&tailGuard.target===target&&tailGuard.node===tail&&now-tailGuard.at<=1500){
+        tailGuard.count++;tailGuard.at=now;
+        if(tailGuard.count>=2)tailGuard.yielded=true;
+      }else{
+        tailGuard={target,node:tail,at:now,count:1,yielded:false};
+      }
+      if(!tailGuard.yielded){
+        const stale=target.querySelector(":scope > #ft-sidestory-floor-entry");
+        if(stale&&stale!==floorButton)stale.remove();
+        target.append(floorButton);
+      }
     }
     setText(floorButton.querySelector(".ft-sr-entry-title"),gen?"番外准备中…":count?"本轮番外":"往期番外");
     const countEl=floorButton.querySelector(".ft-sr-entry-count");
@@ -812,7 +838,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
           if(r.target===chatHost)return [...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&n.classList?.contains("mes"));
           // Host generation already has a completion event; avoid re-inserting on every token.
           if(generating)return false;
-          if(r.target===floorTarget)return !!floorButton&&(floorButton.parentElement!==floorTarget||floorTarget.lastChild!==floorButton);
+          if(r.target===floorTarget)return !!floorButton&&!isFloorEntrySettled(floorTarget);
           if(r.target===floorRow||r.target===floorBlock)return !floorTarget||!floorRow?.contains(floorTarget);
           return false;
         }))queueFloor();
@@ -827,7 +853,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
     if(on){bindEvents();observeChat();queueFloor();win.addEventListener("resize",placeFab);}
     else{
       close();deferredAuto=false;generating=false;seenLatest=null;latestNotice=null;
-      for(const off of eventCleanups.splice(0))off();source=null;observer?.disconnect();observer=null;chatHost=null;floorRow=floorBlock=floorTarget=null;
+      for(const off of eventCleanups.splice(0))off();source=null;observer?.disconnect();observer=null;chatHost=null;floorRow=floorBlock=floorTarget=null;resetTailGuard();
       if(floorTimer!==null){win.clearTimeout(floorTimer);floorTimer=null;}
       win.removeEventListener("resize",placeFab);removeFloor();removeFab();latestCache=null;index=null;
     }
@@ -839,7 +865,7 @@ export function createSideStoryReader({win,context,isolation,settingsStore,loadH
     for(const off of eventCleanups.splice(0))off();source=next;
     if(!source?.on)return;
     const bind=(key,fallback,fn)=>{const e=et[key]||fallback,off=source.on(e,fn);const src=source;eventCleanups.push(()=>{try{if(typeof off==="function")off();else(src.removeListener||src.off)?.call(src,e,fn);}catch{}});};
-    bind("CHAT_CHANGED","chat_id_changed",()=>{resetHistory();generating=false;latestCache=null;planDirty=true;observeChat();queueFloor();scheduleRebuild(true);});
+    bind("CHAT_CHANGED","chat_id_changed",()=>{resetHistory();resetTailGuard();generating=false;latestCache=null;planDirty=true;observeChat();queueFloor();scheduleRebuild(true);});
     bind("GENERATION_STARTED","generation_started",(type,opts,dry)=>{if(dry||opts?.dryRun||opts?.quiet_prompt||["quiet","impersonate"].includes(type))return;generating=true;queueFloor();});
     const done=()=>{generating=false;planDirty=true;queueFloor();updateOne(latestActor(chat()),{latest:true});if(deferredAuto)queueAutomatic();};
     bind("GENERATION_ENDED","generation_ended",done);bind("GENERATION_STOPPED","generation_stopped",done);
