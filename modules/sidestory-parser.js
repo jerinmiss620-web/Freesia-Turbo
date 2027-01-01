@@ -150,6 +150,28 @@ export function buildNativeStoryPattern(tags,excludedTags=[],kind="display"){
   const source="("+protections.join("|")+")|"+valid+"|("+keepTail+")|"+mark;
   return {findRegex:"/"+source+"/gimu",replaceString:"$1$"+(depth+2),scoped};
 }
+// Radar can recover saved rules before the reader has initialized. A name,
+// rule ID or marker alone never authenticates the generated expression.
+export function identifyNativeStoryPattern(findRegex) {
+  if (typeof findRegex !== "string" || findRegex.length > 64000) return null;
+  const kind = /\(\?!\)freesia_turbo_sidestory_(display|prompt)_v2\/gimu$/.exec(findRegex)?.[1];
+  if (!kind) return null;
+  const first = /<\(\?<ft1>([^)]+)\)/u.exec(findRegex);
+  if (!first) return null;
+  const names = first[1].split("|");
+  if (names.length > 32 || !names.every(n => NAME.test(n) && !PROTECTED.has(n)) ||
+      new Set(names.map(n => n.toUpperCase())).size !== names.length) return null;
+  const excluded = [], parents = [];
+  // Before ft1, protected containers use [^>]* and path parents use the
+  // quote-aware opening matcher. Rebuild and check the entire pattern below.
+  for (const m of findRegex.slice(0, first.index).matchAll(/<([\p{L}\p{N}_-]{1,64})\(\?=\[\\s>\]\)(\[\^>\]\*>)?/gu)) {
+    (m[2] ? excluded : parents).push(m[1]);
+  }
+  if (parents.length > 3 || (parents.length && names.length !== 1)) return null;
+  const tags = parents.length ? [[...parents, names[0]].join(" > ")] : names;
+  if (buildNativeStoryPattern(tags, excluded, kind).findRegex !== findRegex) return null;
+  return { names, parents };
+}
 function escaped(s,i) {
   let n=0; while(i>0 && s[--i]==='\\') n++; return n%2===1;
 }

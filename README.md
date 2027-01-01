@@ -1,6 +1,6 @@
 # ⚡ Freesia Turbo · 加速侠
 
-**作者**：小松鼠 & Gemini · **当前版本**：`v1.5.31`（正式版） · **更新记录**：[CHANGELOG.md](CHANGELOG.md)
+**作者**：小松鼠 & Gemini · **当前版本**：`v1.5.32`（正式版） · **更新记录**：[CHANGELOG.md](CHANGELOG.md)
 
 > **All Rights Reserved · 保留所有权利｜禁止搬运，禁止二改**
 >
@@ -63,7 +63,8 @@
 ### 2. 测速检测
 
 - **多模式测速与低干扰原生归因**：支持单次打开、开关回合、连续测速与预设切换测速；采用 LoAF、LongTask、网络、监听器与虚拟化直接埋点，停止测速期对全局 DOM / 存储 / JSON API 的侵入替换。
-- **脚本与正则性能黑洞雷达（Radar 2.0.8）**：
+- **脚本与正则性能黑洞雷达（Radar 2.0.9）**：
+  - INFO 默认折叠到「仅供参考」，不计入风险。仅发送前生效的规则单独标注匹配耗时，不参与聊天显示渲染。
   - 覆盖酒馆助手全局、当前预设与当前角色三类脚本树，支持外链脚本纯文本静态透视（绝不执行远程代码）与已核验正常源码指纹清单（`modules/verified-assessments.json`）。
   - 区分局部容器监听（含启动期 `body` 兜底）、有限重试 `setInterval`、常驻轮询、`eventSource.on` 事件订阅与 SVG 动态/高耗线索；使用隔离 Worker 对正则进行常规正文、未闭合标签、空白/换行夹心与弱锚点跨行前瞻双规模压测。
   - 支持单项报告复制、全库排毒完整报告一键复制及组合体检汇总。详见 [docs/regex-diagnostics.md](docs/regex-diagnostics.md)。
@@ -106,7 +107,7 @@
 
 ## 📚 专题文档
 
-- [CHANGELOG.md](CHANGELOG.md)：版本更新说明（`v1.4.17`–`v1.5.31`）
+- [CHANGELOG.md](CHANGELOG.md)：版本更新说明（`v1.4.17`–`v1.5.32`）
 - [docs/mobile-guard.md](docs/mobile-guard.md)：移动端闪退防护、假流式联动与对照测试
 - [docs/fake-stream-display-experiment.md](docs/fake-stream-display-experiment.md)：假流式显示兼容机制与验证边界
 - [docs/regex-diagnostics.md](docs/regex-diagnostics.md)：黑洞雷达正则诊断说明

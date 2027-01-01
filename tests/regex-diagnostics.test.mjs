@@ -4,7 +4,8 @@ import fs from "node:fs";
 import { analyzeRegexDiagnostics } from "../modules/regex-shield.js";
 import { regexStaticAssessment, buildRegexProbePairs, runRegexDiagnostic, assessRegexProbeResults, describeRegexScope, probeGrowth } from "../modules/regex-diagnostics.js";
 import { inspectRegexEntryRisk } from "../modules/character-card-preflight.js";
-import { formatSingleRegexBlackholeMarkdown, formatDetoxReportMarkdown } from "../modules/turbo-suite.js";
+import { buildNativeStoryPattern } from "../modules/sidestory-parser.js";
+import { groupRegexResults, formatSingleRegexBlackholeMarkdown, formatDetoxReportMarkdown } from "../modules/turbo-suite.js";
 import { createBlackholeRadar } from "../modules/blackhole-radar.js";
 import { createDiagnosticRunner } from "./helpers/regex-diagnostic-worker.mjs";
 
@@ -308,4 +309,60 @@ test("Radar 2.0.7 boundary refinements: tail-anchored extraction, newline sandwi
   } finally {
     runner.close();
   }
+});
+
+test("generated story delimiters do not imply exponential nesting, even before reader startup", () => {
+  for (const kind of ["display", "prompt"]) {
+    for (const tags of [["section"], ["小剧场", "extra"], ["outer > section > details"]]) {
+      const { findRegex } = buildNativeStoryPattern(tags, ["branches"], kind);
+      const features = f(findRegex);
+      const entry = rule(findRegex, { markdownOnly: kind === "display", promptOnly: kind === "prompt" });
+      assert.ok(features.story);
+      assert.equal(regexStaticAssessment(features).redos, null);
+      assert.equal(inspectRegexEntryRisk(entry).riskLevel, "info");
+      assert.ok(buildRegexProbePairs(features).some(p => p.kind === "story"));
+      const evidence = { measuredSamples: 2, worstMs: 0, probes: [] };
+      assert.equal(assessRegexProbeResults(features, entry, evidence).riskLevel, "info");
+      for (const change of [{ timedOut: true }, { worstMs: 41 }]) {
+        assert.equal(assessRegexProbeResults(features, entry, { ...evidence, ...change }).riskLevel, "high");
+      }
+      // Keep the original marker, ID and name but change the actual matcher.
+      const modified = findRegex.replace("/(", "/(a+)+$|(");
+      assert.ok(!f(modified).story);
+      assert.equal(inspectRegexEntryRisk({ ...entry, findRegex: modified,
+        id: "d17796af-9a0a-4a18-a3b3-5d6731dfe101", scriptName: "Freesia 加速侠 · 番外隔离（托管：正文 DOM）" }).riskLevel, "high");
+    }
+  }
+});
+
+test("Worker and reports separate display and prompt story rules and INFO-only extractions from alerts", async () => {
+  const runner = createDiagnosticRunner();
+  const rows = [];
+  try {
+    const rules = ["display", "prompt"].map(kind => ({
+      ...buildNativeStoryPattern(["section"], [], kind), markdownOnly: kind === "display", promptOnly: kind === "prompt",
+    }));
+    for (const [start, end] of [["Summary", "Summary"], ["Archive", "Archive"], ["State", "Archive"]]) {
+      rules.push({ findRegex: String.raw`/^[\s\S]*?(<${start}>[\s\S]*?<\/${end}>)[\s\S]*$/g`,
+        replaceString: "$1", promptOnly: true, markdownOnly: false, minDepth: 10, placement: [2] });
+    }
+    for (const entry of rules) {
+      const features = f(entry.findRegex);
+      const measured = await runRegexDiagnostic(features, entry, samples, runner.run);
+      const result = inspectRegexEntryRisk(entry, "全局", 0, measured);
+      assert.ok(measured.probes.some(p => p.kind === (entry.minDepth ? "extraction" : "story")));
+      assert.equal(measured.incomplete, false);
+      assert.equal(result.riskLevel, "info");
+      assert.equal(result.renderRiskLevel, "none");
+      assert.equal(result.redos, null);
+      const report = formatSingleRegexBlackholeMarkdown(result);
+      assert.match(report, /不计入风险/);
+      assert.doesNotMatch(report, /风险特征|是否停用/);
+      if (entry.promptOnly) assert.match(report, /不参与聊天显示渲染/);
+      rows.push(result);
+    }
+    const risky = inspectRegexEntryRisk({ ...rules.at(-1), findRegex: nested });
+    assert.equal(risky.riskLevel, "high");
+    assert.deepEqual(groupRegexResults([...rows, risky]), { risks: [risky], info: rows });
+  } finally { runner.close(); }
 });

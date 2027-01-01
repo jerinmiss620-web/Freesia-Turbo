@@ -10,7 +10,7 @@ export function describeRegexScope(rule, f = {}) {
   const minDepth = depth(rule.minDepth), maxDepth = depth(rule.maxDepth);
   const markdownOnly = !!rule.markdownOnly, promptOnly = !!rule.promptOnly;
   const broad = markdownOnly && !promptOnly && (maxDepth == null || maxDepth >= 50);
-  const mode = promptOnly && !markdownOnly ? "仅发送前（promptOnly）" :
+  const mode = promptOnly && !markdownOnly ? "仅发送前（promptOnly），不参与聊天显示渲染" :
     markdownOnly && !promptOnly ? "显示态（markdownOnly）" :
     markdownOnly && promptOnly ? "显示与发送（markdownOnly / promptOnly）" : "普通正则";
   const range = maxDepth === 0 ? "仅单楼（maxDepth=0）" :
@@ -19,6 +19,10 @@ export function describeRegexScope(rule, f = {}) {
     broad && (f.weakLookahead || f.whitespaceSandwich || f.nested || f.serialWildcards >= 3)
       ? (minDepth == null || minDepth === 0 ? "全楼层生效，长存档切聊/重绘会按楼层数放大" : "历史多楼层生效，长存档切聊/重绘会按命中楼层数放大") : ""].filter(Boolean).join(" · ");
   return { markdownOnly, promptOnly, minDepth, maxDepth, broad, exposureWeight: broad ? 2 : promptOnly || maxDepth === 0 ? 0 : 1, note };
+}
+
+function diagnosticLabel(f) {
+  return f.story ? "番外隔离（固定四层匹配）" : f.extraction ? "按标签提取内容" : "复杂表达式";
 }
 
 export function regexStaticAssessment(f) {
@@ -42,8 +46,8 @@ export function regexStaticAssessment(f) {
   const redos = kind ? { kind, reason: reasons.join("；"), reasons, riskLevel } : null;
   if (!kind && f.complex) {
     riskLevel = "info";
-    tags.push("复杂表达式");
-    reasons.push("复杂表达式，未发现明确的高回溯结构；尚未压测");
+    tags.push(diagnosticLabel(f));
+    reasons.push("未发现明确的高回溯结构，尚未压测");
   }
   return { riskLevel, tags, reasons, redos };
 }
@@ -61,6 +65,16 @@ export function buildRegexProbePairs(f) {
     const open = tag === "say" ? "<say 角色>" : `<${tag}>`;
     add("tag", `未闭合 <${tag}>`, 500, n => open + bodyPrefix + fill(n) + "!");
     if (f.source.includes("```") && tag === f.tags[0]) add("tag", `代码围栏内未闭合 <${tag}>`, 500, n => "```html\n" + open + bodyPrefix + fill(n) + "!");
+  }
+  if (f.story) {
+    const name = f.story.names[0];
+    const prefix = f.story.parents.map(t => `<${t}>`).join("");
+    add("story", "嵌套番外缺外层闭合标签", 500, n =>
+      prefix + `<${name}><${name} title="a>b">${fill(n)}</${name}>`);
+  }
+  if (f.extraction) {
+    const open = `<${f.tags[0]}>`;
+    add("extraction", "重复起始标签且缺少结束标签", 16, n => (open + BODY).repeat(n));
   }
   if (f.whitespaceSandwich) {
     const tags = f.tags.length ? f.tags.slice(0, 4) : [""];
@@ -164,7 +178,7 @@ export function assessRegexProbeResults(f, rule, evidence = null) {
       riskLevel = staticResult.riskLevel;
     } else if (worstMs <= 2) {
       riskLevel = f.complex ? "info" : "none";
-      tags = f.complex ? ["复杂表达式 · 双规模压测通过"] : ["压测通过"];
+      tags = f.complex ? [diagnosticLabel(f) + " · 双规模压测通过"] : ["压测通过"];
       reasons.push("通用与定向样本均低耗时（≤2ms），未见显著非线性增长；不代表所有输入均安全");
     } else {
       riskLevel = maxRegexRisk(staticResult.riskLevel, "low");

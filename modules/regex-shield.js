@@ -1,4 +1,5 @@
 import { regexStaticAssessment, runRegexDiagnostic, REGEX_RISK_RANK } from "./regex-diagnostics.js";
+import { identifyNativeStoryPattern } from "./sidestory-parser.js";
 // Freesia Turbo · modules/regex-shield.js (v1.0.0)
 // 正则防卡死与加速盾：AST 字面量快筛 + 纯函数跨度 LRU 缓存 + 内置 PikeVM 线性引擎 + Rust WASM 热插拔 + Worker 隔离排毒 + 批量防烧心开关
 
@@ -1322,6 +1323,23 @@ export function analyzeRegexDiagnostics(findStr) {
       }
     }
     walk(ast.root);
+    const story = features.nested && identifyNativeStoryPattern(findStr);
+    if (story) {
+      // Depth is unrolled to four levels. The text atom rejects a story
+      // delimiter, and quoted attributes cannot consume unquoted text.
+      // Only correct the nesting heuristic, never runtime shield dispatch.
+      features.nested = features.delimitedNested = false;
+      features.story = story;
+      features.tags = [...new Set([...story.names, ...features.tags])];
+    }
+    if (features.serialWildcards === 2 && !flags.includes("m")) {
+      const tags = source.match(/<[\p{L}_][\p{L}\p{N}_-]{0,63}>/gu);
+      const close = features.closingTags[0];
+      if (tags?.length === 1 && close && source === String.raw`^[\s\S]*?(${tags[0]}[\s\S]*?<\/${close}>)[\s\S]*$`) {
+        features.extraction = true;
+        features.tags = [tags[0].slice(1, -1)];
+      }
+    }
     features.weakClosingTags = [...new Set(features.weakClosingTags)];
     // Delimited line loops preceding a weak lookahead are a separate scanning
     // issue, not evidence of exponential backtracking by themselves.
@@ -3067,7 +3085,8 @@ export function createRegexShield({ settingsStore, baseUrl } = {}) {
         return (b.hazardous ? 1 : 0) - (a.hazardous ? 1 : 0);
       });
 
-      state.scanSummary = `${state.scanAbort.signal.aborted ? "已取消" : "扫描完成"}：已记录 ${state.scanAllResults.length}/${total} 条 · Worker 超时 ${dangerCount} 条 · 高/中风险 ${slowCount} 条 · 其他线索/信息 ${state.scanResults.length - slowCount} 条`;
+      const infoCount = state.scanResults.filter(r => r.riskLevel === "info").length;
+      state.scanSummary = `${state.scanAbort.signal.aborted ? "已取消" : "扫描完成"}：已记录 ${state.scanAllResults.length}/${total} 条 · Worker 超时 ${dangerCount} 条 · 高/中风险 ${slowCount} 条 · 低风险 ${state.scanResults.length - slowCount - infoCount} 条 · 仅供参考 ${infoCount} 条`;
     } finally {
       state.scanMeta.completedAt = new Date().toISOString();
       state.scanMeta.cancelled = !!state.scanAbort?.signal.aborted;
