@@ -18,6 +18,7 @@ import { createBlackholeRadar, RADAR_VERSION } from "./blackhole-radar.js";
 import { formatRegexMs, formatProbeGrowth } from "./regex-diagnostics.js";
 import { summarizeDisplayRenderRisks, formatDisplayRenderRiskGroup, displayRenderRiskGroups } from "./regex-render-risk.js";
 import { createScriptButler, buildButlerMarkdown } from "./script-butler.js";
+import { createScriptRemover } from "./script-remover.js";
 import { extractCharacterTavernHelperScripts, inspectRegexEntryRisk, inspectRegexEntriesList } from "./character-card-preflight.js";
 import { createIdleHeatProbe, formatIdleHeatMarkdown } from "./idle-heat-probe.js";
 import { createEnvBenchmark, formatEnvBenchmarkMarkdown, hasActiveChatContext } from "./env-benchmark.js";
@@ -311,7 +312,7 @@ export function createTurboSuite({ loadJumpHost, fakeStream, hiddenFloors, openS
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.33";
+  const VERSION = "1.5.34";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -1558,6 +1559,7 @@ export function createTurboSuite({ loadJumpHost, fakeStream, hiddenFloors, openS
 
   const blackholeRadar = createBlackholeRadar({ regexShield });
   const scriptButler = createScriptButler({ win: WIN, blackholeRadar });
+  const scriptRemover = createScriptRemover({ win: WIN, getContext: getSTContext });
   const idleHeatProbe = createIdleHeatProbe({
     win: WIN,
     context: getSTContext,
@@ -8291,6 +8293,38 @@ input.lt-input[type="number"] {
   margin-top: 3px;
   border-top: 1px dashed color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 22%, transparent);
 }
+.lt-offline-mgr > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  user-select: none;
+}
+.lt-offline-mgr > summary::-webkit-details-marker { display: none; }
+.lt-offline-body { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.lt-offline-list { display: flex; flex-direction: column; gap: 5px; max-height: 280px; overflow: auto; }
+.lt-offline-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 14%, transparent);
+  background: color-mix(in srgb, var(--SmartThemeBodyColor, #f4f4f5) 4%, transparent);
+  font-size: 12px;
+}
+.lt-offline-item.is-risk {
+  border-color: color-mix(in srgb, #f59e0b 48%, transparent);
+}
+.lt-offline-meta { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
+.lt-offline-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.lt-offline-sub { font-size: 11px; opacity: .76; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lt-offline-ops { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 
 button.lt-btn {
   appearance: none;
@@ -17415,6 +17449,30 @@ button.lt-btn.danger {
               </div>
               <div class="lt-sub-status lt-butler-status">复用黑洞雷达识别脚本类别、重复/旧版共存、功能撞车与性能高危；默认只整理全局散落脚本，预设/角色卡仅出建议，写入前自动保留撤销快照。</div>
               <div class="lt-butler-results"></div>
+              <details class="lt-sub-section lt-offline-mgr">
+                <summary>
+                  <span>🛡️ 离线脚本管理 / 卸载钉子户脚本</span>
+                  <span class="lt-badge-pill lt-offline-mode-badge">按需读取</span>
+                </summary>
+                <div class="lt-offline-body">
+                  <div class="lt-sub-status lt-offline-status">直接读取酒馆原生全局（settings.json）、当前角色卡与当前预设里的脚本列表，<b>关闭酒馆助手时同样可用</b>。删除前会自动导出单脚本备份 JSON。</div>
+                  <div class="lt-row" style="gap:6px;">
+                    <select class="lt-offline-scope" style="flex:0 0 118px;font-size:12px;">
+                      <option value="all">全部来源</option>
+                      <option value="global">全局 (settings.json)</option>
+                      <option value="character">当前角色卡</option>
+                      <option value="preset">当前预设</option>
+                    </select>
+                    <input type="text" class="lt-input lt-offline-search" placeholder="按名称 / ID / 文件夹筛选" style="flex:1;min-width:0;font-size:12px;">
+                    <button type="button" class="lt-btn primary lt-offline-read-btn" style="padding:2px 8px;font-size:12px;">🔍 读取列表</button>
+                  </div>
+                  <div class="lt-row lt-offline-remnants" style="display:none;gap:6px;align-items:center;">
+                    <span class="lt-badge-pill warn lt-offline-remnant-text">发现锁残留</span>
+                    <button type="button" class="lt-btn lt-offline-clean-remnants-btn" style="padding:2px 8px;font-size:12px;">清理硬锁残留</button>
+                  </div>
+                  <div class="lt-offline-list"></div>
+                </div>
+              </details>
             </div>
 
             ${rollMarkup}
@@ -18176,6 +18234,170 @@ button.lt-btn.danger {
         setStatus("已导出酒馆助手全局脚本备份 JSON", "done");
       } catch (err) {
         setStatus(`导出备份失败：${String(err?.message || err)}`, "err");
+      }
+    });
+
+    // ─── 离线脚本管理 / 卸载钉子户脚本（关闭酒馆助手时依然可用）───
+    let offlineSnap = null;
+    const downloadJsonText = (filename, jsonText) => {
+      const blob = new WIN.Blob([jsonText], { type: "application/json;charset=utf-8" });
+      const url = WIN.URL.createObjectURL(blob);
+      const a = DOC.createElement("a");
+      a.href = url;
+      a.download = filename;
+      DOC.body.appendChild(a);
+      a.click();
+      a.remove();
+      WIN.setTimeout(() => { try { WIN.URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+    };
+    const renderOfflineMgr = () => {
+      const modeBadge = root.querySelector(".lt-offline-mode-badge");
+      const statusEl = root.querySelector(".lt-offline-status");
+      const listEl = root.querySelector(".lt-offline-list");
+      const remRow = root.querySelector(".lt-offline-remnants");
+      const remText = root.querySelector(".lt-offline-remnant-text");
+      const scopeSel = root.querySelector(".lt-offline-scope")?.value || "all";
+      const kw = String(root.querySelector(".lt-offline-search")?.value || "").trim().toLowerCase();
+      if (!offlineSnap || !listEl) return;
+      if (modeBadge) {
+        modeBadge.className = `lt-badge-pill lt-offline-mode-badge${offlineSnap.helperOnline ? " warn" : " on"}`;
+        modeBadge.textContent = offlineSnap.helperOnline ? "助手运行中" : "离线安全模式";
+      }
+      if (remRow && remText) {
+        const rem = offlineSnap.remnants;
+        if (rem?.hasAny) {
+          remRow.style.display = "flex";
+          const parts = [];
+          if (rem.storageKeys?.length) parts.push(`localStorage: ${rem.storageKeys.join(", ")}`);
+          if (rem.overlayIds?.length) parts.push(`遮罩: ${rem.overlayIds.join(", ")}`);
+          remText.textContent = `发现硬锁残留 · ${parts.join(" | ")}`;
+        } else {
+          remRow.style.display = "none";
+        }
+      }
+      if (statusEl) {
+        if (!offlineSnap.ok) {
+          statusEl.textContent = "未能读取酒馆上下文（SillyTavern.getContext 不可用）。";
+        } else {
+          const tip = offlineSnap.helperOnline
+            ? "（建议先关闭酒馆助手并刷新页面，再删顽固/自复活脚本）"
+            : "（安全模式：无助手脚本运行，可放心停用或卸载）";
+          const c = offlineSnap.counts;
+          statusEl.textContent = `已读到：全局 ${c.global} 个 · 当前角色卡 ${c.character} 个 · 当前预设 ${c.preset} 个 ${tip}`;
+        }
+      }
+      const scopeText = { global: "全局", character: "角色卡", preset: "预设" };
+      const items = (offlineSnap.scripts || []).filter((s) => {
+        if (scopeSel !== "all" && s.scope !== scopeSel) return false;
+        if (!kw) return true;
+        return `${s.name} ${s.id} ${s.folder} ${s.info}`.toLowerCase().includes(kw);
+      });
+      if (!items.length) {
+        listEl.innerHTML = `<div class="lt-sub-status">当前筛选下没有脚本。</div>`;
+        return;
+      }
+      listEl.innerHTML = items.map((s) => {
+        const kb = s.contentLen >= 1024 ? `${(s.contentLen / 1024).toFixed(1)}KB` : `${s.contentLen}B`;
+        const meta = [
+          scopeText[s.scope] || s.scope,
+          s.folder ? `📁${s.folder}` : "顶层",
+          s.enabled ? "已启用" : "已停用",
+          kb,
+          s.id ? s.id.slice(0, 8) : "无ID",
+        ].join(" · ");
+        return `
+          <div class="lt-offline-item${s.hasHardLockHint ? " is-risk" : ""}" data-scope="${esc(s.scope)}" data-id="${esc(s.id)}">
+            <div class="lt-offline-meta">
+              <div class="lt-offline-name" title="${esc(s.name)}${s.info ? "\n" + esc(s.info) : ""}">${s.hasHardLockHint ? "⚠️ " : ""}${esc(s.name)}</div>
+              <div class="lt-offline-sub" title="ID: ${esc(s.id)}">${esc(meta)}</div>
+            </div>
+            <div class="lt-offline-ops">
+              <button type="button" class="lt-btn lt-offline-toggle-btn" data-next="${s.enabled ? "0" : "1"}" style="padding:2px 6px;font-size:11px;" ${s.id ? "" : "disabled"}>${s.enabled ? "停用" : "启用"}</button>
+              <button type="button" class="lt-btn lt-offline-backup-btn" style="padding:2px 6px;font-size:11px;" ${s.id ? "" : "disabled"}>备份</button>
+              <button type="button" class="lt-btn lt-offline-del-btn" style="padding:2px 6px;font-size:11px;color:#ef4444;" ${s.id ? "" : "disabled"}>删除</button>
+            </div>
+          </div>`;
+      }).join("");
+    };
+
+    const refreshOfflineMgr = () => {
+      offlineSnap = scriptRemover.readAll();
+      renderOfflineMgr();
+    };
+
+    root.querySelector(".lt-offline-read-btn")?.addEventListener("click", refreshOfflineMgr);
+    root.querySelector(".lt-offline-scope")?.addEventListener("change", renderOfflineMgr);
+    root.querySelector(".lt-offline-search")?.addEventListener("input", renderOfflineMgr);
+    root.querySelector(".lt-offline-clean-remnants-btn")?.addEventListener("click", () => {
+      const res = scriptRemover.cleanRemnants();
+      const parts = [];
+      if (res.removedKeys?.length) parts.push(`已清键 ${res.removedKeys.join(", ")}`);
+      if (res.removedOverlays?.length) parts.push(`已移遮罩 ${res.removedOverlays.join(", ")}`);
+      setStatus(parts.length ? `硬锁残留清理完成：${parts.join("；")}` : "未发现可清理的已知硬锁残留。", "done");
+      refreshOfflineMgr();
+    });
+    root.querySelector(".lt-offline-list")?.addEventListener("click", async (e) => {
+      const btn = e.target?.closest?.("button");
+      if (!btn) return;
+      const row = btn.closest(".lt-offline-item");
+      const scope = row?.getAttribute("data-scope") || "";
+      const id = row?.getAttribute("data-id") || "";
+      const item = offlineSnap?.scripts?.find((s) => s.scope === scope && s.id === id);
+      if (!scope || !id || !item) return;
+
+      if (btn.classList.contains("lt-offline-backup-btn")) {
+        try {
+          const exp = scriptRemover.exportScriptJson({ scope, id });
+          downloadJsonText(exp.filename, exp.json);
+          setStatus(`已导出备份：${exp.filename}`, "done");
+        } catch (err) {
+          setStatus(`备份失败：${String(err?.message || err)}`, "err");
+        }
+        return;
+      }
+
+      if (btn.classList.contains("lt-offline-toggle-btn")) {
+        const nextEnabled = btn.getAttribute("data-next") === "1";
+        btn.disabled = true;
+        try {
+          const res = await scriptRemover.toggleById({ scope, id, enabled: nextEnabled });
+          setStatus(res.message || (res.ok ? "操作完成" : "操作失败"), res.ok ? "done" : "err");
+          if (res.ok) refreshOfflineMgr();
+        } catch (err) {
+          setStatus(`操作失败：${String(err?.message || err)}`, "err");
+        } finally {
+          btn.disabled = false;
+        }
+        return;
+      }
+
+      if (btn.classList.contains("lt-offline-del-btn")) {
+        const scopeLabel = { global: "全局 (settings.json)", character: "当前角色卡", preset: "当前预设" }[scope] || scope;
+        const okConfirm = typeof WIN.confirm === "function"
+          ? WIN.confirm(
+              `确认从「${scopeLabel}」永久移除以下脚本？\n\n` +
+              `名称：${item.name}\n` +
+              `位置：${item.folder || "顶层"}\n` +
+              `ID：${id}\n\n` +
+              `系统会先自动下载一份该脚本的 JSON 备份文件，再执行精确删除。`
+            )
+          : true;
+        if (!okConfirm) return;
+        btn.disabled = true;
+        try {
+          const exp = scriptRemover.exportScriptJson({ scope, id });
+          downloadJsonText(exp.filename, exp.json);
+        } catch (_) {}
+        try {
+          const res = await scriptRemover.removeById({ scope, id });
+          setStatus(res.message || (res.ok ? "已删除" : "删除失败"), res.ok ? "done" : "err");
+          if (res.ok) WIN.toastr?.success?.(res.message, "离线脚本管理");
+          refreshOfflineMgr();
+        } catch (err) {
+          setStatus(`删除失败：${String(err?.message || err)}`, "err");
+        } finally {
+          btn.disabled = false;
+        }
       }
     });
 
