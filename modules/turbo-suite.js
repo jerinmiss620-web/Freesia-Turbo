@@ -312,7 +312,7 @@ export function createTurboSuite({ loadJumpHost, fakeStream, hiddenFloors, openS
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.34";
+  const VERSION = "1.5.35";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -17455,7 +17455,7 @@ button.lt-btn.danger {
                   <span class="lt-badge-pill lt-offline-mode-badge">按需读取</span>
                 </summary>
                 <div class="lt-offline-body">
-                  <div class="lt-sub-status lt-offline-status">直接读取酒馆原生全局（settings.json）、当前角色卡与当前预设里的脚本列表，<b>关闭酒馆助手时同样可用</b>。删除前会自动导出单脚本备份 JSON。</div>
+                  <div class="lt-sub-status lt-offline-status">直接读取酒馆原生全局（settings.json）、当前角色卡与当前预设里的脚本列表，<b>关闭酒馆助手时同样可用</b>。如需留档可先点对应行的「备份」或勾选下方自动备份。</div>
                   <div class="lt-row" style="gap:6px;">
                     <select class="lt-offline-scope" style="flex:0 0 118px;font-size:12px;">
                       <option value="all">全部来源</option>
@@ -17466,6 +17466,10 @@ button.lt-btn.danger {
                     <input type="text" class="lt-input lt-offline-search" placeholder="按名称 / ID / 文件夹筛选" style="flex:1;min-width:0;font-size:12px;">
                     <button type="button" class="lt-btn primary lt-offline-read-btn" style="padding:2px 8px;font-size:12px;">🔍 读取列表</button>
                   </div>
+                  <label class="lt-switch-label" style="font-weight:500;font-size:12px;" title="默认不强制下载备份，删毒瘤脚本更利落；需要留档时勾选此项，或单独点对应行的「备份」按钮">
+                    <input type="checkbox" class="lt-offline-autobackup-chk">
+                    <span>删除前自动下载单脚本 JSON 备份</span>
+                  </label>
                   <div class="lt-row lt-offline-remnants" style="display:none;gap:6px;align-items:center;">
                     <span class="lt-badge-pill warn lt-offline-remnant-text">发现锁残留</span>
                     <button type="button" class="lt-btn lt-offline-clean-remnants-btn" style="padding:2px 8px;font-size:12px;">清理硬锁残留</button>
@@ -18373,21 +18377,27 @@ button.lt-btn.danger {
 
       if (btn.classList.contains("lt-offline-del-btn")) {
         const scopeLabel = { global: "全局 (settings.json)", character: "当前角色卡", preset: "当前预设" }[scope] || scope;
+        const autoBackup = Boolean(root.querySelector(".lt-offline-autobackup-chk")?.checked);
+        const backupTip = autoBackup
+          ? "将先自动下载一份该脚本的 JSON 备份文件，再执行精确删除。"
+          : "当前未勾选自动备份，将直接永久移除（如需留档可取消后点该行「备份」）。";
         const okConfirm = typeof WIN.confirm === "function"
           ? WIN.confirm(
               `确认从「${scopeLabel}」永久移除以下脚本？\n\n` +
               `名称：${item.name}\n` +
               `位置：${item.folder || "顶层"}\n` +
               `ID：${id}\n\n` +
-              `系统会先自动下载一份该脚本的 JSON 备份文件，再执行精确删除。`
+              backupTip
             )
           : true;
         if (!okConfirm) return;
         btn.disabled = true;
-        try {
-          const exp = scriptRemover.exportScriptJson({ scope, id });
-          downloadJsonText(exp.filename, exp.json);
-        } catch (_) {}
+        if (autoBackup) {
+          try {
+            const exp = scriptRemover.exportScriptJson({ scope, id });
+            downloadJsonText(exp.filename, exp.json);
+          } catch (_) {}
+        }
         try {
           const res = await scriptRemover.removeById({ scope, id });
           setStatus(res.message || (res.ok ? "已删除" : "删除失败"), res.ok ? "done" : "err");
