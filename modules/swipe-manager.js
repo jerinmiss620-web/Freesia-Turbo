@@ -205,7 +205,7 @@ export function bindRollButler({box, context, loadHost}) {
   const input = el('[data-ids]'), go = el('[data-commit]'), consent = el('[data-consent]');
   const summary = el('[data-status]'), list = el('[data-list]'), scan = el('[data-preview]');
   const mode = () => el('input[name="ft-scope"]:checked').value;
-  const own = q => Array.from(box.querySelectorAll(q)).filter(node => !node.closest?.('.lt-tag-box'));
+  const own = q => Array.from(box.querySelectorAll(q)).filter(node => !node.closest?.('.lt-tag-box, .lt-reason-box'));
   const fields = own('input,button');
   let plan, host, busy = false, revision = 0, unbind;
   function reset(message = '') {
