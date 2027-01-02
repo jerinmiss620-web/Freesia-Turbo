@@ -9,6 +9,7 @@ import { createMobileGuard, mobileMarkup, mobileBoostMarkup, mobileBoostCoreMark
 import { historyMarkup } from "./hidden-floors.js";
 import { createRenderBudget } from "./render-budget.js";
 import { bindRollButler, rollMarkup } from "./swipe-manager.js";
+import { bindTagCleaner, tagCleanerMarkup } from "./tag-cleaner.js";
 import { createRegexPanelLite } from "./regex-panel-lite.js";
 import { describeSettings } from "./tt-profile.js";
 import { localRegistrationHint } from "./mobile-timeline.js";
@@ -312,7 +313,7 @@ export function createTurboSuite({ loadJumpHost, fakeStream, hiddenFloors, openS
   const STORAGE_KEY_BB_CRASH = `${NS}-blackbox-crash`;
   const STORAGE_KEY_SHIELD = `${NS}-listener-shield`;
   const BUTTON_NAME = "加载计时";
-  const VERSION = "1.5.35";
+  const VERSION = "1.5.36";
 
   const SETTLE_QUIET_MS = 350;
   const SETTLE_MAX_MS = 5000;
@@ -12577,6 +12578,7 @@ button.lt-btn.danger {
     if (status) status.textContent = regexLite.status();
   }
   let resetRoll;
+  let resetTagCleaner;
 
   const renderBudget = createRenderBudget({
     win: WIN, settingsStore, context: getSTContext,
@@ -15790,7 +15792,7 @@ button.lt-btn.danger {
 
   function setActiveTab(tabName, savePref = true) {
     const valid = ["boost", "bench", "tools", "tle"].includes(tabName) ? tabName : "boost";
-    if (valid !== "tools") resetRoll?.();
+    if (valid !== "tools") { resetRoll?.(); resetTagCleaner?.(); }
     state.activeTab = valid;
     if (savePref) saveJsonPref(STORAGE_KEY_TAB, { tab: valid });
 
@@ -16829,7 +16831,7 @@ button.lt-btn.danger {
   }
 
   function setMinimized(min) {
-    if (min) resetRoll?.();
+    if (min) { resetRoll?.(); resetTagCleaner?.(); }
     state.minimized = Boolean(min);
     const panel = DOC.getElementById(PANEL_ID);
     const pill = ensureMinPill();
@@ -17479,7 +17481,7 @@ button.lt-btn.danger {
               </details>
             </div>
 
-            ${rollMarkup}
+            ${rollMarkup.replace(/<\/div>\s*$/, `${tagCleanerMarkup}\n            </div>`)}
 
             ${extCleaner ? `
             <div class="lt-box lt-boost-box">
@@ -17565,6 +17567,8 @@ button.lt-btn.danger {
     root.querySelector(".lt-lite-chk").addEventListener("change", e => regexLite.setEnabled(e.currentTarget.checked));
     renderBudget.bind(root);
     resetRoll = bindRollButler({box: root.querySelector(".lt-roll-box"), context: getSTContext,
+      loadHost: () => import("../../../../../script.js")});
+    resetTagCleaner = bindTagCleaner({box: root.querySelector(".lt-tag-box"), context: getSTContext,
       loadHost: () => import("../../../../../script.js")});
     const noteInput = root.querySelector(".lt-run-note");
     const floorSelect = root.querySelector(".lt-floor-select");
@@ -18939,6 +18943,7 @@ button.lt-btn.danger {
 
   function closePanel() {
     resetRoll?.();
+    resetTagCleaner?.();
     state.panelAbort?.abort();
     state.panelAbort = null;
 
@@ -18987,6 +18992,7 @@ button.lt-btn.danger {
     renderBudget.destroy();
     regexLite.destroy();
     resetRoll?.();
+    resetTagCleaner?.();
     mobileGuard.destroy();
     uninstallBlackBoxHooks();
     removeAllListenerShieldHooks();

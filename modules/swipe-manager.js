@@ -177,11 +177,10 @@ export async function commit(plan, { context, host, doc, authorized }) {
 export const rollMarkup = `
             <div class="lt-box lt-butler-box lt-roll-box">
               <div class="lt-row">
-                <span class="lt-section-label">重 Roll 执事（清理多余回复分支）</span>
-                <button type="button" class="lt-btn primary" data-preview>预览清理范围</button>
+                <span class="lt-section-label">🧹 消息执事（重 Roll 分支 & 标签内容清理）</span>
+                <button type="button" class="lt-btn primary" data-preview>预览分支清理</button>
               </div>
-              <div class="lt-sub-status">用途：清理指定楼层或已隐藏楼层里没选中的重 Roll 候选回复（swipe 分支）及其旧变量，只保留当前正在使用的那一版。</div>
-              <div class="lt-sub-status">作用：每次重 Roll 都会把旧分支和对应变量留在聊天文件里。清理不再需要的旧分支可减小聊天文件体积，减轻打开、切换与保存聊天时的读写、解析和内存负担，减少冗余堆积。</div>
+              <div class="lt-sub-status">分支清理：删除指定楼层或已隐藏楼层里没选中的重 Roll 候选回复（swipe 分支）及其旧变量，只保留当前正在使用的那一版，减小聊天文件体积与读写负担。</div>
               <div class="lt-row">
                 <label class="lt-switch-label"><input type="radio" name="ft-scope" value="manual" checked>指定楼层</label>
                 <input class="lt-input" data-ids aria-label="指定楼层" autocomplete="off" size="15" placeholder="例如 #3, 8-12">
@@ -206,7 +205,8 @@ export function bindRollButler({box, context, loadHost}) {
   const input = el('[data-ids]'), go = el('[data-commit]'), consent = el('[data-consent]');
   const summary = el('[data-status]'), list = el('[data-list]'), scan = el('[data-preview]');
   const mode = () => el('input[name="ft-scope"]:checked').value;
-  const fields = Array.from(box.querySelectorAll('input,button'));
+  const own = q => Array.from(box.querySelectorAll(q)).filter(node => !node.closest?.('.lt-tag-box'));
+  const fields = own('input,button');
   let plan, host, busy = false, revision = 0, unbind;
   function reset(message = '') {
     revision++;
@@ -226,7 +226,7 @@ export function bindRollButler({box, context, loadHost}) {
     go.disabled = true;
   }
   el('[data-cancel]').onclick = () => reset();
-  for (const radio of box.querySelectorAll('input[type="radio"]')) radio.onchange = () => reset();
+  for (const radio of own('input[type="radio"]')) radio.onchange = () => reset();
   input.oninput = () => reset();
   consent.onchange = () => { go.disabled = !plan || !consent.checked || busy; };
   scan.onclick = async () => {
